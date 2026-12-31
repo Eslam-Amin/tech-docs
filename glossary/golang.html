@@ -42,5 +42,66 @@
     </nav>
   </header>
 
+  <main class="container" id="main-content">
+    <section class="page-hero">
+      <div class="hero-top">
+        <div>
+          <p class="hero-eyebrow">Track 01 &middot; 100 Progressive Terms</p>
+          <h1 id="track-title">Golang</h1>
+          <p class="hero-subtitle" id="track-tagline"></p>
+        </div>
+      </div>
+
+      <div class="progress-panel">
+        <div class="progress-meta">
+          <div class="progress-labels">
+            <span class="progress-count" id="track-progress-count">0 / 100 understood</span>
+            <span class="progress-pct" id="track-progress-pct">0%</span>
+          </div>
+          <div class="progress-bar">
+            <div class="progress-bar-fill" id="track-progress-fill"></div>
+          </div>
+        </div>
+        <div class="progress-actions">
+          <button type="button" class="btn btn-ghost" id="reset-track-progress">Reset Track</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="controls-bar" aria-label="Search and filter terms">
+      <div class="controls-row">
+        <div class="search-wrap">
+          <input
+            type="search"
+            id="search-input"
+            class="search-input"
+            placeholder="Filter by keyword, #index, code, or pitfall..."
+            aria-label="Filter glossary terms"
+          >
+          <span class="search-kbd">/</span>
+        </div>
+        <div class="filter-controls" id="tier-filters" role="group" aria-label="Filter by difficulty tier"></div>
+      </div>
+      <div class="controls-secondary">
+        <nav class="jump-bar" id="jump-bar" aria-label="Jump to tier"></nav>
+        <div class="status-bar">
+          <label class="toggle-label">
+            <input type="checkbox" id="hide-understood-toggle">
+            <span>Hide understood</span>
+          </label>
+          <span class="results-count" id="results-count" aria-live="polite">Showing 100 of 100 terms</span>
+        </div>
+      </div>
+    </section>
+
+    <div id="glossary-root"></div>
+  </main>
+
+  <footer class="site-footer">
+    Progressive Engineering Glossary &middot; Press <code>/</code> to search, <code>Esc</code> to clear.
+  </footer>
+
+  <script src="data/golang.js"></script>
+  <script src="assets/app.js"></script>
 </body>
 </html>
