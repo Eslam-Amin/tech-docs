@@ -962,5 +962,225 @@ window.GLOSSARY_TRACKS['system-design'] = {
     // =========================================================================
     // TIER 5: SCALE & DISTRIBUTED TRADE-OFFS (#081 - #100)
     // =========================================================================
+    {
+      index: 81,
+      id: 'system-design-081',
+      term: 'CAP Theorem',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'In a distributed data store experiencing a network partition (P), you must choose between Consistency (C, specifically linearizability—rejecting requests that cannot verify latest state) and Availability (A, every non-failing node returns a non-error response, even if potentially stale). Since network partitions are inevitable, real systems choose CP or AP behavior per operation.',
+      exampleLabel: 'Architecture',
+      example: 'Network splits [Node 1, Node 2] |X| [Node 3]:\n  CP (etcd, Spanner) : Node 3 rejects writes/reads to avoid stale data\n  AP (Cassandra, DNS): Node 3 serves reads/writes locally, reconciles later',
+      pitfall: 'Treating CAP as a binary label for an entire system or claiming a distributed system is "CA"—you cannot opt out of network partitions.'
+    },
+    {
+      index: 82,
+      id: 'system-design-082',
+      term: 'PACELC Theorem',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Extends CAP to capture normal, non-partitioned operation: if there is a Partition (P), trade off Availability (A) vs. Consistency (C); Else (E), when the network is healthy, trade off Latency (L) vs. Consistency (C). Most production architectural decisions live in the "ELC" half because partitions are rare while cross-region latency is constant.',
+      exampleLabel: 'Architecture',
+      example: 'DynamoDB / Cassandra: PA/EL (Available on partition; Low latency normally)\nSpanner / Cockroach : PC/EC (Consistent on partition; Consistent normally, pays RTT)\nMongoDB (default)   : PA/EC or PC/EC depending on writeConcern & readConcern',
+      pitfall: 'Designing solely around CAP partition scenarios while ignoring the everyday speed-of-light latency penalty of synchronous cross-region consistency.'
+    },
+    {
+      index: 83,
+      id: 'system-design-083',
+      term: 'Linearizability vs. Serializability',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Linearizability is a single-object recency guarantee: once a write completes, every subsequent read anywhere in the system sees that write or a newer one. Serializability is a multi-object transaction isolation guarantee: concurrent transactions behave as if executed in some serial order (not necessarily real-time order). Combining both yields Strict Serializability.',
+      exampleLabel: 'Architecture',
+      example: 'Linearizable (1 key)    : Write(x=1) finishes at t=5 -> Read(x) at t=6 MUST see 1\nSerializable (multi-key): Tx1 & Tx2 appear in some serial order (could reorder non-overlapping)\nStrict Serializable     : Serializable + respects real-time ordering (e.g., Spanner)',
+      pitfall: 'Conflating "Serializable" SQL isolation with "Linearizable" replication—a serializable database with async read replicas is not linearizable.'
+    },
+    {
+      index: 84,
+      id: 'system-design-084',
+      term: 'Causal Consistency & Session Guarantees',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Causal consistency ensures that causally related operations (e.g., a question and its reply) are observed in the same order by every node, while allowing concurrent unrelated operations to be seen in any order. Practical session guarantees—Read-Your-Writes, Monotonic Reads, and Monotonic Writes—give users intuitive behavior without global linearizability costs.',
+      exampleLabel: 'Architecture',
+      example: 'Causally Related: User A posts Q -> User B reads Q -> User B posts Reply R\nCausal Guarantee: No observer can see Reply R before Question Q\nMonotonic Reads : Pin user session to replica with LSN >= last_seen_lsn',
+      pitfall: 'Paying for expensive global linearizability when session-level Read-Your-Writes and Monotonic Reads would satisfy every user expectation.'
+    },
+    {
+      index: 85,
+      id: 'system-design-085',
+      term: 'Consensus Algorithms (Raft & Paxos)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Consensus protocols allow a cluster of 2f+1 nodes to agree on an ordered replicated state machine log despite up to f node crashes or network partitions. Raft decomposes consensus into Leader Election, Log Replication, and Safety using monotonic terms and majority quorums (e.g., 3 of 5 nodes), powering etcd, Consul, and CockroachDB.',
+      exampleLabel: 'Architecture',
+      example: '5-node Raft Cluster (quorum = 3, tolerates 2 failures):\n  1. Leader appends entry (term=7, idx=42) to local log\n  2. Sends AppendEntries RPC to followers\n  3. Once >= 2 followers persist -> Entry committed -> Applied to state machine',
+      pitfall: 'Deploying an even number of consensus nodes (e.g., 4 nodes still only tolerates 1 failure, same as 3) or running consensus clusters across WAN links with high packet loss.'
+    },
+    {
+      index: 86,
+      id: 'system-design-086',
+      term: 'Distributed Locks & Lease Expiration',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Distributed locks coordinate exclusive ownership of a resource across processes using a strongly consistent store (etcd, ZooKeeper, Chubby) with time-bounded leases (TTLs) so crashed holders do not deadlock the system forever. Locks used for efficiency (avoiding duplicate work) are far safer than locks used for correctness, which require fencing tokens.',
+      exampleLabel: 'Architecture',
+      example: 'Acquire Lease (etcd): Grant TTL=15s -> Put("/locks/job-7", owner, lease)\nKeepAlive heartbeat every 5s while worker runs\nIf worker crashes -> Lease expires in 15s -> Key auto-deleted -> Peer acquires',
+      pitfall: 'Choosing a lease TTL shorter than worst-case GC pauses or network blips, causing premature lock expiration while the original holder is still mutating state.'
+    },
+    {
+      index: 87,
+      id: 'system-design-087',
+      term: 'Two-Phase Commit (2PC) & Coordinator Blocking',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: '2PC achieves atomic commits across multiple independent databases/shards: in Phase 1 (Prepare), the coordinator asks all participants to lock resources and durably log a vote; in Phase 2 (Commit/Abort), it broadcasts the final decision. If the coordinator crashes after participants vote YES, participants remain blocked holding locks until the coordinator recovers.',
+      exampleLabel: 'Architecture',
+      example: 'Phase 1 (Prepare): Coordinator -> Shard A & B -> Both persist WAL & reply YES\nPhase 2 (Commit) : Coordinator logs COMMIT -> sends COMMIT to Shard A & B\nRisk: Coordinator dies after Phase 1 -> Shards hold locks in-doubt indefinitely',
+      pitfall: 'Using XA/2PC across high-latency microservices—a single slow participant or coordinator crash stalls locks across every participating database.'
+    },
+    {
+      index: 88,
+      id: 'system-design-088',
+      term: 'CRDTs (Conflict-Free Replicated Data Types)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Data structures (such as G-Counters, PN-Counters, OR-Sets, and RGA text sequences) whose merge operations are mathematically commutative, associative, and idempotent. Any two replicas that receive the same set of updates in any order converge deterministically to the exact same state without central coordination.',
+      exampleLabel: 'Architecture',
+      example: 'PN-Counter (distributed like counter across 3 regions):\n  State: P={US:12, EU:7, AP:4}, N={US:2, EU:1, AP:0}\n  Merge(A, B): element-wise max(A.P[r], B.P[r]) and max(A.N[r], B.N[r])\n  Value = sum(P) - sum(N) = 20 (always converges, zero locks)',
+      pitfall: 'Using CRDTs to enforce global numeric invariants like "account balance >= 0"—CRDTs guarantee convergence, not pre-commit global constraints.'
+    },
+    {
+      index: 89,
+      id: 'system-design-089',
+      term: 'Distributed ID Generation (Snowflake, ULID, UUIDv7)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Generates globally unique, roughly time-ordered identifiers without a central database sequence bottleneck. Twitter Snowflake packs timestamp, worker ID, and per-millisecond sequence into 64 bits; UUIDv7 and ULID embed a 48-bit millisecond timestamp plus randomness in 128 bits for B-Tree-friendly sequential inserts.',
+      exampleLabel: 'Architecture',
+      example: 'Snowflake (64-bit): [1b sign | 41b ms timestamp | 10b node ID | 12b seq (4096/ms)]\nUUIDv7   (128-bit): [48b unix_ts_ms | 4b ver=7 | 12b rand | 2b var | 62b rand]\nResult: Zero coordination + sequential B-Tree index appends',
+      pitfall: 'Using random UUIDv4 as a clustered primary key in MySQL/Postgres, causing random B-Tree page splits, poor cache locality, and heavy write amplification.'
+    },
+    {
+      index: 90,
+      id: 'system-design-090',
+      term: 'Gossip Protocol & Failure Detection (SWIM)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Decentralized peer-to-peer membership protocols where each node periodically exchanges state with a small random subset of peers, spreading cluster topology updates in O(log N) rounds. SWIM improves failure detection by using indirect pings through intermediary nodes to avoid false positives caused by single-link network blips.',
+      exampleLabel: 'Architecture',
+      example: 'SWIM Probe Cycle:\n  Node A pings Node B -> no reply\n  Node A asks K=3 random peers (C, D, E) to ping Node B indirectly\n  All fail -> Mark Node B SUSPECT -> Gossip -> Mark DEAD after timeout',
+      pitfall: 'Using gossip protocols for strongly consistent leader election—gossip provides eventual membership convergence, not consensus.'
+    },
+    {
+      index: 91,
+      id: 'system-design-091',
+      term: 'Cell-Based Architecture & Blast Radius Containment',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Partitions a massive system into multiple independent, self-contained "cells" (each with its own compute, cache, queues, and database) fronted by a thin, ultra-reliable routing layer. A bad deployment, noisy tenant, or database failure inside Cell 3 impacts only the small fraction of customers mapped to Cell 3.',
+      exampleLabel: 'Architecture',
+      example: 'Thin Cell Router (stateless, minimal code) -> hash(tenant_id) -> Cell ID\n  Cell 1 [API + Cache + DB] (Tenants 001..250)\n  Cell 2 [API + Cache + DB] (Tenants 251..500)\nZero shared mutable state between cells -> max blast radius = 1/N',
+      pitfall: 'Building "cells" that all call a shared global auth service or shared metadata database, silently re-introducing a global single point of failure.'
+    },
+    {
+      index: 92,
+      id: 'system-design-092',
+      term: 'Multi-Region Active-Active vs. Active-Passive',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Active-Passive serves traffic from one primary region while replicating data to a warm/cold standby region for disaster recovery (defined by RPO and RTO). Active-Active serves live reads and writes simultaneously across multiple regions for low global latency and rapid failover, but requires handling cross-region replication conflicts or home-region partitioning.',
+      exampleLabel: 'Architecture',
+      example: 'Active-Passive: US-East (100% live) --(async repl)--> US-West (standby, RTO=5m)\nActive-Active : US-East (live) <==(bi-dir repl or home-shard)==> EU-West (live)\n                Failover: Drain unhealthy region via DNS/Anycast health checks',
+      pitfall: 'Never testing regional failover in production—untested passive regions almost always suffer from stale configs, missing secrets, or unscaled capacity during a real disaster.'
+    },
+    {
+      index: 93,
+      id: 'system-design-093',
+      term: 'GeoDNS & Anycast Routing',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'GeoDNS returns different regional IP addresses based on the user\'s resolver location to route traffic to the nearest data center. Anycast advertises the exact same IP prefix from multiple global edge locations via BGP so internet routers automatically steer packets to the topologically closest PoP.',
+      exampleLabel: 'Architecture',
+      example: 'GeoDNS : EU user resolves api.example.com -> 198.51.100.10 (eu-west)\nAnycast: 203.0.113.1 announced via BGP from Tokyo, Frankfurt, Virginia\n         BGP routes each user to nearest edge PoP; absorbs DDoS locally',
+      pitfall: 'Running long-lived stateful TCP connections over Anycast without careful BGP stability—mid-connection route flaps can redirect packets to a different PoP and reset sockets.'
+    },
+    {
+      index: 94,
+      id: 'system-design-094',
+      term: 'Clock Skew, NTP & TrueTime',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Physical server clocks drift independently and NTP synchronization can jump backward or forward by tens of milliseconds, making wall-clock timestamps unreliable for ordering events across machines. Google Spanner\'s TrueTime uses atomic clocks and GPS receivers to expose a bounded time interval [earliest, latest] and performs a "commit wait" to guarantee external consistency.',
+      exampleLabel: 'Architecture',
+      example: 'TrueTime.now() -> [earliest, latest] (uncertainty epsilon ~ 1-7 ms)\nCommit timestamp s = latest\nCommit Wait: Sleep until TrueTime.now().earliest > s before releasing locks\nResult: Any later transaction is guaranteed to get a strictly larger timestamp',
+      pitfall: 'Using System.currentTimeMillis() / Date.now() to measure elapsed timeouts or order distributed writes—use monotonic clocks for durations and logical/consensus clocks for ordering.'
+    },
+    {
+      index: 95,
+      id: 'system-design-095',
+      term: 'Shuffle Sharding',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'An isolation technique that assigns each tenant a unique random subset (e.g., 2 out of 8 workers) rather than dedicating a single fixed shard. Because the combinatorial overlap between tenants is tiny (C(8,2) = 28 virtual shards), a toxic tenant knocking out both of its workers rarely overlaps completely with any other tenant.',
+      exampleLabel: 'Formula',
+      example: '8 physical workers, 2 assigned per tenant -> C(8, 2) = 28 combinations\nTenant A -> [W1, W4] | Tenant B -> [W1, W7]\nIf Tenant A kills W1 & W4, Tenant B still has healthy W7 (only 1/28 tenants fully hit)',
+      pitfall: 'Using shuffle sharding without client-side retry/failover across the tenant\'s assigned subset—if a client stays pinned to the poisoned worker, isolation provides no benefit.'
+    },
+    {
+      index: 96,
+      id: 'system-design-096',
+      term: 'Edge Compute & Regional Data Locality',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Edge compute executes lightweight logic (auth, A/B routing, SSR, personalization) in PoPs milliseconds from the user instead of a central cloud region. However, if an edge worker must make multiple round-trips back to a single centralized primary database, edge compute can actually increase total latency.',
+      exampleLabel: 'Architecture',
+      example: 'Bad Edge : Edge PoP (Tokyo) --(3x sequential SQL RTTs to US-East)--> 450 ms!\nGood Edge: Edge PoP (Tokyo) -> Local Read Replica / Edge KV (Tokyo) -> 18 ms\n           Compliance: Pin EU user PII strictly to EU regional shards (GDPR)',
+      pitfall: 'Moving API compute to the global edge without co-locating read data or caches nearby, turning fast local DB queries into multiple trans-oceanic round-trips.'
+    },
+    {
+      index: 97,
+      id: 'system-design-097',
+      term: 'Chaos Engineering & Game Days',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'The discipline of proactively injecting controlled faults (latency, packet loss, AZ blackholes, instance kills, dependency 500s) to verify that resilience mechanisms actually work under real traffic. Game Days are structured team exercises that test both technical failover and human incident-response runbooks.',
+      exampleLabel: 'Architecture',
+      example: 'Chaos Experiment Hypothesis:\n  Steady State : Checkout success >= 99.95%, p99 < 300 ms\n  Fault Inject : Drop 100% of traffic to Recommendations service for 10 min\n  Expected     : Circuit opens -> Fallback static list -> Checkout SLO holds',
+      pitfall: 'Injecting chaos in production without automated abort conditions (kill switches) and before basic observability, dashboards, and alerts are already reliable.'
+    },
+    {
+      index: 98,
+      id: 'system-design-098',
+      term: 'Capacity Planning & Auto-Scaling Lag',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Reactive auto-scaling takes minutes to detect metric breaches, provision instances, pull container images, and warm caches—far too slow for sudden flash-crowd spikes. Production capacity planning combines headroom buffers, predictive/scheduled scaling, and fast-starting warm pools.',
+      exampleLabel: 'Architecture',
+      example: 'Reactive Scale-Out Timeline:\n  Metric scrape (60s) + Eval window (60s) + VM/Pod boot (90s) + Warmup (30s) = 4 min lag\nMitigation: Maintain 30-40% headroom + pre-scale before known events + load shedding',
+      pitfall: 'Auto-scaling stateless API pods aggressively on CPU while forgetting that the downstream database cannot auto-scale in seconds, causing the newly scaled pods to DDoS the database.'
+    },
+    {
+      index: 99,
+      id: 'system-design-099',
+      term: 'Multi-Tenant Isolation (Silo, Pool, Bridge)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Multi-tenant SaaS architectures trade cost efficiency against noisy-neighbor and security isolation: Pool shares compute and tables via tenant_id (cheapest, highest blast radius); Silo dedicates separate databases/clusters per enterprise tenant (highest isolation and cost); Bridge shares compute while isolating storage per tenant.',
+      exampleLabel: 'Architecture',
+      example: 'Pool   : Shared App + Shared DB (Row-Level Security on tenant_id)\nBridge : Shared App + Dedicated Schema/DB per tenant\nSilo   : Dedicated App + Dedicated DB per enterprise tenant (strict compliance)',
+      pitfall: 'Forgetting a WHERE tenant_id = ? predicate in a pooled database query—enforce PostgreSQL Row-Level Security (RLS) at the database layer as defense-in-depth.'
+    },
+    {
+      index: 100,
+      id: 'system-design-100',
+      term: 'Distributed Transactions at Scale (Spanner & Deterministic Databases)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Global NewSQL systems scale strict ACID transactions across shards and regions by combining Raft/Paxos replication per shard with 2PC and synchronized clocks (Spanner, CockroachDB). Deterministic databases (Calvin, Fauna) instead agree on the global transaction input order first via consensus, letting every shard execute deterministically without 2PC lock round-trips.',
+      exampleLabel: 'Architecture',
+      example: 'Spanner Model : Per-shard Paxos + 2PC across shards + TrueTime commit-wait\nCalvin Model  : Consensus sequences all tx inputs -> Shards execute deterministically\nTrade-off     : Calvin avoids 2PC RTTs but requires knowing read/write sets upfront',
+      pitfall: 'Assuming globally distributed ACID databases make cross-continent transactions free—speed-of-light RTTs still apply whenever a transaction spans geographically distant shard leaders.'
+    }
   ]
 };
