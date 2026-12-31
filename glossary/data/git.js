@@ -514,5 +514,229 @@ window.GLOSSARY_TRACKS['git'] = {
     // =========================================================================
     // TIER 3: Production Patterns (#041–#060)
     // =========================================================================
+    {
+      index: 41,
+      id: 'git-041',
+      term: 'Rebase (git rebase)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: '`git rebase` replays a sequence of commits onto a new base commit, generating new commit SHAs and producing a clean, linear history without merge bubbles. Teams use it to bring feature branches up to date with `main` before opening a pull request.',
+      exampleLabel: 'Git CLI',
+      example: 'git fetch origin\ngit rebase origin/main\n# If conflicts occur: resolve, git add, then:\ngit rebase --continue',
+      pitfall: 'Rebasing commits that teammates have already based work on violates the Golden Rule of Rebasing and forces painful duplicate-commit resolution.'
+    },
+    {
+      index: 42,
+      id: 'git-042',
+      term: 'Interactive Rebase (git rebase -i)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Interactive rebase opens a todo list of commits so you can reorder (`pick`), combine (`squash` / `fixup`), rewrite messages (`reword`), pause to split (`edit`), or remove (`drop`) commits before review. It turns messy local experimentation into a crisp narrative of atomic commits.',
+      exampleLabel: 'Git CLI',
+      example: 'git rebase -i origin/main\n# pick 9f2a1b Add cache interface\n# fixup 4c8e0d Fix typo in cache interface\n# reword 7d1a3e Wire Redis client',
+      pitfall: 'Squashing unrelated concerns into a giant monolithic commit makes code review harder and breaks targeted reverts; keep distinct logical changes separate.'
+    },
+    {
+      index: 43,
+      id: 'git-043',
+      term: 'Rebase --onto',
+      tier: 3,
+      difficulty: 'Production',
+      definition: '`git rebase --onto <newbase> <upstream> <branch>` transplants an exact slice of commits (`<upstream>..<branch>`) onto `<newbase>`. It is indispensable for stacked PRs when the parent branch was squash-merged into `main` or when moving a branch onto a release line.',
+      exampleLabel: 'Git CLI',
+      example: '# Move feat-b (branched off feat-a) directly onto origin/main:\ngit rebase --onto origin/main feat-a feat-b',
+      pitfall: 'Running plain `git rebase origin/main` on a stacked branch after its parent was squash-merged replays already-landed commits and triggers needless conflicts.'
+    },
+    {
+      index: 44,
+      id: 'git-044',
+      term: 'Autosquash (fixup! / squash!)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Committing review tweaks with `git commit --fixup <sha>` prefixes the subject with `fixup!`, allowing `git rebase -i --autosquash` to automatically reorder and fold each fix into its target commit. Enable `rebase.autoSquash = true` globally to make PR cleanup effortless.',
+      exampleLabel: 'Git CLI',
+      example: 'git commit --fixup 8a3f12c\ngit rebase -i --autosquash origin/main',
+      pitfall: 'Leaving `fixup!` commits un-squashed when merging a non-squashed PR pollutes `main` history with meaningless messages.'
+    },
+    {
+      index: 45,
+      id: 'git-045',
+      term: 'Force Push With Lease (--force-with-lease)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: '`--force-with-lease` updates a rebased remote branch only if the remote ref still matches your local remote-tracking ref, preventing you from clobbering commits someone else pushed since your last fetch. Pair with `--force-if-includes` for even stricter protection.',
+      exampleLabel: 'Git CLI',
+      example: 'git push --force-with-lease --force-if-includes origin feat/auth',
+      pitfall: 'Running raw `git push --force` (or running a background IDE auto-fetch right before `--force-with-lease` without `--force-if-includes`) can silently wipe a colleague\'s pushed commits.'
+    },
+    {
+      index: 46,
+      id: 'git-046',
+      term: 'Cherry-Pick (git cherry-pick)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: '`git cherry-pick` copies the patch of one or more specific commits onto the current branch as new commits. It is the standard mechanism for backporting critical security hotfixes from `main` to a release branch; pass `-x` to record the source SHA in the commit message.',
+      exampleLabel: 'Git CLI',
+      example: 'git switch release/2.4\ngit cherry-pick -x 7e91c4a\ngit cherry-pick a1b2c3d^..f4e5d6c',
+      pitfall: 'Overusing cherry-pick between long-lived branches creates duplicate commits with different SHAs that later collide during merges.'
+    },
+    {
+      index: 47,
+      id: 'git-047',
+      term: 'Rerere (Reuse Recorded Resolution)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'When `rerere.enabled = true`, Git records how you resolve each conflict hunk in `.git/rr-cache` and automatically reapplies the same resolution if that exact conflict recurs during rebases, merges, or bisect runs.',
+      exampleLabel: 'Git Config',
+      example: 'git config --global rerere.enabled true\ngit config --global rerere.autoupdate true\ngit rerere status',
+      pitfall: 'If you record an incorrect conflict resolution once, rerere will keep reapplying it until you clear that entry with `git rerere forget <path>`.'
+    },
+    {
+      index: 48,
+      id: 'git-048',
+      term: 'Bisect (git bisect)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: '`git bisect` performs binary search across commit history to pinpoint the exact commit that introduced a regression in O(log N) steps. With `git bisect run <script>`, Git automates the entire search using a unit test or reproducer script returning exit code 0 (good) or 1-124 (bad).',
+      exampleLabel: 'Git CLI',
+      example: 'git bisect start HEAD v2.3.0\ngit bisect run go test ./pkg/parser -run TestEdgeCase\ngit bisect reset',
+      pitfall: 'Forgetting `git bisect reset` leaves you in detached HEAD state, and non-compiling historical commits need exit code 125 (`git bisect skip`) so they don\'t skew the search.'
+    },
+    {
+      index: 49,
+      id: 'git-049',
+      term: 'Blame (git blame)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: '`git blame` annotates every line of a file with the commit SHA, author, and timestamp that last modified it. Pass `-w` to ignore whitespace, `-M` / `-C` to follow moved or copied lines across files, and `-L start,end` to scope to a specific function.',
+      exampleLabel: 'Git CLI',
+      example: 'git blame -w -C -L 40,85 internal/scheduler/queue.go',
+      pitfall: 'Taking `git blame` at face value after a mass formatting commit hides the true origin of a bug unless you configure `--ignore-revs-file`.'
+    },
+    {
+      index: 50,
+      id: 'git-050',
+      term: 'Pickaxe Search (git log -S / -G)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Pickaxe search finds commits that changed the history of a specific symbol or pattern. `-S <string>` finds commits where the occurrence count of `<string>` changed (added or removed), while `-G <regex>` matches any commit whose diff hunk contains the regex.',
+      exampleLabel: 'Git CLI',
+      example: 'git log -S "MaxIdleConns" --oneline\ngit log -G "timeout\\s*=\\s*[0-9]+" -p -- config/',
+      pitfall: 'Using `-S` when a line was only modified (not added or deleted) returns zero results because the occurrence count stayed constant; switch to `-G` for in-place edits.'
+    },
+    {
+      index: 51,
+      id: 'git-051',
+      term: 'Git Worktree (git worktree)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: '`git worktree` attaches multiple separate working directories to a single shared `.git` object database, letting you check out a hotfix branch or review a PR in parallel without stashing, recloning, or invalidating build caches.',
+      exampleLabel: 'Git CLI',
+      example: 'git worktree add ../repo-hotfix release/2.4\ngit worktree list\ngit worktree remove ../repo-hotfix',
+      pitfall: 'Git prevents checking out the same branch in two worktrees simultaneously, and deleting a worktree directory with `rm -rf` instead of `git worktree remove` leaves stale metadata until `git worktree prune` runs.'
+    },
+    {
+      index: 52,
+      id: 'git-052',
+      term: 'Client-Side Git Hooks',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Client-side hooks are executable scripts (such as `pre-commit`, `commit-msg`, and `pre-push`) that run automatically around local Git lifecycle events to enforce linting, formatting, or secret checks. Teams version them in-repo and point `core.hooksPath` to that directory.',
+      exampleLabel: 'Git Config',
+      example: 'git config core.hooksPath .githooks\nchmod +x .githooks/pre-commit\n# Bypass only when justified:\ngit commit --no-verify -m "wip"',
+      pitfall: 'Client-side hooks are trivially bypassed with `--no-verify` and are never a security boundary; always mirror critical checks in CI or server-side hooks.'
+    },
+    {
+      index: 53,
+      id: 'git-053',
+      term: 'Conventional Commits',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Conventional Commits is a structured commit message specification (`type(scope): description`, e.g., `feat:`, `fix:`, `feat!:`) that makes commit history machine-parseable for automated changelog generation and Semantic Versioning bumps.',
+      exampleLabel: 'Git CLI',
+      example: 'git commit -m "feat(auth)!: drop legacy SHA-1 session tokens" \\\n  -m "BREAKING CHANGE: clients must re-authenticate."',
+      pitfall: 'Enforcing Conventional Commits on every intermediate WIP commit slows developers down; enforce it on PR titles when using squash merges instead.'
+    },
+    {
+      index: 54,
+      id: 'git-054',
+      term: 'Semantic Versioning Tags',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Semantic Versioning (`MAJOR.MINOR.PATCH`, e.g., `v2.4.1`) encodes API compatibility guarantees into annotated Git tags so package managers (like Go modules and npm) and container build pipelines can resolve deterministic releases.',
+      exampleLabel: 'Git CLI',
+      example: 'git tag -a v2.4.1 -m "Fix connection leak in pool"\ngit push origin v2.4.1\ngit tag --list "v2.*" --sort=-v:refname',
+      pitfall: 'Moving or deleting a published SemVer tag breaks Go module checksum databases (`sum.golang.org`) and causes non-reproducible Docker builds.'
+    },
+    {
+      index: 55,
+      id: 'git-055',
+      term: 'Trunk-Based Development',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Trunk-Based Development is a branching model where all engineers integrate small, short-lived branches into a single always-releasable `main` branch daily, using feature flags rather than long-lived feature branches to hide incomplete work.',
+      exampleLabel: 'Git CLI',
+      example: 'git switch -c feat/checkout-v2 origin/main\n# Keep PRs small (< 400 LOC), merge same day:\ngit push -u origin feat/checkout-v2',
+      pitfall: 'Adopting trunk-based development without fast CI, feature flags, and automated tests turns `main` into a broken integration bottleneck.'
+    },
+    {
+      index: 56,
+      id: 'git-056',
+      term: 'Merge Queue',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'A merge queue serializes approved pull requests by speculatively rebasing or merging each PR onto the latest queued `main` state and running CI before landing it. It eliminates "semantic merge conflicts" where two green PRs break `main` when combined.',
+      exampleLabel: 'Git Config',
+      example: '# Typical merge queue flow (GitHub / Mergify):\n# 1. PR approved + checks green -> enters queue\n# 2. Queue creates temporary merge group branch\n# 3. CI passes on combined state -> fast-forwards main',
+      pitfall: 'Running slow, flaky 45-minute test suites inside a merge queue causes queue starvation; split fast blocking checks from nightly soak tests.'
+    },
+    {
+      index: 57,
+      id: 'git-057',
+      term: 'Diff3 Conflict Style (zdiff3)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Setting `merge.conflictStyle = zdiff3` adds a third `|||||||` section inside conflict markers showing the original common-ancestor code alongside both sides, while trimming matching prefix/suffix lines. Seeing the base version turns guesswork conflict resolution into an obvious three-way comparison.',
+      exampleLabel: 'Git Config',
+      example: 'git config --global merge.conflictStyle zdiff3\n# Conflict block now shows:\n# <<<<<<< HEAD ... ||||||| base ... ======= ... >>>>>>> branch',
+      pitfall: 'Sticking with the default two-way conflict style hides whether a line was added by one side or deleted by the other, leading to silent regressions.'
+    },
+    {
+      index: 58,
+      id: 'git-058',
+      term: '.git-blame-ignore-revs',
+      tier: 3,
+      difficulty: 'Production',
+      definition: '`.git-blame-ignore-revs` is a versioned file listing full 40-character SHAs of noisy bulk-formatting or lint-migration commits so `git blame` skips over them and attributes each line to the last substantive author.',
+      exampleLabel: 'Git Config',
+      example: '# .git-blame-ignore-revs\n# Run prettier across src/\n4f8c2e91b3a0d7f6e5c4b3a29182736455667788\n\ngit config blame.ignoreRevsFile .git-blame-ignore-revs',
+      pitfall: 'Mixing functional logic changes into a bulk formatting commit listed in `.git-blame-ignore-revs` hides real behavior changes from future investigators.'
+    },
+    {
+      index: 59,
+      id: 'git-059',
+      term: 'Patch Files (format-patch / git am)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: '`git format-patch` exports commits as mbox-formatted patch files preserving author, date, and message, while `git am` ("apply mailbox") replays them cleanly onto another repository. This workflow powers kernel development, air-gapped transfers, and cross-repo migrations.',
+      exampleLabel: 'Git CLI',
+      example: 'git format-patch -3 -o patches/ HEAD\ngit am --3way patches/*.patch',
+      pitfall: 'Using `git apply` instead of `git am` only modifies the working tree and drops all commit metadata, author attribution, and commit boundaries.'
+    },
+    {
+      index: 60,
+      id: 'git-060',
+      term: 'Submodule vs Subtree',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'A Git submodule embeds a separate repository pinned to an exact commit SHA via a gitlink entry and `.gitmodules`, while `git subtree` merges an external repo\'s files directly into a subdirectory of the parent repo. Submodules keep histories isolated; subtrees keep clones simple at the cost of repo size.',
+      exampleLabel: 'Git CLI',
+      example: 'git submodule add https://github.com/org/proto.git proto\ngit submodule update --init --recursive\ngit subtree pull --prefix=vendor/lib repo main --squash',
+      pitfall: 'Forgetting to push a submodule\'s new commit before pushing the parent repo leaves CI and teammates pointing at a nonexistent commit SHA.'
+    },
+
+    // =========================================================================
+    // TIER 4: Internals & Edge Cases (#061–#080)
+    // =========================================================================
   ]
 };
