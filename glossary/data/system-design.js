@@ -738,5 +738,229 @@ window.GLOSSARY_TRACKS['system-design'] = {
     // =========================================================================
     // TIER 4: INTERNALS & EDGE CASES (#061 - #080)
     // =========================================================================
+    {
+      index: 61,
+      id: 'system-design-061',
+      term: 'Write-Ahead Log (WAL)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Before modifying in-memory data pages or indexes, a database appends every mutation sequentially to a durable Write-Ahead Log on disk (flushed via fsync). Sequential appends are orders of magnitude faster than random page writes and guarantee crash recovery by replaying uncommitted dirty pages.',
+      exampleLabel: 'Architecture',
+      example: '1. Write mutation to WAL buffer -> fsync() to disk (sequential I/O)\n2. Update in-memory buffer pool page -> ACK client COMMIT\n3. Background checkpointer flushes dirty pages to data files lazily',
+      pitfall: 'Disabling fsync or synchronous_commit for benchmark speed, risking silent corruption or lost committed transactions on sudden power loss.'
+    },
+    {
+      index: 62,
+      id: 'system-design-062',
+      term: 'LSM-Tree & SSTables',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Log-Structured Merge-Trees (used by RocksDB, Cassandra, LevelDB) buffer writes in an in-memory sorted MemTable (backed by a WAL) and flush them sequentially into immutable sorted disk files called SSTables. This converts random writes into high-throughput sequential I/O at the cost of checking multiple levels on reads.',
+      exampleLabel: 'Architecture',
+      example: 'Write: WAL -> MemTable (RAM) --(flush)--> L0 SSTable -> L1 -> L2 (compacted)\nRead : Check MemTable -> Bloom Filters -> L0..Ln SSTables (newest key wins)',
+      pitfall: 'Running heavy range scans or unindexed point lookups on an LSM store with high L0 file accumulation, causing severe read tail-latency spikes.'
+    },
+    {
+      index: 63,
+      id: 'system-design-063',
+      term: 'Compaction & Write/Read/Space Amplification',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'LSM-trees run background compaction to merge overlapping SSTables, discard overwritten/deleted keys (tombstones), and bound read latency. Storage engines constantly balance three amplifications: Write Amplification (bytes written to disk per logical byte), Read Amplification (disk reads per lookup), and Space Amplification (disk footprint vs. logical data size).',
+      exampleLabel: 'Formula',
+      example: 'RUM Conjecture (Read / Update / Memory-Space trade-off):\n  Size-Tiered Compaction: Lower Write Amp, higher Space Amp (up to 2x temp disk)\n  Leveled Compaction    : Lower Space & Read Amp, higher Write Amp (10x-30x)',
+      pitfall: 'Running disks above 70-80% capacity on an LSM database, leaving insufficient headroom for compaction to rewrite large SSTables and stalling all writes.'
+    },
+    {
+      index: 64,
+      id: 'system-design-064',
+      term: 'Bloom Filters',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'A compact probabilistic bit-array data structure that tests set membership using k hash functions. It guarantees zero false negatives ("definitely not present") with a tunable small false-positive rate ("probably present"), letting LSM-trees skip disk reads for nonexistent keys.',
+      exampleLabel: 'Formula',
+      example: '10 bits per key, k = 7 hash functions -> ~1% false positive rate\nLookup key "user:999" in SSTable:\n  Bloom bit == 0 -> Skip SSTable completely (0 disk I/O)\n  Bloom bit == 1 -> Read SSTable index block to verify',
+      pitfall: 'Using a standard Bloom filter when you need element deletion—clearing bits breaks other keys; use Counting Bloom filters or Cuckoo filters instead.'
+    },
+    {
+      index: 65,
+      id: 'system-design-065',
+      term: 'MVCC (Multi-Version Concurrency Control)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'MVCC maintains multiple timestamped versions of each row so readers see a consistent point-in-time snapshot without blocking writers, and writers do not block readers. Old row versions (dead tuples) are later reclaimed by background garbage collection (e.g., PostgreSQL VACUUM).',
+      exampleLabel: 'SQL',
+      example: 'Row id=10: [v1: xmin=100, xmax=105, val="A"] | [v2: xmin=105, xmax=inf, val="B"]\nTx 102 (started before 105) reads v1 ("A") with zero locks\nTx 108 reads v2 ("B"); VACUUM reclaims v1 once no active tx < 105 exists',
+      pitfall: 'Leaving idle-in-transaction connections open for hours, which prevents VACUUM from reclaiming dead tuples and causes catastrophic table bloat and transaction ID wraparound.'
+    },
+    {
+      index: 66,
+      id: 'system-design-066',
+      term: 'Isolation Levels (Read Committed, Repeatable Read, Snapshot, Serializable)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Isolation levels define which concurrency anomalies (dirty reads, non-repeatable reads, phantom reads, write skew) a database prevents. Stronger levels simplify application correctness but increase lock contention or serialization aborts requiring client retries.',
+      exampleLabel: 'SQL',
+      example: 'Read Committed  : No dirty reads (Postgres default)\nRepeatable Read : Consistent snapshot; prevents non-repeatable reads\nSerializable    : Equivalent to serial execution (SSI or 2PL); prevents write skew\nSET TRANSACTION ISOLATION LEVEL SERIALIZABLE;',
+      pitfall: 'Enabling Serializable isolation without adding retry logic for SQLSTATE 40001 (serialization_failure) errors in the application layer.'
+    },
+    {
+      index: 67,
+      id: 'system-design-067',
+      term: 'Write Skew & Phantom Reads',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Write skew occurs under Snapshot Isolation when two concurrent transactions read overlapping rows, make decisions based on what they saw, and update disjoint rows—violating a multi-row invariant (like "at least one doctor stays on call"). Phantom reads occur when a transaction inserts a new row that invalidates a range query made by a concurrent transaction.',
+      exampleLabel: 'SQL',
+      example: '-- Invariant: >= 1 doctor on call. Both Alice & Bob are on call.\n-- Tx A & Tx B both run: SELECT count(*) FROM on_call WHERE active = true; -> 2\n-- Tx A: UPDATE on_call SET active=false WHERE name=\'Alice\'; COMMIT;\n-- Tx B: UPDATE on_call SET active=false WHERE name=\'Bob\';   COMMIT; -> 0 on call!',
+      pitfall: 'Relying on Snapshot Isolation (Postgres Repeatable Read) to enforce cross-row invariants without SELECT ... FOR UPDATE locks or Serializable isolation.'
+    },
+    {
+      index: 68,
+      id: 'system-design-068',
+      term: 'Two-Phase Locking (2PL) vs. Optimistic Concurrency Control (OCC)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Two-Phase Locking (pessimistic) acquires shared/exclusive locks before reading or writing and releases them only at commit, preventing conflicts upfront at the cost of deadlocks and blocking. Optimistic Concurrency Control lets transactions proceed without locks and validates a version/CAS token at commit time, aborting and retrying on conflict.',
+      exampleLabel: 'SQL',
+      example: '-- OCC with version column:\nUPDATE inventory SET qty = qty - 1, version = version + 1\nWHERE sku = \'A12\' AND version = 7;\n-- If 0 rows affected -> concurrent write won -> reload and retry',
+      pitfall: 'Using OCC on a hyper-contended hot row (like a flash-sale counter), causing 95% of transactions to abort and waste CPU in endless retry loops.'
+    },
+    {
+      index: 69,
+      id: 'system-design-069',
+      term: 'Leader-Follower Replication (Sync vs. Semi-Sync vs. Async)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'All writes go to a single leader, which ships logs to followers. Async replication returns immediately (fast, risks data loss on leader crash); sync waits for all followers (durable, stalls if any follower dies); semi-sync waits for at least one follower to confirm durability before acknowledging.',
+      exampleLabel: 'Architecture',
+      example: 'Async    : Leader commits -> ACK (0 extra RTT, RPO > 0)\nSemi-Sync: Leader -> 1 Follower WAL fsync -> ACK (durable to 1-node loss)\nFull Sync: Leader -> All Followers -> ACK (1 slow node halts cluster)',
+      pitfall: 'Promoting an lagging async follower to leader during failover without accounting for lost committed writes, causing downstream systems to reference vanished IDs.'
+    },
+    {
+      index: 70,
+      id: 'system-design-070',
+      term: 'Multi-Leader Replication & Conflict Resolution',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Multiple nodes accept writes concurrently (e.g., one leader per geographic region or offline-first mobile clients) and replicate asynchronously to peers. Because two leaders can modify the same record simultaneously, systems must resolve write conflicts via Last-Write-Wins (LWW), custom merge logic, or CRDTs.',
+      exampleLabel: 'Architecture',
+      example: 'US-East Leader: SET title="Alpha" @ t=10:00:01.050\nEU-West Leader: SET title="Beta"  @ t=10:00:01.045\nAsync sync collides -> LWW drops "Beta" silently unless merged',
+      pitfall: 'Using Last-Write-Wins with wall-clock timestamps across regions—clock skew silently drops newer writes with zero error raised to the user.'
+    },
+    {
+      index: 71,
+      id: 'system-design-071',
+      term: 'Leaderless Replication & Quorum Reads/Writes (W + R > N)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Dynamo-style stores (Cassandra, Riak) send writes and reads directly to multiple replicas without a single leader. With N replicas, write quorum W, and read quorum R, satisfying W + R > N ensures the read set overlaps with at least one replica holding the latest write.',
+      exampleLabel: 'Formula',
+      example: 'N = 3 replicas:\n  W = 2, R = 2 -> W + R = 4 > 3 (stronger overlap, tolerates 1 node down)\n  W = 1, R = 3 -> Fast writes, slow reads\n  W = 1, R = 1 -> Eventual consistency (highest availability, stale reads likely)',
+      pitfall: 'Assuming W + R > N guarantees linearizability—concurrent writes, sloppy quorums, and node replacements can still return stale or non-monotonic reads.'
+    },
+    {
+      index: 72,
+      id: 'system-design-072',
+      term: 'Sloppy Quorums & Hinted Handoff',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'When a network partition makes a key\'s home replicas unreachable, a sloppy quorum temporarily accepts writes on other healthy fallback nodes to preserve write availability. Once the home replicas recover, fallback nodes forward the buffered writes back via hinted handoff.',
+      exampleLabel: 'Architecture',
+      example: 'Home nodes for Key K: [Node 1, Node 2 (DOWN), Node 3]\nSloppy Write -> Written to Node 1, Node 3, and temporary Node 4 (with hint: "for Node 2")\nNode 2 recovers -> Node 4 replays hinted writes -> deletes local hint',
+      pitfall: 'Relying on W + R > N to guarantee fresh reads while sloppy quorums are enabled—readers querying the original home nodes will not see writes parked on fallback nodes.'
+    },
+    {
+      index: 73,
+      id: 'system-design-073',
+      term: 'Anti-Entropy & Merkle Trees',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Anti-entropy is a background reconciliation process that detects and repairs silent divergence between replicas caused by dropped writes or node downtime. Replicas exchange Merkle Trees (hierarchical hashes of key ranges) so they compare O(log N) branch hashes and transfer only the exact differing keys.',
+      exampleLabel: 'Architecture',
+      example: 'Root Hash differs -> Compare Left/Right Child Hashes\n  Left matches (skip 50% of data) | Right differs -> Recurse\n  Pinpoint differing leaf bucket -> Sync only 3 diverged keys',
+      pitfall: 'Skipping periodic anti-entropy repairs in Cassandra/Dynamo clusters, allowing deleted data (tombstones) past gc_grace_seconds to resurrect as "zombie" records.'
+    },
+    {
+      index: 74,
+      id: 'system-design-074',
+      term: 'Read Repair',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'During a quorum read in a leaderless store, the coordinator compares versions returned by all queried replicas. If one replica holds an older version, the coordinator writes the latest value back to the stale replica (synchronously or asynchronously) to heal divergence on the hot read path.',
+      exampleLabel: 'Architecture',
+      example: 'Client Read (R=2) -> Coordinator queries N1 (v5), N2 (v5), N3 (v3)\nCoordinator returns v5 to client AND sends Repair(k, v5) -> N3',
+      pitfall: 'Relying solely on read repair for consistency—rarely read "cold" keys never get repaired and stay permanently diverged until anti-entropy runs.'
+    },
+    {
+      index: 75,
+      id: 'system-design-075',
+      term: 'Vector Clocks & Lamport Timestamps',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Logical clocks order events across distributed nodes without trusting unsynchronized physical clocks. Lamport timestamps provide a total partial-order scalar (if A caused B, L(A) < L(B)), while Vector Clocks track a vector of per-node counters to distinguish causal ancestry from true concurrent conflicts.',
+      exampleLabel: 'Architecture',
+      example: 'Event X: {A:2, B:1} | Event Y: {A:2, B:2} -> X happened-before Y (no conflict)\nEvent P: {A:2, B:1} | Event Q: {A:1, B:2} -> Concurrent! Conflict detected\nClient/Server merges siblings P and Q -> writes {A:2, B:2}',
+      pitfall: 'Letting vector clocks grow unboundedly by keying entries on transient client IDs rather than a small bounded set of server replica IDs.'
+    },
+    {
+      index: 76,
+      id: 'system-design-076',
+      term: 'Split-Brain & Fencing Tokens',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Split-brain occurs when a network partition or GC pause causes two nodes to simultaneously believe they are the sole leader, corrupting shared storage. Fencing tokens solve this: the lock/consensus service issues a monotonically increasing epoch number with every lease, and the storage layer rejects any write carrying an older token.',
+      exampleLabel: 'Architecture',
+      example: 'Node A gets Lock (token=33) -> pauses 20s in GC -> lease expires\nNode B gets Lock (token=34) -> writes to Storage (storage stores max_token=34)\nNode A wakes up -> tries write with token=33 -> Storage REJECTS (33 < 34)',
+      pitfall: 'Using a distributed lock (like Redis Redlock) without validating a monotonic fencing token at the storage layer, which still permits stale writes after process pauses.'
+    },
+    {
+      index: 77,
+      id: 'system-design-077',
+      term: 'Cascading Failures & Retry Storms',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'A cascading failure happens when one overloaded component degrades and pushes extra load (timeouts, retries, failover traffic) onto neighboring nodes, knocking them down like dominoes. Retry storms amplify traffic exponentially across service layers: 3 retries at each of 3 layers multiplies a single failure by 27x.',
+      exampleLabel: 'Formula',
+      example: '3-hop call chain (Edge -> Service A -> Service B -> DB), 3 retries per hop:\n  1 failed DB call -> 3 * 3 * 3 = 27x traffic amplification!\nFix: Retry budgets (cap retries at 10% of normal traffic) + retry only at one layer',
+      pitfall: 'Configuring automatic retries independently in the HTTP client, service mesh sidecar, and API gateway simultaneously.'
+    },
+    {
+      index: 78,
+      id: 'system-design-078',
+      term: 'Gray Failures & Metastable Failures',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'A gray failure is a subtle partial degradation (e.g., 5% packet drops or slow disk I/O) that passes basic health checks while harming user traffic. A metastable failure is a self-sustaining degraded state where a system remains stuck in collapse—driven by retries, cold caches, or thread exhaustion—long after the original trigger is gone.',
+      exampleLabel: 'Architecture',
+      example: 'Trigger: 10s traffic spike -> Cache evicted / DB slows down -> Requests time out\nTrigger ends, but client retries keep DB at 100% CPU indefinitely (metastable)\nRecovery requires shedding load below the recovery threshold to break the loop',
+      pitfall: 'Assuming an outage will heal automatically once a traffic spike ends—metastable states often require active load shedding or circuit opening to recover.'
+    },
+    {
+      index: 79,
+      id: 'system-design-079',
+      term: 'Hot Keys & Partition Skew',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Even with uniform hashing, real-world traffic follows a Zipfian distribution where a few celebrity accounts, viral posts, or global config keys receive orders of magnitude more traffic than average, overloading one cache or database shard while peers sit idle.',
+      exampleLabel: 'Architecture',
+      example: 'Hot Key "celeb:1" -> 80,000 RPS hits Shard 3 (limit: 15,000 RPS)\nRead Fix : Local in-process L1 cache (5s TTL) or salted copies celeb:1#0..#9\nWrite Fix: Key salting (split counter across 10 sub-keys, sum on read)',
+      pitfall: 'Adding more database or Redis shards to fix a hot-key outage—a single key still hashes to exactly one shard regardless of cluster size.'
+    },
+    {
+      index: 80,
+      id: 'system-design-080',
+      term: 'Head-of-Line (HoL) Blocking',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Occurs when a slow or stalled item at the front of a FIFO queue, TCP stream, or Kafka partition delays all independent items queued behind it. HoL blocking appears at multiple layers: TCP packet loss stalling HTTP/2 streams, slow messages stalling a Kafka partition, or blocking CPU work stalling an event loop.',
+      exampleLabel: 'Architecture',
+      example: 'TCP HoL   : Packet 2 lost -> Packets 3,4,5 (for other HTTP/2 streams) held in kernel buffer\nQueue HoL : 1 slow 30s export job blocks 500 fast 10ms notification jobs in same queue\nFix       : HTTP/3 (QUIC) at transport; separate fast/slow priority queues at app layer',
+      pitfall: 'Mixing fast interactive user tasks and slow batch jobs in the same queue or worker pool, causing interactive p99 latency to spike whenever batch jobs run.'
+    },
+
+    // =========================================================================
+    // TIER 5: SCALE & DISTRIBUTED TRADE-OFFS (#081 - #100)
+    // =========================================================================
   ]
 };
