@@ -502,6 +502,226 @@ window.GLOSSARY_TRACKS['nodejs-patterns'] = {
       exampleLabel: 'Node.js',
       example: 'import { createReadStream } from \'node:fs\';\nimport { pipeline } from \'node:stream/promises\';\nasync function serveFile(filePath, res) {\n  await pipeline(createReadStream(filePath), res);\n}',
       pitfall: 'Failing to validate and normalize user-supplied file paths before streaming opens path-traversal vulnerabilities.'
+    },
+    {
+      index: 41,
+      id: 'nodejs-patterns-041',
+      term: 'Factory Function Pattern',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Returning configured objects from plain functions instead of exposing class constructors with new. Factories decouple callers from concrete implementations, enable closure-based privacy, and let you swap implementations based on environment.',
+      exampleLabel: 'Node.js',
+      example: 'export function createRateLimiter({ max, windowMs }) {\n  const hits = new Map();\n  return { allow: (key) => checkLimit(hits, key, max, windowMs) };\n}',
+      pitfall: 'Creating thousands of tiny factory instances per second with per-instance closures allocates more memory than sharing methods on a class prototype.'
+    },
+    {
+      index: 42,
+      id: 'nodejs-patterns-042',
+      term: 'Builder Pattern (Fluent API)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Constructing complex configuration objects—such as SQL queries, HTTP clients, or retry policies—through chained setter methods that return this and validate invariants in a final build() call.',
+      exampleLabel: 'Node.js',
+      example: 'const req = new RequestBuilder()\n  .url(\'https://api.internal/orders\')\n  .timeout(2000)\n  .retries(3)\n  .build();',
+      pitfall: 'Mutating a shared builder instance across concurrent requests causes cross-request parameter contamination; always instantiate a fresh builder per build.'
+    },
+    {
+      index: 43,
+      id: 'nodejs-patterns-043',
+      term: 'Revealing Constructor Pattern',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Passing an executor function into a constructor so internal mutators (like Promise resolve/reject) are exposed only during construction and remain permanently sealed from external callers afterward.',
+      exampleLabel: 'Node.js',
+      example: 'class ImmutableBuffer {\n  constructor(size, executor) {\n    const buf = Buffer.alloc(size);\n    executor((val, off) => buf.write(val, off));\n    this.read = () => buf.toString();\n  }\n}',
+      pitfall: 'Storing references to the executor mutators outside the constructor leaks write access and breaks the immutability guarantee.'
+    },
+    {
+      index: 44,
+      id: 'nodejs-patterns-044',
+      term: 'Singleton via Module Cache',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Exporting an already-instantiated object (such as a logger or connection pool) from a module so Node.js module caching shares that single instance across importers without writing boilerplate getInstance() classes.',
+      exampleLabel: 'Node.js',
+      example: '// pool.mjs\nimport { Pool } from \'pg\';\nexport const dbPool = new Pool({ max: 20 });',
+      pitfall: 'Module-level singletons make unit testing harder to isolate and can silently duplicate if two incompatible versions of the package exist in node_modules.'
+    },
+    {
+      index: 45,
+      id: 'nodejs-patterns-045',
+      term: 'Dependency Injection (Explicit Wiring)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Passing collaborators (databases, clocks, HTTP clients) as arguments to factories or constructors instead of hardcoding module imports inside business logic. Explicit wiring makes unit tests fast and deterministic without module mocking hacks.',
+      exampleLabel: 'Node.js',
+      example: 'export function createOrderService({ db, paymentClient, clock }) {\n  return {\n    async place(order) {\n      await paymentClient.charge(order.total);\n      return db.insert({ ...order, createdAt: clock.now() });\n    }\n  };\n}',
+      pitfall: 'Passing an entire global appContext bag into every function hides real dependencies and turns explicit DI back into an implicit service locator.'
+    },
+    {
+      index: 46,
+      id: 'nodejs-patterns-046',
+      term: 'Service Locator vs DI Container',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'A Service Locator lets components pull dependencies from a central registry at runtime, whereas a DI Container wires the object graph at startup and injects dependencies into constructors. Prefer simple manual composition roots in Node.js before reaching for reflection-heavy containers.',
+      exampleLabel: 'Node.js',
+      example: '// composition-root.mjs\nconst db = createDb(config.dbUrl);\nconst repo = createUserRepo({ db });\nexport const app = createHttpApp({ userService: createUserService({ repo }) });',
+      pitfall: 'Overusing Service Locators delays missing-dependency failures until a rarely executed runtime path hits production.'
+    },
+    {
+      index: 47,
+      id: 'nodejs-patterns-047',
+      term: 'Strategy Pattern',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Encapsulating interchangeable algorithms—such as JSON/YAML serializers, auth verifiers, or pricing calculators—behind a common function signature and injecting the desired strategy at runtime.',
+      exampleLabel: 'Node.js',
+      example: 'const serializers = {\n  json: (obj) => JSON.stringify(obj),\n  ndjson: (arr) => arr.map(JSON.stringify).join(\'\\n\')\n};\nexport const encode = (format, data) => serializers[format](data);',
+      pitfall: 'Allowing untrusted input to index directly into a strategy map without Object.hasOwn() checks can invoke inherited Object.prototype properties.'
+    },
+    {
+      index: 48,
+      id: 'nodejs-patterns-048',
+      term: 'State Pattern',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Modeling an object whose behavior changes across lifecycle phases (e.g., socket Offline, Connecting, Ready, Draining) by delegating operations to dedicated state handlers rather than sprawling boolean flags and nested if-else blocks.',
+      exampleLabel: 'Node.js',
+      example: 'class Connection {\n  setState(next) { this.state = next; }\n  send(msg) { return this.state.send(msg); }\n}',
+      pitfall: 'Allowing asynchronous callbacks from an older state to trigger transitions after the state machine has already moved on causes corrupted state.'
+    },
+    {
+      index: 49,
+      id: 'nodejs-patterns-049',
+      term: 'Template Method Pattern',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Defining the invariant skeleton of an algorithm (e.g., read file, parse, validate, write) in a base class or higher-order function while delegating format-specific steps to subclasses or injected hook functions.',
+      exampleLabel: 'Node.js',
+      example: 'async function runImport(path, parseFn) {\n  const raw = await fs.promises.readFile(path, \'utf8\');\n  const rows = parseFn(raw);\n  return saveBatch(rows);\n}',
+      pitfall: 'Relying on deep class inheritance for template methods when a simple higher-order function with hook callbacks is far easier to compose and test.'
+    },
+    {
+      index: 50,
+      id: 'nodejs-patterns-050',
+      term: 'Middleware Pipeline Pattern',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Chaining composable request/message handlers where each stage inspects or transforms the context and invokes next() to delegate downstream (onion model in Koa/Fastify or linear chain in Express). Cross-cutting concerns like auth, tracing, and compression live cleanly as middleware.',
+      exampleLabel: 'Node.js',
+      example: 'async function compose(middlewares, ctx) {\n  let idx = -1;\n  const dispatch = async (i) => {\n    if (i <= idx) throw new Error(\'next() called twice\');\n    idx = i;\n    const fn = middlewares[i];\n    if (fn) await fn(ctx, () => dispatch(i + 1));\n  };\n  await dispatch(0);\n}',
+      pitfall: 'Calling next() after already sending the HTTP response triggers ERR_HTTP_HEADERS_SENT and produces double-handled side effects.'
+    },
+    {
+      index: 51,
+      id: 'nodejs-patterns-051',
+      term: 'Command Pattern (Task & Undo Queue)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Encapsulating an action and its parameters as a self-contained command object with execute() (and optionally undo() or serialize()) methods. This decouples action invokers from executors and enables queuing, auditing, retries, and delayed replay.',
+      exampleLabel: 'Node.js',
+      example: 'function createTransferCmd(ledger, from, to, amt) {\n  return {\n    run: () => ledger.move(from, to, amt),\n    undo: () => ledger.move(to, from, amt)\n  };\n}',
+      pitfall: 'Storing non-serializable closures or live database connections inside commands that later need to be persisted to a durable queue.'
+    },
+    {
+      index: 52,
+      id: 'nodejs-patterns-052',
+      term: 'Iterator & Async Generator Pattern',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Exposing paginated or streaming data sources through standard Symbol.asyncIterator / async function* generators so callers traverse arbitrary backends uniformly with for await...of without knowing cursor or offset mechanics.',
+      exampleLabel: 'Node.js',
+      example: 'async function* listUsers(api) {\n  let cursor = null;\n  do {\n    const page = await api.getUsers({ cursor });\n    yield* page.items;\n    cursor = page.nextCursor;\n  } while (cursor);\n}',
+      pitfall: 'Forgetting to clean up open database cursors inside a try/finally block in the generator when the consumer exits early via break.'
+    },
+    {
+      index: 53,
+      id: 'nodejs-patterns-053',
+      term: 'Repository Pattern',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Encapsulating data-access queries and persistence mapping behind a domain-centric collection interface (e.g., userRepo.findByEmail). Services stay focused on business rules while SQL, ORM quirks, and caching details stay isolated.',
+      exampleLabel: 'Node.js',
+      example: 'export function createUserRepo(pool) {\n  return {\n    async findById(id) {\n      const { rows } = await pool.query(\'SELECT * FROM users WHERE id=$1\', [id]);\n      return rows[0] ?? null;\n    }\n  };\n}',
+      pitfall: 'Building overly generic repositories that hide query plans and cause N+1 query storms when callers fetch related entities in loops.'
+    },
+    {
+      index: 54,
+      id: 'nodejs-patterns-054',
+      term: 'Unit of Work Pattern',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Coordinating multiple repository writes inside a single atomic database transaction by passing a scoped transaction client through a callback boundary that commits on resolve and rolls back automatically on rejection.',
+      exampleLabel: 'Node.js',
+      example: 'async function withTx(pool, fn) {\n  const client = await pool.connect();\n  try {\n    await client.query(\'BEGIN\');\n    const res = await fn(client);\n    await client.query(\'COMMIT\');\n    return res;\n  } catch (e) { await client.query(\'ROLLBACK\'); throw e; }\n  finally { client.release(); }\n}',
+      pitfall: 'Holding a database transaction open across slow external HTTP calls exhausts the connection pool and amplifies lock contention.'
+    },
+    {
+      index: 55,
+      id: 'nodejs-patterns-055',
+      term: 'Graceful Shutdown Hook Pattern',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Handling SIGTERM and SIGINT by stopping new connections (server.close()), draining in-flight requests, flushing telemetry, and closing database pools before exiting with code 0. A bounded fallback timer ensures the process never hangs forever.',
+      exampleLabel: 'Node.js',
+      example: 'process.once(\'SIGTERM\', async () => {\n  const timer = setTimeout(() => process.exit(1), 10_000).unref();\n  await new Promise((res) => server.close(res));\n  await dbPool.end();\n  clearTimeout(timer);\n  process.exit(0);\n});',
+      pitfall: 'Calling process.exit(0) immediately on SIGTERM drops active HTTP responses and leaves half-written database updates.'
+    },
+    {
+      index: 56,
+      id: 'nodejs-patterns-056',
+      term: 'Configuration Schema Validation (Fail-Fast Boot)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Parsing and validating all environment variables and secrets into a typed, frozen config object at startup before binding any ports. Misconfigured deployments crash immediately during rollout rather than failing hours later on an edge path.',
+      exampleLabel: 'Node.js',
+      example: 'function loadConfig(env) {\n  const port = Number(env.PORT ?? 3000);\n  if (!env.DATABASE_URL || Number.isNaN(port)) {\n    throw new Error(\'Invalid boot configuration\');\n  }\n  return Object.freeze({ port, dbUrl: env.DATABASE_URL });\n}',
+      pitfall: 'Reading process.env directly scattered across business modules makes configuration invisible and allows undefined strings to slip into production.'
+    },
+    {
+      index: 57,
+      id: 'nodejs-patterns-057',
+      term: 'Structured Logging & Correlation Context',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Emitting newline-delimited JSON logs with consistent fields (level, timestamp, requestId, latencyMs) using low-overhead async loggers like Pino. Attaching a correlation ID per request lets engineers trace an entire async call chain across log aggregators.',
+      exampleLabel: 'Node.js',
+      example: 'const reqLog = logger.child({ requestId: req.headers[\'x-request-id\'] });\nreqLog.info({ userId, statusCode: 200 }, \'order completed\');',
+      pitfall: 'Using console.log with string interpolation in hot paths blocks stdout synchronously on TTYs and produces unparseable logs.'
+    },
+    {
+      index: 58,
+      id: 'nodejs-patterns-058',
+      term: 'Request Batching (Single-Flight / Coalescing)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Deduplicating identical concurrent in-flight asynchronous operations by storing the active Promise in a Map keyed by request parameters and deleting it in finally(). All simultaneous callers share one backend round trip.',
+      exampleLabel: 'Node.js',
+      example: 'const inflight = new Map();\nfunction getProduct(id) {\n  if (inflight.has(id)) return inflight.get(id);\n  const p = fetchProduct(id).finally(() => inflight.delete(id));\n  inflight.set(id, p);\n  return p;\n}',
+      pitfall: 'Forgetting to delete the map entry on rejection permanently caches the failed Promise for every subsequent caller.'
+    },
+    {
+      index: 59,
+      id: 'nodejs-patterns-059',
+      term: 'Asynchronous Request Caching (Stampede Protection)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Combining a bounded TTL cache (like LRU) with single-flight coalescing so that when a hot key expires under heavy concurrency, only one request recomputes the value while others await the same refresh promise or serve stale-while-revalidate data.',
+      exampleLabel: 'Node.js',
+      example: 'async function getCached(key, loader) {\n  const hit = lru.get(key);\n  if (hit) return hit;\n  const val = await singleFlight(key, loader);\n  lru.set(key, val);\n  return val;\n}',
+      pitfall: 'Using an unbounded JavaScript Map as an in-memory cache without eviction limits guarantees an out-of-memory crash over time.'
+    },
+    {
+      index: 60,
+      id: 'nodejs-patterns-060',
+      term: 'Feature Flag & Runtime Toggle Pattern',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Decoupling code deployment from feature release by evaluating dynamic flags against request context (tenant, user ID, percentage rollout) from a cached local ruleset. Flags enable progressive delivery and instant kill-switches without redeploying.',
+      exampleLabel: 'Node.js',
+      example: 'if (flags.isEnabled(\'new-checkout-v2\', { userId: req.user.id })) {\n  return runCheckoutV2(req);\n}\nreturn runCheckoutV1(req);',
+      pitfall: 'Making a synchronous network call to a flag provider on every request instead of evaluating against a background-synced local cache.'
     }
   ]
 };
