@@ -982,3 +982,91 @@ a:hover {
   color: var(--text-primary);
 }
 
+/* ==========================================================================
+   Footer
+   ========================================================================== */
+.site-footer {
+  border-top: 1px solid var(--border);
+  padding: 24px 20px;
+  text-align: center;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+/* ==========================================================================
+   Responsive Adjustments
+   ========================================================================== */
+@media (max-width: 720px) {
+  .nav-inner {
+    padding: 10px 14px;
+  }
+  .page-hero {
+    padding: 20px;
+  }
+  .container {
+    padding: 20px 14px 56px;
+  }
+  .controls-bar {
+    position: static;
+  }
+}
+
+/* ==========================================================================
+   Print / PDF Styles
+   ========================================================================== */
+@media print {
+  :root, [data-theme="dark"] {
+    --bg: #ffffff;
+    --bg-elevated: #ffffff;
+    --bg-subtle: #f8fafc;
+    --bg-code: #f1f5f9;
+    --text-code: #0f172a;
+    --border: #cbd5e1;
+    --border-strong: #94a3b8;
+    --text-primary: #0f172a;
+    --text-secondary: #1e293b;
+    --text-muted: #475569;
+    --pitfall-bg: #f8fafc;
+    --pitfall-border: #64748b;
+    --pitfall-text: #0f172a;
+    --pitfall-label: #0f172a;
+  }
+
+  .site-header,
+  .controls-bar,
+  .progress-actions,
+  .understood-control,
+  .skip-link,
+  .site-footer {
+    display: none !important;
+  }
+
+  body {
+    background: #ffffff;
+    color: #0f172a;
+    font-size: 11pt;
+  }
+
+  .container {
+    max-width: 100%;
+    padding: 0;
+  }
+
+  .terms-grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .term-card,
+  .tier-header-card,
+  .page-hero {
+    box-shadow: none;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .term-example pre {
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+}
