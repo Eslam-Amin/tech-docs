@@ -50,3 +50,24 @@ tech-docs/
         ├── docker.js
         └── git.js
 ```
+
+## Features & Study Tools
+
+- **Zero-Backend Portability**: Works directly over `file://` (no bundler, no framework, no CORS issues) as well as any static HTTP server.
+- **Instant Search & Tier Filtering**: Filter terms by keyword, `#index`, code snippet, or pitfall, and narrow by difficulty tier.
+- **Persistent Progress Tracking**: "Understood" checkboxes and theme preference are saved locally in `localStorage`, with per-track and global completion bars plus JSON export on the overview page.
+- **Keyboard & Print Friendly**: Press `/` to focus search, `Esc` to clear, use the "Jump to tier" anchor bar, or print directly to PDF via built-in `@media print` styles.
+
+## Running Locally
+
+### Option 1: Open directly in your browser
+Open `glossary/index.html` directly from your file manager (double-click or drag into a browser tab).
+
+### Option 2: Serve with a local static HTTP server
+```bash
+cd glossary
+npx serve .
+# or
+python -m http.server 8080
+```
+Then navigate to `http://localhost:8080/index.html`.
