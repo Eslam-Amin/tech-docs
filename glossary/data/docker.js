@@ -942,6 +942,226 @@ window.GLOSSARY_TRACKS['docker'] = {
       exampleLabel: 'Runtime',
       example: 'docker exec billing-api ps -eo pid,ppid,stat,comm | grep " Z"',
       pitfall: 'Ignoring a steady climb of defunct (Z) processes in containers that shell out to helper binaries until the host or cgroup pids.max limit blocks all new forks.'
+    },
+    {
+      index: 81,
+      id: 'docker-081',
+      term: 'OCI Distribution Specification',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'The standardized HTTP registry protocol (/v2/) governing image manifest uploads, chunked blob pushes, content negotiation, and digest verification across Docker Hub, GHCR, ECR, GAR, and Harbor.',
+      exampleLabel: 'Runtime',
+      example: 'crane manifest ghcr.io/acme/api:1.4.2 | jq .mediaType',
+      pitfall: 'Assuming all registries behave identically for OCI artifacts (such as Helm charts, SBOMs, or Cosign signatures); verify OCI 1.1 referrers API support before standardizing.'
+    },
+    {
+      index: 82,
+      id: 'docker-082',
+      term: 'Registry Pull-Through Cache & Mirror',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'An internal registry proxy (such as Harbor, GAR Remote Repository, or ECR Pull Through Cache) that caches upstream public images inside your VPC, eliminating external rate limits, egress fees, and upstream outage blast radius.',
+      exampleLabel: 'Runtime',
+      example: '# /etc/docker/daemon.json\n{\n  "registry-mirrors": ["https://mirror.internal.acme.com"]\n}',
+      pitfall: 'Pulling base images directly from docker.io across hundreds of autoscaling nodes, turning an upstream Docker Hub incident or rate-limit change into a production outage.'
+    },
+    {
+      index: 83,
+      id: 'docker-083',
+      term: 'Image Vulnerability Scanning',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Automated inspection of OS packages and language lockfiles inside container images (using Trivy, Grype, or Docker Scout) against CVE databases in CI and continuously in registries as new disclosures appear.',
+      exampleLabel: 'Docker CLI',
+      example: 'trivy image --severity HIGH,CRITICAL --exit-code 1 ghcr.io/acme/api:1.4.2',
+      pitfall: 'Only scanning images at build time in CI; an image that passed CI last month can acquire critical CVEs overnight unless the registry rescans deployed digests continuously.'
+    },
+    {
+      index: 84,
+      id: 'docker-084',
+      term: 'Software Bill of Materials (SBOM)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'A machine-readable inventory (SPDX or CycloneDX format) of every OS package, binary, and library embedded in an image, attachable directly as an OCI attestation during BuildKit builds for rapid zero-day impact queries.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker buildx build --sbom=true -t ghcr.io/acme/api:1.4.2 --push .\ndocker buildx imagetools inspect ghcr.io/acme/api:1.4.2 --format "{{json .SBOM}}"',
+      pitfall: 'Generating SBOMs only for the final runtime stage while omitting build-time compiler/dependency metadata, leaving gaps during security incident response.'
+    },
+    {
+      index: 85,
+      id: 'docker-085',
+      term: 'Build Provenance Attestation (SLSA)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Cryptographically verifiable metadata attached to an image documenting the exact Git commit, Dockerfile, builder identity, and build parameters that produced it, aligning with SLSA supply-chain security levels.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker buildx build --provenance=mode=max \\\n  -t ghcr.io/acme/api:1.4.2 --push .',
+      pitfall: 'Using provenance=mode=max when passing raw secrets in build args, because max-mode provenance records all build arguments inside the published attestation.'
+    },
+    {
+      index: 86,
+      id: 'docker-086',
+      term: 'Image Signing & Verification (Cosign)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Cryptographically signing image digests (with KMS keys or keyless Sigstore OIDC identity) and verifying signatures before deployment so only images built by trusted CI pipelines can run in production.',
+      exampleLabel: 'Docker CLI',
+      example: 'cosign sign ghcr.io/acme/api@sha256:6b8c4f1c...\ncosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \\\n  ghcr.io/acme/api@sha256:6b8c4f1c...',
+      pitfall: 'Signing a mutable tag (:v1.4.2) instead of the immutable digest (@sha256:...), allowing an attacker to retag a malicious image after signing.'
+    },
+    {
+      index: 87,
+      id: 'docker-087',
+      term: 'Golden Base Images & Rebuild Pipelines',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Organization-curated, hardened base images (with approved CA certs, non-root users, and minimal packages) rebuilt on a scheduled cadence so application teams inherit OS patches automatically by rebasing on the golden image.',
+      exampleLabel: 'Dockerfile',
+      example: 'FROM registry.acme.internal/golden/node22-distroless:2026-04\nCOPY --from=build /app/dist /app/dist',
+      pitfall: 'Letting every microservice team pick arbitrary community base images from Docker Hub, creating an unmanageable sprawl of unpatched OS distributions.'
+    },
+    {
+      index: 88,
+      id: 'docker-088',
+      term: 'Layer Deduplication & Registry Storage Costs',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Because registries store blobs by SHA-256 digest, standardizing common base images and dependency layers across services maximizes deduplication, shrinking both registry storage bills and node pull times.',
+      exampleLabel: 'Runtime',
+      example: '# Standardize shared base digests across services and apply registry\n# lifecycle policies to expire untagged/old PR preview digests after 14 days.',
+      pitfall: 'Pushing a new image on every PR commit without registry retention/GC policies, quietly accumulating terabytes of orphaned preview images.'
+    },
+    {
+      index: 89,
+      id: 'docker-089',
+      term: 'Remote Build Cache (Registry & GHA Cache)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Exports and imports BuildKit layer cache to a container registry (type=registry) or CI cache backend (type=gha) so stateless, ephemeral CI runners achieve warm cache hits across builds and branches.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker buildx build \\\n  --cache-from=type=registry,ref=ghcr.io/acme/api:buildcache \\\n  --cache-to=type=registry,ref=ghcr.io/acme/api:buildcache,mode=max \\\n  -t ghcr.io/acme/api:1.4.2 --push .',
+      pitfall: 'Using default mode=min instead of mode=max on multi-stage Dockerfiles, which fails to export intermediate builder stage caches and forces cold compilation on every CI run.'
+    },
+    {
+      index: 90,
+      id: 'docker-090',
+      term: 'Lazy Image Pulling (eStargz / SOCI)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Remote snapshotter techniques that start containers immediately without downloading the entire image upfront, fetching only the specific file chunks accessed at runtime via HTTP range requests—crucial for large ML and JVM images.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker buildx build \\\n  --output type=registry,name=ghcr.io/acme/ml:1.0,compression=estargz,force-compression=true .',
+      pitfall: 'Expecting lazy pulling to work out of the box without configuring the corresponding remote snapshotter (stargz-snapshotter or soci-snapshotter) on cluster nodes.'
+    },
+    {
+      index: 91,
+      id: 'docker-091',
+      term: 'Ephemeral CI Runners & DinD vs DooD',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Docker-in-Docker (DinD) runs an isolated nested dockerd inside a CI job container, whereas Docker-out-of-Docker (DooD) mounts the host docker.sock. Modern CI increasingly favors rootless BuildKit or Kaniko to avoid privileged containers altogether.',
+      exampleLabel: 'Compose',
+      example: '# Prefer rootless BuildKit daemon in CI instead of privileged DinD:\n# buildctl --addr tcp://buildkitd:1234 build --frontend dockerfile.v0 ...',
+      pitfall: 'Using DooD on multi-tenant CI runners, allowing one untrusted pull request build to inspect or compromise sibling jobs running on the same host daemon.'
+    },
+    {
+      index: 92,
+      id: 'docker-092',
+      term: 'Immutable Tagging Strategy',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Tagging every CI artifact with a unique, non-reusable identifier such as the Git commit SHA (git-7f3a9c2) or semantic version, and enabling registry tag immutability so published tags can never be silently overwritten.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker build -t ghcr.io/acme/api:sha-7f3a9c2 .\ndocker push ghcr.io/acme/api:sha-7f3a9c2',
+      pitfall: 'Overwriting environment tags like :staging or :prod on every deploy, breaking auditability and preventing deterministic rollback to the previous release.'
+    },
+    {
+      index: 93,
+      id: 'docker-093',
+      term: 'Registry Rate Limits & Credential Helpers',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Short-lived OIDC/IAM registry tokens managed by credential helpers (docker-credential-ecr-login, gcr, osxkeychain) keep credentials out of plaintext ~/.docker/config.json and authenticate pulls to avoid anonymous rate limits.',
+      exampleLabel: 'Runtime',
+      example: '# ~/.docker/config.json\n{\n  "credHelpers": {\n    "123456789012.dkr.ecr.us-east-1.amazonaws.com": "ecr-login"\n  }\n}',
+      pitfall: 'Running docker login on a shared CI runner without a credential helper, storing base64-encoded (not encrypted) registry passwords in ~/.docker/config.json.'
+    },
+    {
+      index: 94,
+      id: 'docker-094',
+      term: 'Container Resource Right-Sizing',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Calibrating container CPU and memory limits from real production p99 telemetry (working set memory, CPU throttling rate) rather than arbitrary guesses, balancing bin-packing density against OOM kills and tail-latency spikes.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker stats --no-stream --format "table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.PIDs}}"',
+      pitfall: 'Setting overly tight CPU limits on bursty HTTP services, inducing severe CFS throttling that inflates p99 response latency even when average CPU utilization looks low.'
+    },
+    {
+      index: 95,
+      id: 'docker-095',
+      term: 'Sidecar Container Pattern',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Co-locating a helper container (for mTLS proxying, log shipping, secret rotation, or OpenTelemetry collection) alongside an application container sharing a network namespace or volume so cross-cutting concerns stay decoupled from app code.',
+      exampleLabel: 'Compose',
+      example: 'services:\n  api:\n    image: acme/api:1.4.2\n  envoy:\n    image: envoyproxy/envoy:v1.31-latest\n    network_mode: "service:api"',
+      pitfall: 'Forgetting to budget memory and CPU overhead for sidecars across a 1,000-container fleet, or leaving a sidecar running after a batch job exits so the job never terminates.'
+    },
+    {
+      index: 96,
+      id: 'docker-096',
+      term: 'Container Networking MTU & Packet Fragmentation',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Overlay networks (VXLAN, Geneve, WireGuard) add encapsulation headers that reduce the effective Maximum Transmission Unit below 1500 bytes. Container network interfaces must match the underlay MTU minus header overhead.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker network create --driver bridge -o com.docker.network.driver.mtu=1450 app-net',
+      pitfall: 'Leaving Docker bridge MTU at 1500 on cloud VMs with 1450-byte VPC overlays, causing TLS handshakes or large HTTP responses to hang mysteriously while small pings succeed.'
+    },
+    {
+      index: 97,
+      id: 'docker-097',
+      term: 'Log Aggregation Pipelines',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Collecting structured JSON logs from container stdout/stderr via a host-level agent (Fluent Bit, Vector, or Promtail) reading rotated container log files and shipping them asynchronously to centralized storage.',
+      exampleLabel: 'Runtime',
+      example: '# App writes single-line JSON to stdout; host agent tails rotated files:\n{"ts":"2026-04-01T12:00:00Z","level":"info","svc":"billing","req_id":"r_9a2f"}',
+      pitfall: 'Using synchronous remote logging drivers (like blocking syslog or fluentd) directly in dockerd; if the log collector stalls, containers block on stdout writes and freeze production traffic.'
+    },
+    {
+      index: 98,
+      id: 'docker-098',
+      term: 'Ephemeral Storage Exhaustion',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'The host-wide failure mode where unbounded container writable layers, unrotated logs, core dumps, or cached image layers fill /var/lib/docker and crash healthy workloads across the node.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker ps --size --format "table {{.Names}}\\t{{.Size}}"\ndocker system df -v',
+      pitfall: 'Placing /var/lib/docker on the host root partition without separate disk quotas or automated image garbage collection, allowing one runaway container to crash the entire OS.'
+    },
+    {
+      index: 99,
+      id: 'docker-099',
+      term: 'Fleet Base-Image Drift & Patching',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Because containers are immutable, OS security patches do not apply automatically to running images. Fleet operations require automated PRs or scheduled rebuilds that bump pinned base digests and redeploy services within SLA.',
+      exampleLabel: 'Runtime',
+      example: '# Query running fleet for stale base-image digests via image labels:\ndocker ps --format "{{.Names}} {{.Label \"org.opencontainers.image.revision\"}}"',
+      pitfall: 'Deploying a microservice once and never rebuilding it for a year; even if the app code never changed, its OS libraries accumulate critical unpatched CVEs.'
+    },
+    {
+      index: 100,
+      id: 'docker-100',
+      term: 'Admission Policies & Supply-Chain Gates',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Automated deployment gates (such as OPA Gatekeeper, Kyverno, or registry webhooks) that reject any container image lacking a valid signature, pinned digest, non-root user, or clean vulnerability policy before it can start in production.',
+      exampleLabel: 'Runtime',
+      example: '# Policy gate checklist enforced before prod deploy:\n# 1) Digest-pinned ref  2) Valid Cosign signature\n# 3) SLSA provenance    4) Non-root & read-only rootfs',
+      pitfall: 'Enforcing supply-chain checks only as advisory CI warnings instead of hard admission gates at deployment time, allowing manual hotfix pushes to bypass security controls.'
     }
   ]
 };
