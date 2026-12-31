@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Design Patterns in Node.js — Progressive Engineering Glossary (100 Terms)</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('glossary:theme');
+        if (saved === 'dark' || saved === 'light') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body data-page="track" data-track="nodejs-patterns">
+  <a class="skip-link" href="#main-content">Skip to content</a>
+
+  <header class="site-header">
+    <nav class="nav-inner" aria-label="Primary navigation">
+      <a class="brand" href="index.html">
+        <span class="brand-mark">PG</span>
+        <span>Progressive Glossary</span>
+      </a>
+      <ul class="nav-links">
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="golang.html">Golang</a></li>
+        <li><a href="nodejs-patterns.html" aria-current="page">Node.js Patterns</a></li>
+        <li><a href="system-design.html">System Design</a></li>
+        <li><a href="docker.html">Docker</a></li>
+        <li><a href="git.html">Git</a></li>
+      </ul>
+      <div class="nav-actions">
+        <span class="nav-progress-pill" id="nav-progress-pill" aria-live="polite">0 / 100</span>
+        <button type="button" class="btn" id="theme-toggle">Dark Theme</button>
+      </div>
+    </nav>
+  </header>
+
+</body>
+</html>
