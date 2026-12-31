@@ -738,5 +738,229 @@ window.GLOSSARY_TRACKS['git'] = {
     // =========================================================================
     // TIER 4: Internals & Edge Cases (#061–#080)
     // =========================================================================
+    {
+      index: 61,
+      id: 'git-061',
+      term: 'Content-Addressable Filesystem',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'At its core, Git is a key-value object store where the key is the cryptographic hash of the object\'s header (`<type> <size>\\0`) plus its content. Identical file contents stored anywhere in the repository or across history automatically deduplicate to a single object.',
+      exampleLabel: 'Plumbing',
+      example: 'printf "hello\\n" | git hash-object --stdin\n# ce013625030ba8dba906f756967f9e9ca394464a',
+      pitfall: 'Modifying even a single byte of a file or commit metadata changes its hash and cascades upward through every parent tree and descendant commit.'
+    },
+    {
+      index: 62,
+      id: 'git-062',
+      term: 'Object Model (Blob, Tree, Commit, Tag)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Git\'s entire data model consists of four immutable object types: blobs (raw file bytes without filenames), trees (directory listings mapping modes and names to blobs/subtrees), commits (tree pointer, parents, metadata), and annotated tags (signed/annotated pointers to other objects).',
+      exampleLabel: 'Plumbing',
+      example: 'git cat-file -t HEAD           # commit\ngit cat-file -p HEAD^{tree}    # list root tree entries\ngit cat-file -p HEAD:README.md # print blob content',
+      pitfall: 'Assuming blobs store filenames or permissions causes confusion—file names and executable bits (`100644` vs `100755`) live exclusively inside tree objects.'
+    },
+    {
+      index: 63,
+      id: 'git-063',
+      term: 'SHA-1 vs SHA-256 Object Format',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Git historically identified objects using 40-hex-character SHA-1 digests (hardened with SHA-1DC collision detection), and modern Git supports 64-hex-character SHA-256 repositories via `--object-format=sha256` for stronger collision resistance.',
+      exampleLabel: 'Plumbing',
+      example: 'git init --object-format=sha256 secure-repo\ngit rev-parse --show-object-format',
+      pitfall: 'SHA-1 and SHA-256 repositories are not directly interoperable on most hosted Git forges yet; verify forge and CI support before migrating.'
+    },
+    {
+      index: 64,
+      id: 'git-064',
+      term: 'Loose Objects',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'When Git first writes a new object, it compresses it with zlib and stores it as a standalone file under `.git/objects/<first-2-hex>/<remaining-38-hex>`. Sharding by the first two hex characters prevents a single directory from holding millions of files.',
+      exampleLabel: 'Plumbing',
+      example: 'git count-objects -vH\nls .git/objects/ce/\n# 013625030ba8dba906f756967f9e9ca394464a',
+      pitfall: 'Accumulating tens of thousands of loose objects without repacking degrades filesystem I/O and wastes disk space because loose objects are never delta-compressed.'
+    },
+    {
+      index: 65,
+      id: 'git-065',
+      term: 'Packfiles (.pack & .idx)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'During `git gc`, `git repack`, or network transfers, Git bundles loose objects into a binary `.pack` file paired with a `.idx` index file that maps object hashes to byte offsets for O(log N) lookup. Packfiles shrink repository storage dramatically.',
+      exampleLabel: 'Plumbing',
+      example: 'git verify-pack -v .git/objects/pack/pack-*.idx | head -n 10\ngit repack -a -d --depth=250 --window=250',
+      pitfall: 'Having dozens of unmerged small packfiles (packfile explosion) forces Git to binary-search every `.idx` on lookups unless consolidated via `git gc` or a Multi-Pack Index.'
+    },
+    {
+      index: 66,
+      id: 'git-066',
+      term: 'Delta Compression',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Inside packfiles, Git sorts similar objects by path and size, storing the newest version whole and older versions as compact binary deltas (`OBJ_OFS_DELTA` / `OBJ_REF_DELTA`) against a base object. Because newer snapshots are stored full, checking out `HEAD` stays fast.',
+      exampleLabel: 'Plumbing',
+      example: 'git rev-list --objects --all | \\\n  git cat-file --batch-check="%(objecttype) %(objectsize:disk) %(rest)" | \\\n  sort -k2 -nr | head -n 10',
+      pitfall: 'Committing pre-compressed binary archives (`.zip`, `.mp4`, `.jar`) defeats delta compression because small edits scramble the entire compressed stream, bloating every clone.'
+    },
+    {
+      index: 67,
+      id: 'git-067',
+      term: 'Commit-Graph File',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'The commit-graph file (`.git/objects/info/commit-graph`) is a binary cache of commit parent pointers, root tree IDs, and topological generation numbers. It accelerates `git log --graph`, `git merge-base`, and `git push` negotiation by orders of magnitude in large repos.',
+      exampleLabel: 'Plumbing',
+      example: 'git commit-graph write --reachable --changed-paths\ngit commit-graph verify',
+      pitfall: 'Disabling `core.commitGraph` or never regenerating the commit-graph in a repo with 100k+ commits forces Git to decompress commit objects from packfiles on every walk.'
+    },
+    {
+      index: 68,
+      id: 'git-068',
+      term: 'Multi-Pack Index (MIDX)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'A Multi-Pack Index (`.git/objects/pack/multi-pack-index`) indexes objects across multiple packfiles in a single sorted lookup table, avoiding O(P * log N) searches across dozens of `.idx` files without having to rewrite gigabytes of existing packs.',
+      exampleLabel: 'Plumbing',
+      example: 'git multi-pack-index write --bitmap\ngit multi-pack-index verify',
+      pitfall: 'Manually deleting a `.pack` file without running `git multi-pack-index expire` or `repack` corrupts the MIDX until rebuilt.'
+    },
+    {
+      index: 69,
+      id: 'git-069',
+      term: 'Reachability Bitmaps',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Reachability bitmaps (`.bitmap` files) store EWAH-compressed bitsets recording which objects are reachable from selected commits. On Git servers, bitmaps turn expensive object-graph walks during `git clone` and `git fetch` into fast bitwise operations.',
+      exampleLabel: 'Plumbing',
+      example: 'git repack -adb\n# Or with MIDX:\ngit multi-pack-index write --bitmap',
+      pitfall: 'Generating bitmaps on repositories with aggressive shallow/partial clone patterns requires careful tuning, as stale bitmaps increase memory usage without accelerating fetches.'
+    },
+    {
+      index: 70,
+      id: 'git-070',
+      term: 'Plumbing vs Porcelain Commands',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Git splits its CLI into human-friendly "porcelain" commands (`status`, `commit`, `switch`) whose output format may evolve, and low-level "plumbing" commands (`rev-parse`, `for-each-ref`, `update-index`, `ls-tree`) designed for stable, scriptable automation.',
+      exampleLabel: 'Plumbing',
+      example: 'git for-each-ref --format="%(refname:short) %(objectname:short)" refs/heads/\ngit status --porcelain=v2 --branch',
+      pitfall: 'Parsing human-readable `git branch` or `git status` output in CI scripts breaks across Git upgrades or localized user configs; always use plumbing or `--porcelain`.'
+    },
+    {
+      index: 71,
+      id: 'git-071',
+      term: 'git cat-file & git hash-object',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: '`git cat-file` inspects raw object types (`-t`), sizes (`-s`), and pretty-printed contents (`-p`), while `git hash-object -w` computes the hash and writes a new blob directly into `.git/objects`. Together they let you debug or construct objects programmatically.',
+      exampleLabel: 'Plumbing',
+      example: 'SHA=$(printf "v1\\n" | git hash-object -w --stdin)\ngit cat-file -t "$SHA"\ngit cat-file -p "$SHA"',
+      pitfall: 'Using `git cat-file -p` inside a tight shell loop spawns thousands of processes; use `git cat-file --batch` to stream millions of object queries in one process.'
+    },
+    {
+      index: 72,
+      id: 'git-072',
+      term: 'git rev-parse',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: '`git rev-parse` translates human revision expressions (`HEAD~2`, `v1.0^{commit}`, `@{upstream}`) into full canonical SHAs and exposes repository layout paths (`--show-toplevel`, `--git-dir`, `--is-inside-work-tree`) for scripts.',
+      exampleLabel: 'Plumbing',
+      example: 'git rev-parse --show-toplevel\ngit rev-parse --short=12 HEAD\ngit rev-parse --verify --quiet refs/heads/release/2.4',
+      pitfall: 'Using `git rev-parse --git-dir` inside a linked worktree returns the worktree\'s private git dir rather than the shared repo dir; use `--git-common-dir` when targeting shared hooks or config.'
+    },
+    {
+      index: 73,
+      id: 'git-073',
+      term: 'git update-ref & Symbolic Refs',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: '`git update-ref` atomically updates or deletes references using lockfiles (`.lock`) and compare-and-swap (`<newvalue> <oldvalue>`), while `git symbolic-ref` reads or writes indirections like `HEAD -> refs/heads/main`.',
+      exampleLabel: 'Plumbing',
+      example: 'git symbolic-ref HEAD\ngit update-ref refs/heads/deploy <new-sha> <expected-old-sha>\ngit update-ref --stdin < batch-updates.txt',
+      pitfall: 'Editing files under `.git/refs/` directly with `echo` bypasses lockfiles, reflogs, and packed-refs, risking silent race conditions or corrupted refs.'
+    },
+    {
+      index: 74,
+      id: 'git-074',
+      term: 'Packed Refs (packed-refs)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'To avoid thousands of tiny files under `.git/refs/`, `git pack-refs` consolidates static branches and tags into a single sorted `.git/packed-refs` file. When a packed ref is updated, Git writes a loose ref that shadows the packed entry until the next pack.',
+      exampleLabel: 'Plumbing',
+      example: 'git pack-refs --all\nhead -n 10 .git/packed-refs',
+      pitfall: 'Scripts that list branches by globbing `.git/refs/heads/*` miss packed branches completely; always query refs via `git for-each-ref` or `git show-ref`.'
+    },
+    {
+      index: 75,
+      id: 'git-075',
+      term: 'Reftable Backend',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Reftable is Git\'s modern binary, log-structured reference storage backend (`--ref-format=reftable`) that replaces loose ref files and `packed-refs`. It provides atomic multi-ref transactions, prefix compression, case-insensitive filesystem safety, and fast lookups at millions of refs.',
+      exampleLabel: 'Plumbing',
+      example: 'git init --ref-format=reftable my-repo\ngit refs migrate --ref-format=reftable\ngit rev-parse --show-ref-format',
+      pitfall: 'Legacy third-party tools or custom scripts that read `.git/refs/` directly fail on reftable repos; ensure tooling uses Git CLI plumbing or libgit2 with reftable support.'
+    },
+    {
+      index: 76,
+      id: 'git-076',
+      term: 'Index File Format (.git/index)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: '`.git/index` is a sorted binary table mapping every tracked path to its blob SHA, file mode, and filesystem `stat` metadata (`mtime`, `ctime`, size, inode). Caching `stat` info lets `git status` skip hashing unchanged files, while conflict entries occupy stages 1 (base), 2 (ours), and 3 (theirs).',
+      exampleLabel: 'Plumbing',
+      example: 'git ls-files --stage | head -n 10\ngit ls-files --unmerged',
+      pitfall: 'Touching file timestamps en masse (e.g., via recursive `chmod` or container volume remounts) invalidates the index stat cache and forces Git to re-hash the entire tree ("racy git" / slow `status`).'
+    },
+    {
+      index: 77,
+      id: 'git-077',
+      term: 'Tree-ish & Commit-ish',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'A commit-ish is any reference that resolves to a commit object (a commit SHA, branch, or annotated tag pointing to a commit), while a tree-ish resolves to a tree object (any commit-ish, a tree SHA, or `HEAD:subdir`). Commands like `git archive` and `git diff` accept tree-ishes directly.',
+      exampleLabel: 'Plumbing',
+      example: 'git rev-parse v2.0.0^{commit}   # peel annotated tag to commit\ngit archive --format=tar.gz v2.0.0:cmd/api -o api.tar.gz',
+      pitfall: 'Passing an annotated tag SHA where a commit SHA is strictly required fails unless you peel it with `^{commit}`.'
+    },
+    {
+      index: 78,
+      id: 'git-078',
+      term: 'Garbage Collection (git gc & git prune)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: '`git gc` packs loose objects, consolidates packfiles, packs refs, updates commit-graphs, and prunes unreachable objects older than `gc.pruneExpire` (default 2 weeks). Unreachable objects referenced only by recent reflogs remain protected until reflog expiration.',
+      exampleLabel: 'Plumbing',
+      example: 'git gc --auto\ngit gc --aggressive --prune=now',
+      pitfall: 'Running `git gc --prune=now` on an active shared repository while another process is writing objects can delete newly written unreferenced objects mid-push.'
+    },
+    {
+      index: 79,
+      id: 'git-079',
+      term: 'Repository Integrity (git fsck)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: '`git fsck` verifies the cryptographic hashes, structural validity, and connectivity of every object in the database, reporting missing, corrupt, or dangling objects. Passing `--lost-found` writes dangling blobs and commits to `.git/lost-found/` for forensic recovery.',
+      exampleLabel: 'Plumbing',
+      example: 'git fsck --full --strict\ngit fsck --lost-found',
+      pitfall: 'Panicking over "dangling commit" or "dangling blob" messages—dangling objects are normal leftovers from amends, rebases, and dropped stashes, not repository corruption.'
+    },
+    {
+      index: 80,
+      id: 'git-080',
+      term: 'Git Wire Protocol v2',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Wire Protocol v2 redesigns Git\'s fetch/clone negotiation so servers no longer dump all refs upfront; instead, clients send `ls-refs` with prefix filters and negotiate capabilities cleanly. In repositories with 100k+ refs, v2 slashes fetch latency and bandwidth dramatically.',
+      exampleLabel: 'Git Config',
+      example: 'git config --global protocol.version 2\nGIT_TRACE_PACKET=1 git ls-remote origin refs/heads/main',
+      pitfall: 'Corporate SSH proxies or older HTTP reverse proxies that strip `Git-Protocol: version=2` headers silently downgrade clients to v0, causing sluggish fetches.'
+    },
+
+    // =========================================================================
+    // TIER 5: Scale & Distributed Trade-offs (#081–#100)
+    // =========================================================================
   ]
 };
