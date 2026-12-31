@@ -514,5 +514,229 @@ window.GLOSSARY_TRACKS['golang'] = {
     // =========================================================================
     // TIER 3: Idiomatic Production Services & Reliability (#041-#060)
     // =========================================================================
+    {
+      index: 41,
+      id: 'golang-041',
+      term: 'Error Wrapping (%w, errors.Is, errors.As)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Formatting an error with fmt.Errorf("context: %w", err) preserves the underlying error chain while adding call-site context. Callers inspect wrapped chains reliably using errors.Is for sentinel values and errors.As for concrete error types.',
+      exampleLabel: 'Go',
+      example: 'if err != nil {\n    return fmt.Errorf("load user %s: %w", id, err)\n}\n// Caller:\nif errors.Is(err, sql.ErrNoRows) { return ErrNotFound }',
+      pitfall: 'Comparing wrapped errors with == (err == sql.ErrNoRows) instead of errors.Is, or wrapping internal errors with %w across public API boundaries and leaking implementation details.'
+    },
+    {
+      index: 42,
+      id: 'golang-042',
+      term: 'Sentinel Error vs. Custom Error Type',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Sentinel errors are exported package variables (var ErrNotFound = errors.New(...)) representing fixed failure conditions. Custom error structs implement Error() string and carry structured metadata like HTTP status codes, retry hints, or field names.',
+      exampleLabel: 'Go',
+      example: 'var ErrNotFound = errors.New("resource not found")\n\ntype RateLimitError struct { RetryAfter time.Duration }\nfunc (e *RateLimitError) Error() string {\n    return fmt.Sprintf("rate limited for %s", e.RetryAfter)\n}',
+      pitfall: 'Matching errors by parsing err.Error() strings with strings.Contains, which silently breaks whenever an upstream library rewords its error message.'
+    },
+    {
+      index: 43,
+      id: 'golang-043',
+      term: 'errgroup.Group',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'golang.org/x/sync/errgroup extends sync.WaitGroup with error propagation, context cancellation on the first error, and bounded concurrency via SetLimit. It is the standard building block for structured concurrency in Go services.',
+      exampleLabel: 'Go',
+      example: 'g, ctx := errgroup.WithContext(parentCtx)\ng.SetLimit(10)\nfor _, id := range ids {\n    g.Go(func() error { return syncItem(ctx, id) })\n}\nreturn g.Wait()',
+      pitfall: 'Reusing the errgroup derived ctx after g.Wait() returns; errgroup cancels that derived context as soon as Wait finishes, even when all tasks succeeded.'
+    },
+    {
+      index: 44,
+      id: 'golang-044',
+      term: 'Worker Pool Pattern',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'A worker pool spawns a fixed number of goroutines reading jobs from a shared channel, capping CPU, memory, and downstream connection concurrency. It prevents unbounded goroutine creation under sudden traffic spikes.',
+      exampleLabel: 'Go',
+      example: 'jobs := make(chan Job, 64)\nfor range numWorkers {\n    wg.Add(1)\n    go func() {\n        defer wg.Done()\n        for job := range jobs { handle(job) }\n    }()\n}',
+      pitfall: 'Forgetting to close the jobs channel on shutdown or failing to select on ctx.Done() inside workers, leaving workers blocked forever during service termination.'
+    },
+    {
+      index: 45,
+      id: 'golang-045',
+      term: 'Pipeline & Fan-Out / Fan-In',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Pipelines chain stages connected by channels, where fan-out runs multiple workers reading from the same input channel and fan-in merges their outputs into one channel. Every stage must honor context cancellation so upstream producers stop on downstream abort.',
+      exampleLabel: 'Go',
+      example: 'select {\ncase out <- transform(item):\ncase <-ctx.Done():\n    return\n}',
+      pitfall: 'Closing a fan-in output channel from one of the worker goroutines instead of a single coordinator goroutine waiting on a WaitGroup, causing a send-on-closed-channel panic.'
+    },
+    {
+      index: 46,
+      id: 'golang-046',
+      term: 'Functional Options Pattern',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Functional options pass variadic Option functions (func(*Config)) to constructors, providing clean defaults, self-documenting call sites, and backward-compatible extensibility without breaking existing callers.',
+      exampleLabel: 'Go',
+      example: 'type Option func(*Client)\nfunc WithTimeout(d time.Duration) Option {\n    return func(c *Client) { c.timeout = d }\n}\nclient := NewClient(endpoint, WithTimeout(5*time.Second))',
+      pitfall: 'Using functional options for simple internal structs where a plain Config struct literal is shorter, clearer, and requires zero boilerplate.'
+    },
+    {
+      index: 47,
+      id: 'golang-047',
+      term: 'Graceful Shutdown (signal.NotifyContext)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Production Go services listen for SIGINT and SIGTERM via signal.NotifyContext, stop accepting new traffic, and drain in-flight requests using srv.Shutdown(shutdownCtx) before exiting cleanly.',
+      exampleLabel: 'Go',
+      example: 'ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)\ndefer stop()\n<-ctx.Done()\nshutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)\ndefer cancel()\n_ = srv.Shutdown(shutCtx)',
+      pitfall: 'Passing the already-cancelled signal ctx into srv.Shutdown(ctx), which aborts draining immediately instead of giving in-flight requests a fresh timeout budget.'
+    },
+    {
+      index: 48,
+      id: 'golang-048',
+      term: 'net/http Server & Timeouts',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'The standard net/http server is production-grade and handles each connection in its own goroutine, but its default zero-value timeouts are infinite. Always configure ReadHeaderTimeout, ReadTimeout, WriteTimeout, and IdleTimeout on an explicit http.Server.',
+      exampleLabel: 'Go',
+      example: 'srv := &http.Server{\n    Addr:              ":8080",\n    Handler:           mux,\n    ReadHeaderTimeout: 5 * time.Second,\n    IdleTimeout:       60 * time.Second,\n}',
+      pitfall: 'Calling http.ListenAndServe directly in production, which uses a server with no timeouts and leaves your service vulnerable to Slowloris connection exhaustion.'
+    },
+    {
+      index: 49,
+      id: 'golang-049',
+      term: 'HTTP Middleware Chain',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Go HTTP middleware wraps an http.Handler and returns a new http.Handler (func(http.Handler) http.Handler) to compose cross-cutting concerns like authentication, request IDs, panic recovery, and metrics without framework lock-in.',
+      exampleLabel: 'Go',
+      example: 'func withLogging(next http.Handler) http.Handler {\n    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n        start := time.Now()\n        next.ServeHTTP(w, r)\n        slog.Info("http", "path", r.URL.Path, "dur", time.Since(start))\n    })\n}',
+      pitfall: 'Wrapping http.ResponseWriter to capture status codes without implementing Unwrap() http.ResponseWriter, which breaks http.ResponseController, Flusher, and Hijacker.'
+    },
+    {
+      index: 50,
+      id: 'golang-050',
+      term: 'Structured Logging (log/slog)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Introduced in Go 1.21, log/slog provides standard leveled, structured key-value logging with pluggable JSON or text handlers and zero-allocation Attr construction for hot paths.',
+      exampleLabel: 'Go',
+      example: 'logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))\nlogger.InfoContext(ctx, "order placed",\n    slog.String("order_id", id),\n    slog.Int64("amount_cents", amt),\n)',
+      pitfall: 'Logging unbounded user payloads or PII in structured attributes, or using Info(fmt.Sprintf(...)) which formats strings even when the log level is disabled.'
+    },
+    {
+      index: 51,
+      id: 'golang-051',
+      term: 'Table-Driven Tests & Subtests',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Idiomatic Go tests define a slice of named test cases and run each case via t.Run(tc.name, ...). Subtests allow targeting a single failing case with -run TestFoo/case_name and running cases concurrently with t.Parallel().',
+      exampleLabel: 'Go',
+      example: 'cases := []struct{ name, in string; want int }{\n    {"zero", "0", 0}, {"valid", "42", 42},\n}\nfor _, tc := range cases {\n    t.Run(tc.name, func(t *testing.T) {\n        if got := parse(tc.in); got != tc.want { t.Fatalf("got %d", got) }\n    })\n}',
+      pitfall: 'Sharing mutable package-level state or database rows across t.Parallel() subtests, creating flaky order-dependent failures in CI.'
+    },
+    {
+      index: 52,
+      id: 'golang-052',
+      term: 'Fuzz Testing (go test -fuzz)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Go has first-class coverage-guided fuzzing built into the testing package. Seed inputs are mutated automatically to discover panics, infinite loops, and invariant violations in parsers, decoders, and validators.',
+      exampleLabel: 'Go',
+      example: 'func FuzzParseToken(f *testing.F) {\n    f.Add("Bearer abc.def.ghi")\n    f.Fuzz(func(t *testing.T, input string) {\n        _, _ = ParseToken(input) // must never panic\n    })\n}',
+      pitfall: 'Forgetting to commit failing corpus files generated under testdata/fuzz/, which serve as permanent regression tests during normal go test runs.'
+    },
+    {
+      index: 53,
+      id: 'golang-053',
+      term: 'Benchmarking (testing.B)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Go benchmarks measure execution time and heap allocations per operation using testing.B and -benchmem. Comparing before/after runs with benchstat quantifies real performance gains with statistical confidence.',
+      exampleLabel: 'Go CLI',
+      example: 'go test -bench=BenchmarkEncode -benchmem -count=6 ./... | tee new.txt\nbenchstat old.txt new.txt',
+      pitfall: 'Ignoring the return value of the benchmarked function and letting the compiler dead-code-eliminate the entire call, producing misleading sub-nanosecond numbers.'
+    },
+    {
+      index: 54,
+      id: 'golang-054',
+      term: 'io.Reader & io.Writer Composition',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Single-method interfaces io.Reader and io.Writer unify files, sockets, compression streams, hashes, and HTTP bodies. Composing them lets services stream gigabytes of data in constant memory instead of buffering everything in RAM.',
+      exampleLabel: 'Go',
+      example: 'gz := gzip.NewWriter(dst)\ndefer gz.Close()\n_, err := io.Copy(gz, io.LimitReader(req.Body, 10<<20))',
+      pitfall: 'Calling io.ReadAll on untrusted HTTP request bodies without wrapping in io.LimitReader or http.MaxBytesReader, inviting trivial OOM denial-of-service attacks.'
+    },
+    {
+      index: 55,
+      id: 'golang-055',
+      term: 'embed Directive (//go:embed)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'The //go:embed compiler directive bundles static assets, SQL migrations, or HTML templates directly into the compiled binary as string, []byte, or embed.FS, eliminating runtime file-path fragility in containers.',
+      exampleLabel: 'Go',
+      example: '//go:embed migrations/*.sql\nvar migrationsFS embed.FS',
+      pitfall: 'Placing a space between // and go:embed (// go:embed), which turns the directive into a normal comment and leaves the embedded variable empty at runtime.'
+    },
+    {
+      index: 56,
+      id: 'golang-056',
+      term: 'Build Tags (//go:build)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Build constraints placed at the top of a file control whether the compiler includes that file based on GOOS, GOARCH, CGO status, or custom tags like integration. They enable clean platform-specific implementations and optional test suites.',
+      exampleLabel: 'Go',
+      example: '//go:build linux && !cgo\n\npackage netutil',
+      pitfall: 'Omitting the blank line between //go:build and the package declaration, which causes the compiler to treat the constraint as a package doc comment instead of a build tag.'
+    },
+    {
+      index: 57,
+      id: 'golang-057',
+      term: 'internal/ Package Boundary',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'The Go toolchain enforces that any package inside a directory named internal/ can only be imported by code rooted in the parent of that internal/ directory. It provides compiler-enforced architectural boundaries without separate repositories.',
+      exampleLabel: 'Go CLI',
+      example: 'cmd/api/main.go        # can import internal/auth\ninternal/auth/jwt.go   # blocked from external module importers',
+      pitfall: 'Exporting every package at the repository root and then breaking downstream consumers whenever internal implementation types need refactoring.'
+    },
+    {
+      index: 58,
+      id: 'golang-058',
+      term: 'Minimal Version Selection (MVS)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Unlike SAT-solver package managers that jump to the newest compatible version, Go MVS deterministically selects the minimum version that satisfies every requirement in the module graph. Builds remain reproducible without a separate lockfile.',
+      exampleLabel: 'Go CLI',
+      example: 'go mod graph | grep x/net\ngo list -m -u all',
+      pitfall: 'Assuming go get -u is harmless; upgrading major versions in Go requires a /v2+ import path suffix (Semantic Import Versioning), and blind upgrades can pull in breaking transitive changes.'
+    },
+    {
+      index: 59,
+      id: 'golang-059',
+      term: 'database/sql Connection Pooling',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'A single *sql.DB handle is a concurrency-safe pool of database connections meant to be created once and shared across handlers. Tuning SetMaxOpenConns, SetMaxIdleConns, and SetConnMaxLifetime prevents exhausting database server slots.',
+      exampleLabel: 'Go',
+      example: 'db.SetMaxOpenConns(25)\ndb.SetMaxIdleConns(25)\ndb.SetConnMaxLifetime(5 * time.Minute)',
+      pitfall: 'Forgetting defer rows.Close() or checking rows.Err() after iterating a *sql.Rows result set, which leaks active connections from the pool until all queries hang.'
+    },
+    {
+      index: 60,
+      id: 'golang-060',
+      term: 'http.Client & Transport Reuse',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'http.Client and its underlying http.Transport maintain persistent HTTP/1.1 and HTTP/2 connection pools and are safe for concurrent reuse. Create a shared client with explicit Timeout and MaxIdleConnsPerHost settings.',
+      exampleLabel: 'Go',
+      example: 'tr := http.DefaultTransport.(*http.Transport).Clone()\ntr.MaxIdleConnsPerHost = 64\nclient := &http.Client{Transport: tr, Timeout: 10 * time.Second}',
+      pitfall: 'Closing resp.Body without draining remaining bytes (io.Copy(io.Discard, resp.Body)), or creating a new http.Client per request—both prevent TCP keep-alive reuse and cause ephemeral port exhaustion.'
+    },
+
+    // =========================================================================
+    // TIER 4: Runtime Scheduler, GC & Compiler Internals (#061-#080)
+    // =========================================================================
   ]
 };
