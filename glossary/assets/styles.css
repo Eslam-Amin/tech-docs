@@ -1,0 +1,137 @@
+/* ==========================================================================
+   Progressive Engineering Glossary — Design System & Layout
+   Zero external dependencies, responsive, dark/light themes, print-ready
+   ========================================================================== */
+
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* Light theme (default) */
+  --bg: #f8fafc;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #f1f5f9;
+  --bg-code: #0f172a;
+  --text-code: #e2e8f0;
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
+
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #eff6ff;
+  --accent-border: #bfdbfe;
+
+  --success: #059669;
+  --success-soft: #ecfdf5;
+  --success-border: #a7f3d0;
+
+  --pitfall-bg: #fffbeb;
+  --pitfall-border: #f59e0b;
+  --pitfall-text: #78350f;
+  --pitfall-label: #b45309;
+
+  /* Tier badge tokens */
+  --tier-1-bg: #ecfdf5; --tier-1-text: #065f46; --tier-1-border: #a7f3d0;
+  --tier-2-bg: #eff6ff; --tier-2-text: #1e40af; --tier-2-border: #bfdbfe;
+  --tier-3-bg: #f5f3ff; --tier-3-text: #5b21b6; --tier-3-border: #ddd6fe;
+  --tier-4-bg: #fff7ed; --tier-4-text: #9a3412; --tier-4-border: #fed7aa;
+  --tier-5-bg: #fef2f2; --tier-5-text: #991b1b; --tier-5-border: #fecaca;
+
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.07);
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --max-width: 1280px;
+  --nav-height: 60px;
+}
+
+[data-theme="dark"] {
+  --bg: #0b1120;
+  --bg-elevated: #111827;
+  --bg-subtle: #1e293b;
+  --bg-code: #020617;
+  --text-code: #e2e8f0;
+  --border: #1e293b;
+  --border-strong: #334155;
+
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+
+  --accent: #60a5fa;
+  --accent-hover: #93c5fd;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-border: rgba(96, 165, 250, 0.35);
+
+  --success: #34d399;
+  --success-soft: rgba(16, 185, 129, 0.14);
+  --success-border: rgba(52, 211, 153, 0.35);
+
+  --pitfall-bg: rgba(245, 158, 11, 0.1);
+  --pitfall-border: #d97706;
+  --pitfall-text: #fde68a;
+  --pitfall-label: #fbbf24;
+
+  --tier-1-bg: rgba(16, 185, 129, 0.14); --tier-1-text: #6ee7b7; --tier-1-border: rgba(52, 211, 153, 0.3);
+  --tier-2-bg: rgba(59, 130, 246, 0.14); --tier-2-text: #93c5fd; --tier-2-border: rgba(96, 165, 250, 0.3);
+  --tier-3-bg: rgba(139, 92, 246, 0.15); --tier-3-text: #c4b5fd; --tier-3-border: rgba(167, 139, 250, 0.3);
+  --tier-4-bg: rgba(249, 115, 22, 0.15); --tier-4-text: #fdba74; --tier-4-border: rgba(251, 146, 60, 0.3);
+  --tier-5-bg: rgba(239, 68, 68, 0.15);  --tier-5-text: #fca5a5; --tier-5-border: rgba(248, 113, 113, 0.3);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  font-size: 16px;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  background-color: var(--bg);
+  color: var(--text-primary);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.skip-link {
+  position: absolute;
+  top: -100px;
+  left: 16px;
+  background: var(--accent);
+  color: #ffffff;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+  z-index: 1000;
+}
+
+.skip-link:focus {
+  top: 12px;
+}
+
