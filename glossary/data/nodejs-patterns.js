@@ -722,6 +722,226 @@ window.GLOSSARY_TRACKS['nodejs-patterns'] = {
       exampleLabel: 'Node.js',
       example: 'if (flags.isEnabled(\'new-checkout-v2\', { userId: req.user.id })) {\n  return runCheckoutV2(req);\n}\nreturn runCheckoutV1(req);',
       pitfall: 'Making a synchronous network call to a flag provider on every request instead of evaluating against a background-synced local cache.'
+    },
+    {
+      index: 61,
+      id: 'nodejs-patterns-061',
+      term: 'libuv Event Loop Phases',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Each tick of the libuv event loop executes in a fixed sequence: timers (setTimeout/setInterval), pending callbacks, idle/prepare, poll (I/O callbacks), check (setImmediate), and close callbacks. Between every phase, Node drains process.nextTick and Promise microtasks.',
+      exampleLabel: 'Node.js',
+      example: 'fs.readFile(__filename, () => {\n  setTimeout(() => console.log(\'timers phase\'), 0);\n  setImmediate(() => console.log(\'check phase (always first here)\'));\n});',
+      pitfall: 'Assuming setTimeout(fn, 0) always runs before setImmediate(fn); outside an I/O callback their order is non-deterministic due to OS timer jitter.'
+    },
+    {
+      index: 62,
+      id: 'nodejs-patterns-062',
+      term: 'Microtask Queue Starvation',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Because Node.js drains the entire process.nextTick queue and Promise microtask queue before returning control to libuv, an unbounded chain of resolved Promises or nextTick callbacks permanently prevents the event loop from polling I/O or firing timers.',
+      exampleLabel: 'Node.js',
+      example: '// Safe yield to libuv I/O phase instead of microtask recursion\nfunction loopSafely() {\n  doSmallUnitOfWork();\n  setImmediate(loopSafely);\n}',
+      pitfall: 'Writing an async while loop that awaits already-resolved Promises on cache hits without yielding via setImmediate freezes health checks and sockets.'
+    },
+    {
+      index: 63,
+      id: 'nodejs-patterns-063',
+      term: 'Event Loop Lag Monitoring',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Measuring the delay between when a timer is scheduled to fire and when the event loop actually executes it using perf_hooks.monitorEventLoopDelay(). Rising p99 event loop delay is the earliest leading indicator of synchronous blocking or GC pauses.',
+      exampleLabel: 'Node.js',
+      example: 'import { monitorEventLoopDelay } from \'node:perf_hooks\';\nconst h = monitorEventLoopDelay({ resolution: 20 });\nh.enable();\nsetInterval(() => console.log(\'p99 ms:\', h.percentile(99) / 1e6), 5000).unref();',
+      pitfall: 'Relying solely on CPU percentage metrics; a process can sit at 100% of one core while host CPU looks low on an 8-core machine.'
+    },
+    {
+      index: 64,
+      id: 'nodejs-patterns-064',
+      term: 'libuv Thread Pool Saturation (UV_THREADPOOL_SIZE)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'File system I/O, dns.lookup(), crypto (pbkdf2, scrypt), and zlib compression share a default 4-thread libuv worker pool. Heavy crypto or disk workloads can saturate all 4 threads and stall unrelated DNS lookups across the entire process.',
+      exampleLabel: 'Node CLI',
+      example: 'UV_THREADPOOL_SIZE=16 node dist/server.js',
+      pitfall: 'Setting UV_THREADPOOL_SIZE inside JavaScript after the first async libuv call has no effect because the pool is initialized lazily on first use.'
+    },
+    {
+      index: 65,
+      id: 'nodejs-patterns-065',
+      term: 'CPU-Bound Task Partitioning (setImmediate Chunking)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Breaking a medium-sized synchronous computation (like scanning a large array) into small slices and scheduling the next slice with setImmediate() so pending I/O callbacks and heartbeats interleave cleanly between chunks.',
+      exampleLabel: 'Node.js',
+      example: 'function processChunks(items, i = 0) {\n  const end = Math.min(i + 500, items.length);\n  for (; i < end; i++) transform(items[i]);\n  if (i < items.length) setImmediate(() => processChunks(items, i));\n}',
+      pitfall: 'Partitioning genuinely heavy CPU workloads (image resizing, ML inference, AST parsing) on the main thread still hurts total throughput; offload those to Worker Threads.'
+    },
+    {
+      index: 66,
+      id: 'nodejs-patterns-066',
+      term: 'Worker Threads Pool Pattern',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Maintaining a fixed pool of node:worker_threads instances (typically sized to os.availableParallelism()) to execute CPU-intensive JavaScript or WebAssembly in parallel without blocking the main event loop or paying per-request thread startup overhead.',
+      exampleLabel: 'Node.js',
+      example: 'import { Worker } from \'node:worker_threads\';\nconst worker = new Worker(new URL(\'./hash-worker.mjs\', import.meta.url));\nworker.postMessage({ payload });\nworker.once(\'message\', (digest) => console.log(digest));',
+      pitfall: 'Spawning a brand-new Worker per HTTP request wastes tens of milliseconds and tens of megabytes of V8 isolate memory per call.'
+    },
+    {
+      index: 67,
+      id: 'nodejs-patterns-067',
+      term: 'SharedArrayBuffer & Atomics Synchronization',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Sharing raw binary memory directly between the main thread and Worker Threads without structured-clone serialization overhead, using Atomics.add, Atomics.compareExchange, and Atomics.wait/notify for lock-free coordination.',
+      exampleLabel: 'Node.js',
+      example: 'const sab = new SharedArrayBuffer(4);\nconst counter = new Int32Array(sab);\nAtomics.add(counter, 0, 1);',
+      pitfall: 'Calling Atomics.wait() on the main Node.js thread blocks the event loop; use Atomics.waitAsync() on the main thread instead.'
+    },
+    {
+      index: 68,
+      id: 'nodejs-patterns-068',
+      term: 'AsyncLocalStorage Context Propagation',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'A built-in node:async_hooks primitive that provides async-safe thread-local-like storage across Promises, timers, and callbacks. It enables automatic propagation of request IDs, tenant context, and OpenTelemetry spans without threading a ctx argument everywhere.',
+      exampleLabel: 'Node.js',
+      example: 'import { AsyncLocalStorage } from \'node:async_hooks\';\nexport const reqStore = new AsyncLocalStorage();\nreqStore.run({ reqId: \'abc-123\' }, async () => {\n  console.log(reqStore.getStore().reqId);\n});',
+      pitfall: 'Custom userland callback queues or legacy connection pools that execute callbacks outside the original async resource can lose AsyncLocalStorage context unless wrapped with AsyncResource.bind().'
+    },
+    {
+      index: 69,
+      id: 'nodejs-patterns-069',
+      term: 'V8 Generational Garbage Collection',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'V8 splits the heap into a small New Space (collected rapidly via Scavenge for short-lived objects) and a larger Old Space (collected via concurrent Mark-Sweep-Compact). Keeping request-scoped allocations short-lived avoids costly Major GC pauses.',
+      exampleLabel: 'Node CLI',
+      example: 'node --trace-gc dist/server.js',
+      pitfall: 'Retaining request-scoped objects in long-lived caches promotes them into Old Space, increasing Major GC frequency and tail latency.'
+    },
+    {
+      index: 70,
+      id: 'nodejs-patterns-070',
+      term: 'Heap Snapshot & Retained Size Analysis',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Capturing sequential V8 heap snapshots via node:v8 writeHeapSnapshot() or the Inspector protocol and comparing allocations across time using the Three-Snapshot technique to isolate objects whose retained size grows monotonically.',
+      exampleLabel: 'Node.js',
+      example: 'import { writeHeapSnapshot } from \'node:v8\';\nconst file = writeHeapSnapshot();\nconsole.log(\'Saved heap snapshot:\', file);',
+      pitfall: 'Taking a heap snapshot in production pauses the event loop synchronously and temporarily doubles memory usage, which can trigger an OOM kill in tight containers.'
+    },
+    {
+      index: 71,
+      id: 'nodejs-patterns-071',
+      term: 'Closure-Induced Memory Leaks',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'In V8, inner functions defined in the same lexical scope share a single Context object, meaning a long-lived closure can unintentionally retain large sibling variables (such as raw HTTP payloads or Buffers) even if that closure never references them.',
+      exampleLabel: 'Node.js',
+      example: 'function attach(req) {\n  const id = req.id; // extract small primitive\n  return () => logAudit(id); // does not retain full req object\n}',
+      pitfall: 'Capturing entire req or res objects inside long-lived timers, caches, or event listeners pins megabytes of socket buffers in Old Space.'
+    },
+    {
+      index: 72,
+      id: 'nodejs-patterns-072',
+      term: 'Hidden Classes & Inline Caching (Monomorphic Calls)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'V8 optimizes property access by assigning internal Shapes (Hidden Classes) to objects that initialize the same properties in the same order. Functions that consistently receive objects of one Shape stay monomorphic and execute at near-native speed.',
+      exampleLabel: 'Node.js',
+      example: 'function createPoint(x, y, z = 0) {\n  return { x, y, z }; // consistent property order and shape\n}',
+      pitfall: 'Using the delete operator on hot objects or conditionally adding properties in varying order degrades V8 into slow dictionary-mode lookups.'
+    },
+    {
+      index: 73,
+      id: 'nodejs-patterns-073',
+      term: 'Buffer Allocation Pooling (Buffer.allocUnsafe)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Node.js slices small Buffer.allocUnsafe() allocations (< 4 KB) from a pre-allocated 8 KB internal slab pool for speed without zero-filling memory, whereas Buffer.alloc() guarantees zeroed memory at a modest CPU cost.',
+      exampleLabel: 'Node.js',
+      example: 'const buf = Buffer.allocUnsafe(128);\nbuf.fill(0); // explicitly overwrite before exposing externally',
+      pitfall: 'Sending an uninitialized Buffer.allocUnsafe() slice over the network can leak sensitive memory fragments (tokens, keys, payloads) from earlier allocations.'
+    },
+    {
+      index: 74,
+      id: 'nodejs-patterns-074',
+      term: 'Off-Heap Memory Pressure (External & ArrayBuffer Memory)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Buffers, TypedArrays, and C++ addon allocations live outside V8 managed heap in native RSS, reported under process.memoryUsage().external and arrayBuffers. Because V8 heap stays small, standard heap limits alone will not cap off-heap growth.',
+      exampleLabel: 'Node.js',
+      example: 'const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();\nconsole.log({ rss, heapUsed, external, arrayBuffers });',
+      pitfall: 'Monitoring only heapUsed misses native Buffer or Sharp/zlib leaks until the OS OOM killer terminates the container with exit code 137.'
+    },
+    {
+      index: 75,
+      id: 'nodejs-patterns-075',
+      term: 'Unhandled Rejection & uncaughtException Policy',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Since Node.js 15+, unhandled Promise rejections terminate the process by default, matching uncaughtException behavior. Catching these global events should only log diagnostics and trigger an immediate graceful shutdown—never attempt to keep serving in a corrupted state.',
+      exampleLabel: 'Node.js',
+      example: 'process.on(\'uncaughtExceptionMonitor\', (err, origin) => {\n  logger.fatal({ err, origin }, \'fatal crash\');\n});',
+      pitfall: 'Attaching a no-op process.on(\'uncaughtException\', () => {}) leaves leaked locks, half-mutated state, and zombie connections running indefinitely.'
+    },
+    {
+      index: 76,
+      id: 'nodejs-patterns-076',
+      term: 'Socket Keep-Alive & Connection Pool Exhaustion',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Reusing TCP connections via HTTP Keep-Alive eliminates repeated TLS handshakes and prevents TIME_WAIT ephemeral port exhaustion under high outbound RPS. Proper keepAliveTimeout alignment with upstream load balancers prevents random ECONNRESET errors.',
+      exampleLabel: 'Node.js',
+      example: 'server.keepAliveTimeout = 65_000; // exceed ALB 60s idle timeout\nserver.headersTimeout = 66_000;',
+      pitfall: 'Setting Node server.keepAliveTimeout shorter than an upstream reverse proxy idle timeout causes intermittent 502 Bad Gateway errors on reused sockets.'
+    },
+    {
+      index: 77,
+      id: 'nodejs-patterns-077',
+      term: 'HTTP undici Agent Pooling',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Node.js built-in fetch() is powered by undici, which manages per-origin connection pools, HTTP pipelining, and timeouts via a configurable Agent or Pool dispatcher. Tuning connections and timeouts per upstream isolates slow dependencies.',
+      exampleLabel: 'Node.js',
+      example: 'import { Agent, setGlobalDispatcher } from \'undici\';\nsetGlobalDispatcher(new Agent({\n  connections: 64,\n  keepAliveTimeout: 30_000\n}));',
+      pitfall: 'Not draining or canceling res.body (e.g., via await res.body?.cancel()) leaves the undici socket busy and stalls subsequent requests to that origin.'
+    },
+    {
+      index: 78,
+      id: 'nodejs-patterns-078',
+      term: 'FinalizationRegistry & WeakRef Caches',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'WeakRef holds a non-retaining reference to an object so GC can reclaim it under memory pressure, while FinalizationRegistry runs a cleanup callback after reclamation. Useful for canonicalizing large metadata objects without preventing garbage collection.',
+      exampleLabel: 'Node.js',
+      example: 'const registry = new FinalizationRegistry((key) => cache.delete(key));\nfunction store(key, obj) {\n  cache.set(key, new WeakRef(obj));\n  registry.register(obj, key);\n}',
+      pitfall: 'Relying on FinalizationRegistry to release scarce OS resources like file descriptors or sockets is unsafe because GC timing is non-deterministic.'
+    },
+    {
+      index: 79,
+      id: 'nodejs-patterns-079',
+      term: 'V8 Heap Limit Tuning (--max-old-space-size)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Configuring V8 Old Space ceiling via NODE_OPTIONS="--max-old-space-size=<MB>" so V8 triggers garbage collection proactively before hitting container cgroup RAM limits. Leave 25-35% headroom for New Space, libuv threads, Buffers, and native overhead.',
+      exampleLabel: 'Node CLI',
+      example: 'NODE_OPTIONS="--max-old-space-size=1536" node dist/server.js',
+      pitfall: 'Setting --max-old-space-size equal to the container memory limit leaves zero room for off-heap Buffers and causes abrupt cgroup OOM kills.'
+    },
+    {
+      index: 80,
+      id: 'nodejs-patterns-080',
+      term: 'Native Addon (N-API) Blocking Boundary',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'C/C++ or Rust native addons built with Node-API can execute either synchronously on the V8 main thread or asynchronously via napi_create_async_work on the libuv thread pool. Crossing the JS-to-native boundary carries marshaling overhead, so batch work rather than making fine-grained calls.',
+      exampleLabel: 'Node.js',
+      example: '// Prefer async native APIs so libuv threads run heavy work\nimport { scrypt } from \'node:crypto\';\nscrypt(password, salt, 64, (err, key) => handleKey(err, key));',
+      pitfall: 'Calling synchronous native bindings (like bcrypt.hashSync or zlib.gzipSync) inside request handlers halts the entire Node.js event loop.'
     }
   ]
 };
