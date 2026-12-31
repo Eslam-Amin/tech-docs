@@ -42,5 +42,40 @@
     </nav>
   </header>
 
+  <main class="container" id="main-content">
+    <section class="page-hero">
+      <div class="hero-top">
+        <div>
+          <p class="hero-eyebrow">5 Tracks &middot; 500 Terms &middot; Zero Dependencies</p>
+          <h1>Progressive Engineering Glossary</h1>
+          <p class="hero-subtitle">
+            A self-contained technical reference organized into 100 high-signal terms per technology.
+            Each track progresses strictly from language and tooling foundations through production patterns,
+            runtime internals, and distributed scale trade-offs.
+          </p>
+        </div>
+      </div>
+
+      <div class="progress-panel">
+        <div class="progress-meta">
+          <div class="progress-labels">
+            <span class="progress-count" id="global-progress-count">0 / 500 terms understood</span>
+            <span class="progress-pct" id="global-progress-pct">0%</span>
+          </div>
+          <div class="progress-bar">
+            <div class="progress-bar-fill" id="global-progress-fill"></div>
+          </div>
+        </div>
+        <div class="progress-actions">
+          <button type="button" class="btn" id="export-progress">Export Progress</button>
+          <button type="button" class="btn btn-ghost" id="reset-all-progress">Reset All</button>
+        </div>
+      </div>
+    </section>
+
+    <h2 class="section-heading">Technology Tracks</h2>
+    <section class="tracks-grid" id="tracks-grid" aria-label="Glossary tracks"></section>
+
+  </main>
 </body>
 </html>
