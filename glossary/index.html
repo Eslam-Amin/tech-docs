@@ -76,6 +76,80 @@
     <h2 class="section-heading">Technology Tracks</h2>
     <section class="tracks-grid" id="tracks-grid" aria-label="Glossary tracks"></section>
 
+    <h2 class="section-heading">How Each Track Progresses</h2>
+    <section class="progression-grid" aria-label="Difficulty progression">
+      <div class="progression-step">
+        <div class="progression-step-num">TIER 01 &middot; #001–#020</div>
+        <h3>Foundations</h3>
+        <p>Core primitives, syntax, object models, and everyday commands you need before writing production code.</p>
+      </div>
+      <div class="progression-step">
+        <div class="progression-step-num">TIER 02 &middot; #021–#040</div>
+        <h3>Core Mechanics</h3>
+        <p>Execution models, data flow, state transitions, and the mechanics that explain why the tool behaves as it does.</p>
+      </div>
+      <div class="progression-step">
+        <div class="progression-step-num">TIER 03 &middot; #041–#060</div>
+        <h3>Production Patterns</h3>
+        <p>Battle-tested idioms, reliability patterns, testing hooks, and operational conventions used in real teams.</p>
+      </div>
+      <div class="progression-step">
+        <div class="progression-step-num">TIER 04 &middot; #061–#080</div>
+        <h3>Internals &amp; Edge Cases</h3>
+        <p>Memory layouts, kernel namespaces, scheduler internals, subtle failure modes, and performance diagnostics.</p>
+      </div>
+      <div class="progression-step">
+        <div class="progression-step-num">TIER 05 &middot; #081–#100</div>
+        <h3>Scale &amp; Distributed Trade-offs</h3>
+        <p>Multi-node consistency, backpressure, fleet deployments, monorepo governance, and failure-domain isolation.</p>
+      </div>
+    </section>
+
+    <h2 class="section-heading">Cross-Track Connections</h2>
+    <div class="cross-table-wrap">
+      <table class="cross-table">
+        <thead>
+          <tr>
+            <th>Source Concept</th>
+            <th>Connected Track</th>
+            <th>Why It Matters Together</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Go Channels, Context &amp; Worker Pools</td>
+            <td><a href="system-design.html">System Design</a></td>
+            <td>Bounded channels and context deadlines implement in-process backpressure, load shedding, and cascading-failure prevention.</td>
+          </tr>
+          <tr>
+            <td>Node.js Streams, Event Loop &amp; Circuit Breakers</td>
+            <td><a href="docker.html">Docker</a> &amp; <a href="system-design.html">System Design</a></td>
+            <td>Respecting container cgroup memory/CPU limits requires streaming backpressure and non-blocking event-loop discipline.</td>
+          </tr>
+          <tr>
+            <td>Docker Multi-Stage Builds &amp; Distroless Images</td>
+            <td><a href="golang.html">Golang</a> &amp; <a href="git.html">Git</a></td>
+            <td>Static Go binaries paired with Git SHA image tags yield minimal, auditable, reproducible container artifacts.</td>
+          </tr>
+          <tr>
+            <td>Git Rebase, Bisect &amp; Signed Releases</td>
+            <td><a href="docker.html">Docker</a> &amp; <a href="system-design.html">System Design</a></td>
+            <td>Linear commit history and bisectable releases make rollbacks, canary verification, and incident forensics deterministic.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   </main>
+
+  <footer class="site-footer">
+    Progressive Engineering Glossary &middot; Progress is stored locally in your browser via <code>localStorage</code>.
+  </footer>
+
+  <script src="data/golang.js"></script>
+  <script src="data/nodejs-patterns.js"></script>
+  <script src="data/system-design.js"></script>
+  <script src="data/docker.js"></script>
+  <script src="data/git.js"></script>
+  <script src="assets/app.js"></script>
 </body>
 </html>
