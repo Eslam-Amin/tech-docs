@@ -942,6 +942,226 @@ window.GLOSSARY_TRACKS['nodejs-patterns'] = {
       exampleLabel: 'Node.js',
       example: '// Prefer async native APIs so libuv threads run heavy work\nimport { scrypt } from \'node:crypto\';\nscrypt(password, salt, 64, (err, key) => handleKey(err, key));',
       pitfall: 'Calling synchronous native bindings (like bcrypt.hashSync or zlib.gzipSync) inside request handlers halts the entire Node.js event loop.'
+    },
+    {
+      index: 81,
+      id: 'nodejs-patterns-081',
+      term: 'Cluster Module Multi-Process Scaling',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Forking one Node.js worker process per available CPU core using node:cluster so the primary process distributes incoming TCP connections (round-robin on Linux/macOS) across independent V8 isolates and event loops.',
+      exampleLabel: 'Node.js',
+      example: 'import cluster from \'node:cluster\';\nimport { availableParallelism } from \'node:os\';\nif (cluster.isPrimary) {\n  for (let i = 0; i < availableParallelism(); i++) cluster.fork();\n} else { startHttpServer(); }',
+      pitfall: 'Storing in-memory sessions or WebSocket room state in process memory breaks immediately once requests hit different cluster workers.'
+    },
+    {
+      index: 82,
+      id: 'nodejs-patterns-082',
+      term: 'Zero-Downtime Rolling Worker Reload',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Restarting clustered workers sequentially on SIGUSR2 by spawning a replacement worker, waiting for its listening event, and only then signaling the old worker to drain and exit. Traffic continues uninterrupted without dropping active connections.',
+      exampleLabel: 'Node.js',
+      example: 'async function restartWorker(oldWorker) {\n  const next = cluster.fork();\n  await once(next, \'listening\');\n  oldWorker.disconnect();\n  await once(oldWorker, \'exit\');\n}',
+      pitfall: 'Restarting all workers simultaneously or omitting a readiness wait before disconnecting the old worker causes brief 502 error spikes.'
+    },
+    {
+      index: 83,
+      id: 'nodejs-patterns-083',
+      term: 'Reverse Proxy Load Balancing over Node Workers',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Running single-process Node.js containers behind NGINX, Envoy, or a cloud load balancer rather than managing node:cluster inside containers. The proxy terminates TLS, buffers slow mobile clients, enforces request size limits, and health-checks replicas.',
+      exampleLabel: 'Node CLI',
+      example: '# One Node process per container; orchestrator scales replicas\nnode --enable-source-maps dist/server.js',
+      pitfall: 'Running node:cluster inside a 1-vCPU Kubernetes pod wastes memory on multiple V8 heaps and causes CPU throttling without adding parallelism.'
+    },
+    {
+      index: 84,
+      id: 'nodejs-patterns-084',
+      term: 'Stateless Session & Shared Store Pattern',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Externalizing mutable session state, rate-limit counters, and ephemeral locks into Redis or a shared database so any Node.js replica can serve any request. Statelessness enables horizontal autoscaling and painless rolling deployments.',
+      exampleLabel: 'Node.js',
+      example: 'async function getSession(redis, sid) {\n  const raw = await redis.get(`sess:${sid}`);\n  return raw ? JSON.parse(raw) : null;\n}',
+      pitfall: 'Relying on sticky sessions as a crutch for local memory state creates hot spots during traffic spikes and drops user sessions on pod restarts.'
+    },
+    {
+      index: 85,
+      id: 'nodejs-patterns-085',
+      term: 'Publish/Subscribe Messaging Pattern',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Decoupling event producers from multiple independent consumers through a distributed broker (Redis Streams, NATS, Kafka, RabbitMQ) so each subscribed service receives a copy of relevant domain events asynchronously.',
+      exampleLabel: 'Node.js',
+      example: 'await broker.publish(\'orders.created\', {\n  orderId: order.id,\n  occurredAt: Date.now()\n});',
+      pitfall: 'Using fire-and-forget Redis Pub/Sub for business-critical events drops messages whenever a subscriber restarts or disconnects briefly.'
+    },
+    {
+      index: 86,
+      id: 'nodejs-patterns-086',
+      term: 'Competing Consumers (Task Distribution Queue)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Multiple Node.js worker replicas pull jobs from a shared durable queue (BullMQ, SQS, RabbitMQ) so each message is processed by exactly one worker at a time. Queue depth becomes a clean signal for horizontal worker autoscaling.',
+      exampleLabel: 'Node.js',
+      example: 'new Worker(\'thumbnails\', async (job) => {\n  await generateThumbnail(job.data.imageKey);\n}, { connection: redis, concurrency: 4 });',
+      pitfall: 'Setting visibility timeout or lock duration shorter than actual job execution time causes the broker to redeliver the job to a second worker mid-flight.'
+    },
+    {
+      index: 87,
+      id: 'nodejs-patterns-087',
+      term: 'Request-Reply Correlation Over Message Brokers',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Implementing asynchronous RPC over a message broker by tagging each outbound request with a unique correlationId and replyTo queue, then resolving a local pending Promise when the matching reply arrives or rejecting on timeout.',
+      exampleLabel: 'Node.js',
+      example: 'const id = crypto.randomUUID();\nconst replyPromise = waitForCorrelation(id, 5000);\nawait channel.sendToQueue(\'rpc.calc\', payload, { correlationId: id, replyTo });\nconst answer = await replyPromise;',
+      pitfall: 'Failing to delete timed-out entries from the pending correlation Map leaks memory whenever downstream responders drop messages.'
+    },
+    {
+      index: 88,
+      id: 'nodejs-patterns-088',
+      term: 'Outbox Pattern (Transactional Event Publishing)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Writing domain state changes and an outbound event record into the same local database transaction, then relaying committed outbox rows to the message broker via a background poller or CDC stream. This eliminates dual-write inconsistencies.',
+      exampleLabel: 'Node.js',
+      example: 'await withTx(pool, async (tx) => {\n  await tx.query(\'INSERT INTO orders(id, total) VALUES($1, $2)\', [id, total]);\n  await tx.query(\'INSERT INTO outbox(topic, payload) VALUES($1, $2)\', [\'orders.created\', json]);\n});',
+      pitfall: 'Publishing to Kafka or RabbitMQ directly inside an HTTP handler after COMMIT fails silently if the process crashes between the commit and the publish.'
+    },
+    {
+      index: 89,
+      id: 'nodejs-patterns-089',
+      term: 'Idempotent Consumer & Deduplication Key',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Designing message handlers and mutation endpoints so processing the same event ID multiple times yields the exact same final state, typically by recording processed event IDs in a unique-constrained table inside the same transaction.',
+      exampleLabel: 'Node.js',
+      example: 'const { rowCount } = await tx.query(\n  \'INSERT INTO processed_events(id) VALUES($1) ON CONFLICT DO NOTHING\',\n  [event.id]\n);\nif (rowCount === 0) return; // already processed',
+      pitfall: 'Assuming at-least-once brokers deliver every message once leads to double charges, duplicate emails, and drifted inventory counts.'
+    },
+    {
+      index: 90,
+      id: 'nodejs-patterns-090',
+      term: 'Dead-Letter Queue (DLQ) & Poison Pill Isolation',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Routing messages that repeatedly fail processing (due to malformed payloads or schema bugs) to a separate Dead-Letter Queue after a fixed retry budget. This prevents a single poison-pill message from stalling healthy queue throughput.',
+      exampleLabel: 'Node.js',
+      example: 'if (job.attemptsMade >= MAX_RETRIES) {\n  await dlq.add(\'failed-order\', { original: job.data, err: err.message });\n  return;\n}',
+      pitfall: 'Treating a DLQ as a write-only graveyard with no alerts or replay tooling lets silent data loss accumulate unnoticed.'
+    },
+    {
+      index: 91,
+      id: 'nodejs-patterns-091',
+      term: 'Exponential Backoff with Full Jitter',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Retrying transient downstream errors with exponentially increasing delays randomized between 0 and the capped backoff window. Adding full jitter spreads retry waves across time and prevents thundering herds from crushing a recovering service.',
+      exampleLabel: 'Node.js',
+      example: 'function backoffMs(attempt, base = 100, cap = 10_000) {\n  const max = Math.min(cap, base * 2 ** attempt);\n  return Math.floor(Math.random() * max);\n}',
+      pitfall: 'Retrying non-idempotent POST requests without an idempotency key or retrying deterministic 4xx client errors amplifies load unnecessarily.'
+    },
+    {
+      index: 92,
+      id: 'nodejs-patterns-092',
+      term: 'Circuit Breaker Pattern',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Wrapping unstable remote calls in a state machine (Closed, Open, Half-Open) that trips Open when error rates or timeouts cross a threshold, failing fast immediately to protect Node.js sockets and event loop capacity until a probe succeeds.',
+      exampleLabel: 'Node.js',
+      example: 'if (breaker.state === \'OPEN\' && Date.now() < breaker.nextProbeAt) {\n  throw new Error(\'Upstream circuit open\');\n}\nreturn breaker.exec(() => fetchRecommendations(userId));',
+      pitfall: 'Counting 404 Not Found or validation 400 responses as circuit failures trips the breaker open during normal user error traffic.'
+    },
+    {
+      index: 93,
+      id: 'nodejs-patterns-093',
+      term: 'Bulkhead Isolation Pattern',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Partitioning concurrency limits, HTTP agent pools, and Worker Thread pools per downstream dependency or tenant so a latency spike in one non-critical integration cannot starve core checkout or authentication endpoints.',
+      exampleLabel: 'Node.js',
+      example: 'const billingAgent = new Agent({ connections: 32 });\nconst analyticsAgent = new Agent({ connections: 8 });',
+      pitfall: 'Sharing a single unbounded global pool or queue across critical and best-effort workloads allows a slow analytics sink to take down the API.'
+    },
+    {
+      index: 94,
+      id: 'nodejs-patterns-094',
+      term: 'Token Bucket & Sliding Window Rate Limiting',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Enforcing per-client or per-API-key throughput budgets using atomic Redis Lua scripts (Token Bucket for controlled bursts, Sliding Window for strict quotas) and returning HTTP 429 with a Retry-After header when exhausted.',
+      exampleLabel: 'Node.js',
+      example: 'const allowed = await redis.eval(TOKEN_BUCKET_LUA, 1, `rl:${apiKey}`, rate, burst, Date.now());\nif (!allowed) return reply.code(429).header(\'Retry-After\', \'1\').send();',
+      pitfall: 'Implementing rate limiting with non-atomic Redis GET followed by INCR creates race conditions that allow bursts to bypass limits.'
+    },
+    {
+      index: 95,
+      id: 'nodejs-patterns-095',
+      term: 'Distributed Lock & Fencing Token Pattern',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Coordinating exclusive access to a shared resource across Node.js replicas using a lease-based lock (SET NX PX) paired with a monotonically increasing fencing token checked by the storage layer to reject stale writers after GC pauses.',
+      exampleLabel: 'Node.js',
+      example: 'const acquired = await redis.set(`lock:${id}`, token, \'PX\', 15_000, \'NX\');\nif (!acquired) throw new Error(\'Resource locked\');',
+      pitfall: 'Assuming a TTL lock alone guarantees safety; if a Node worker pauses for a 20-second GC or network partition, its lock expires while it still believes it owns the resource.'
+    },
+    {
+      index: 96,
+      id: 'nodejs-patterns-096',
+      term: 'Saga & Compensating Transaction Pattern',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Managing multi-service workflows (e.g., reserve inventory, charge card, create shipment) as a sequence of local transactions where each step defines an explicit compensating action to undo prior work if a later step fails.',
+      exampleLabel: 'Node.js',
+      example: 'const compensations = [];\ntry {\n  await reserveStock(order); compensations.push(() => releaseStock(order));\n  await chargeCard(order);   compensations.push(() => refundCard(order));\n} catch (err) {\n  for (const undo of compensations.reverse()) await undo();\n  throw err;\n}',
+      pitfall: 'Forgetting that compensating actions themselves can fail transiently and must be durable, idempotent, and retried until completion.'
+    },
+    {
+      index: 97,
+      id: 'nodejs-patterns-097',
+      term: 'Health, Readiness & Liveness Probes',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Separating lightweight liveness endpoints (verifying the event loop is responsive) from readiness endpoints (verifying database pools, caches, and warmups are ready to receive traffic) so orchestrators route and restart pods safely.',
+      exampleLabel: 'Node.js',
+      example: 'app.get(\'/livez\', (_req, res) => res.status(200).send(\'ok\'));\napp.get(\'/readyz\', async (_req, res) => {\n  if (isShuttingDown || !(await dbPing())) return res.status(503).send(\'not ready\');\n  res.status(200).send(\'ready\');\n});',
+      pitfall: 'Checking external third-party APIs inside a liveness probe causes Kubernetes to restart all your healthy pods during an upstream outage.'
+    },
+    {
+      index: 98,
+      id: 'nodejs-patterns-098',
+      term: 'Load Shedding Under Event Loop Saturation',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Proactively rejecting low-priority or excess incoming requests with HTTP 503 when event loop lag, heap usage, or active request count crosses a safety threshold, preserving low latency for admitted traffic instead of collapsing into timeouts.',
+      exampleLabel: 'Node.js',
+      example: 'app.addHook(\'onRequest\', (req, reply, done) => {\n  if (eventLoopDelayMs > 120) {\n    return reply.code(503).header(\'Retry-After\', \'2\').send(\'overloaded\');\n  }\n  done();\n});',
+      pitfall: 'Queueing every request indefinitely without shedding load causes cascading retries and makes every caller time out simultaneously.'
+    },
+    {
+      index: 99,
+      id: 'nodejs-patterns-099',
+      term: 'OpenTelemetry Distributed Context Propagation',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Propagating W3C traceparent headers across inbound HTTP requests, AsyncLocalStorage scopes, outbound fetch calls, and message broker headers so distributed traces stitch together seamlessly across polyglot microservices.',
+      exampleLabel: 'Node.js',
+      example: 'import { context, propagation } from \'@opentelemetry/api\';\nconst headers = {};\npropagation.inject(context.active(), headers);\nawait fetch(\'https://billing.internal/charge\', { headers });',
+      pitfall: 'Importing application modules before initializing the OpenTelemetry SDK prevents auto-instrumentation hooks from patching http, pg, or undici.'
+    },
+    {
+      index: 100,
+      id: 'nodejs-patterns-100',
+      term: 'Dynamic Service Registry & Client Discovery',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Resolving ephemeral backend instance endpoints dynamically via DNS SRV records, Kubernetes Services, or a registry (Consul/etcd) with cached TTL refresh and health filtering rather than hardcoding static hostnames or IP addresses.',
+      exampleLabel: 'Node.js',
+      example: 'import { resolveSrv } from \'node:dns/promises\';\nconst records = await resolveSrv(\'_http._tcp.payments.service.local\');\nconst target = records[Math.floor(Math.random() * records.length)];',
+      pitfall: 'Pinning a single resolved IP inside a long-lived HTTP Keep-Alive pool ignores newly scaled replicas and keeps sending traffic to drained hosts.'
     }
   ]
 };
