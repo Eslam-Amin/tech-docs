@@ -282,6 +282,226 @@ window.GLOSSARY_TRACKS['docker'] = {
       exampleLabel: 'Docker CLI',
       example: 'docker pull ghcr.io/acme/worker:2.1.0\ndocker pull postgres:16-alpine',
       pitfall: 'Relying on unauthenticated Docker Hub pulls in CI or autoscaling clusters, triggering 429 Too Many Requests outages when shared NAT IPs hit pull rate limits.'
+    },
+    {
+      index: 21,
+      id: 'docker-021',
+      term: 'Image Layer',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'An immutable filesystem diff tarball produced by a Dockerfile instruction such as RUN, COPY, or ADD and identified by its SHA-256 digest. Images stack layers from base to top, allowing multiple images to share common base layers on disk and over the network.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker history --no-trunc billing-api:1.4.2',
+      pitfall: 'Downloading a large installer in one RUN instruction and deleting it in a later RUN instruction; the deleted file still consumes space in the earlier layer.'
+    },
+    {
+      index: 22,
+      id: 'docker-022',
+      term: 'Build Cache Invalidation',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Docker reuses cached layers when the instruction string and input file checksums match a prior build, but once any layer misses cache, every subsequent instruction in that stage must rebuild. Ordering instructions from least-frequently changed to most-frequently changed maximizes cache hits.',
+      exampleLabel: 'Dockerfile',
+      example: 'COPY package.json package-lock.json ./\nRUN npm ci\nCOPY src/ ./src/',
+      pitfall: 'Placing ARG BUILD_TIMESTAMP or COPY . . near the top of a Dockerfile, guaranteeing a cold rebuild of dependencies on every commit.'
+    },
+    {
+      index: 23,
+      id: 'docker-023',
+      term: 'Union Filesystem (OverlayFS)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A kernel filesystem mechanism that merges multiple read-only image layers (lowerdir) with a single writable container layer (upperdir) into one unified directory tree (merged). Reading a file checks upperdir first, then walks down lowerdir layers in order.',
+      exampleLabel: 'Runtime',
+      example: 'docker inspect --format "{{json .GraphDriver.Data}}" billing-api',
+      pitfall: 'Running heavy random-write databases or high-churn I/O on top of OverlayFS instead of a mounted volume, incurring severe metadata and copy-up overhead.'
+    },
+    {
+      index: 24,
+      id: 'docker-024',
+      term: 'Copy-on-Write (CoW)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'The strategy used by container storage drivers where modifying a file from a read-only lower layer first copies the entire file up into the writable upper layer before applying the write. This keeps base layers immutable and enables near-instant container startup.',
+      exampleLabel: 'Dockerfile',
+      example: '# Avoid touching large files across separate layers:\nRUN apt-get update && apt-get install -y --no-install-recommends curl \\\n  && rm -rf /var/lib/apt/lists/*',
+      pitfall: 'Running chmod -R or chown -R on a large directory copied in an earlier layer, which triggers copy-up of every file and doubles the final image size.'
+    },
+    {
+      index: 25,
+      id: 'docker-025',
+      term: 'Named Volume',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A Docker-managed persistent storage unit stored under /var/lib/docker/volumes (or an external volume driver) that outlives container deletion and bypasses the OverlayFS copy-on-write layer for native filesystem performance.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker volume create pgdata\ndocker run -d -v pgdata:/var/lib/postgresql/data postgres:16',
+      pitfall: 'Running docker compose down -v in a staging or shared environment, which destroys named volumes and wipes persistent database state.'
+    },
+    {
+      index: 26,
+      id: 'docker-026',
+      term: 'Bind Mount',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Directly mounts a specific host file or directory path into a container at a target path. Essential for local live-reload development and injecting host configuration files, though tightly coupled to host filesystem layout.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker run --rm -v "$PWD/nginx.conf:/etc/nginx/nginx.conf:ro" nginx:1.27-alpine',
+      pitfall: 'Mounting the host source directory over /app when node_modules was built inside the image, shadowing the container dependencies with host binaries of the wrong OS.'
+    },
+    {
+      index: 27,
+      id: 'docker-027',
+      term: 'tmpfs Mount',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'An in-memory-only filesystem mount backed by host RAM rather than disk, automatically wiped when the container stops. Useful for ephemeral scratch space, session sockets, and keeping sensitive runtime files off persistent storage.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m billing-api:1.4.2',
+      pitfall: 'Creating an unbounded tmpfs mount without a size= cap, allowing an app writing temp files to consume container memory and trigger an OOM kill.'
+    },
+    {
+      index: 28,
+      id: 'docker-028',
+      term: 'Bridge Network',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'The default Docker network driver on a single host, creating a virtual Ethernet bridge (docker0 or a custom br-*) that gives each container an isolated IP address and NATs outbound traffic through the host.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker network ls\ndocker network inspect bridge',
+      pitfall: 'Attaching containers to the legacy default bridge network and expecting automatic hostname resolution by container name—only user-defined bridges provide embedded DNS.'
+    },
+    {
+      index: 29,
+      id: 'docker-029',
+      term: 'User-Defined Bridge & Embedded DNS',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A custom bridge network created via docker network create or Docker Compose that provides automatic service discovery via Docker embedded DNS (127.0.0.11), letting containers reach peers by service name or network alias.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker network create app-net\ndocker run -d --name db --network app-net postgres:16\ndocker run --rm --network app-net alpine ping -c 2 db',
+      pitfall: 'Hardcoding container IP addresses like 172.18.0.3 in config files; bridge IPs are ephemeral and change on every restart.'
+    },
+    {
+      index: 30,
+      id: 'docker-030',
+      term: 'Host Network Mode',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Disables network namespace isolation (--network host) so the container binds directly to the host network interfaces with zero NAT or veth overhead. Useful for high-throughput proxies or host-level network monitoring agents.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker run -d --network host prom/node-exporter:v1.8.2',
+      pitfall: 'Assuming --network host works identically on Docker Desktop for macOS/Windows as on native Linux, or overlooking that two host-mode containers cannot bind the same port.'
+    },
+    {
+      index: 31,
+      id: 'docker-031',
+      term: 'None Network Mode',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Attaches only a loopback interface (lo) to the container (--network none) with zero external or inter-container network connectivity. Ideal for untrusted batch processing, offline builds, or cryptographic signing jobs.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker run --rm --network none -v "$PWD/data:/data:ro" pdf-sanitizer:1.0 /data/in.pdf',
+      pitfall: 'Forgetting to disable networking on untrusted code-execution sandboxes when the job only needs local file I/O.'
+    },
+    {
+      index: 32,
+      id: 'docker-032',
+      term: 'Container Port Exposure (EXPOSE)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A Dockerfile metadata instruction documenting which ports a containerized service listens on at runtime. EXPOSE does not publish the port to the host network; it serves as documentation for operators and tooling such as docker run -P.',
+      exampleLabel: 'Dockerfile',
+      example: 'EXPOSE 8080/tcp\nCMD ["/usr/local/bin/api-server", "--port=8080"]',
+      pitfall: 'Believing EXPOSE 8080 opens the port on the host, or thinking omitting EXPOSE blocks other containers on the same user-defined network from reaching the port.'
+    },
+    {
+      index: 33,
+      id: 'docker-033',
+      term: 'Docker Compose',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A declarative specification (compose.yaml) and CLI plugin (docker compose) for defining and running multi-container applications with shared networks, volumes, secrets, and build definitions on a single host.',
+      exampleLabel: 'Compose',
+      example: 'services:\n  api:\n    build: .\n    ports: ["127.0.0.1:8080:8080"]\n    environment:\n      DATABASE_URL: postgres://app:dev@db:5432/app\n  db:\n    image: postgres:16-alpine\n    volumes: [pgdata:/var/lib/postgresql/data]\nvolumes:\n  pgdata:',
+      pitfall: 'Using the deprecated Python docker-compose v1 binary instead of the modern Go plugin docker compose, causing syntax incompatibilities with newer Compose Spec features.'
+    },
+    {
+      index: 34,
+      id: 'docker-034',
+      term: 'Compose Service Dependencies (depends_on)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Controls startup and shutdown ordering between Compose services. Using the long syntax with condition: service_healthy waits until a dependency passes its healthcheck before starting downstream services.',
+      exampleLabel: 'Compose',
+      example: 'services:\n  api:\n    depends_on:\n      db:\n        condition: service_healthy\n  db:\n    image: postgres:16-alpine\n    healthcheck:\n      test: ["CMD-SHELL", "pg_isready -U postgres"]\n      interval: 5s\n      retries: 5',
+      pitfall: 'Using plain depends_on: [db] and expecting Postgres to be ready for queries; plain depends_on only waits for the container process to start, not for the database to accept connections.'
+    },
+    {
+      index: 35,
+      id: 'docker-035',
+      term: 'Compose Profiles',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Optional labels assigned to Compose services (such as debug, monitoring, or seed) so auxiliary containers only start when explicitly activated with --profile. Keeps everyday local startup fast and lean.',
+      exampleLabel: 'Compose',
+      example: 'services:\n  prometheus:\n    image: prom/prometheus:v2.54.0\n    profiles: ["observability"]\n# Run with: docker compose --profile observability up -d',
+      pitfall: 'Forgetting to pass --profile when running docker compose down, which can leave previously started profiled containers running unless --profile "*" is specified.'
+    },
+    {
+      index: 36,
+      id: 'docker-036',
+      term: 'Compose Override Files',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Docker Compose automatically merges compose.override.yaml on top of compose.yaml (or merges multiple -f files in order), allowing shared base definitions to stay clean while local dev adds bind mounts and debug ports.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker compose -f compose.yaml -f compose.ci.yaml up --abort-on-container-exit',
+      pitfall: 'Unintentionally loading a local compose.override.yaml in a staging deploy script because -f compose.yaml was not explicitly passed.'
+    },
+    {
+      index: 37,
+      id: 'docker-037',
+      term: 'Build Arguments (ARG)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Build-time variables passed via --build-arg that are available only during docker build and not persisted as runtime environment variables unless copied into ENV. ARGs declared before the first FROM are only visible to FROM lines unless re-declared inside a stage.',
+      exampleLabel: 'Dockerfile',
+      example: 'ARG GO_VERSION=1.23\nFROM golang:${GO_VERSION}-alpine AS build\nARG GIT_SHA=unknown\nRUN go build -ldflags="-X main.sha=${GIT_SHA}" -o /app ./cmd/server',
+      pitfall: 'Passing secrets like NPM_TOKEN via --build-arg; build arguments are recorded verbatim in image history metadata and visible to anyone running docker history.'
+    },
+    {
+      index: 38,
+      id: 'docker-038',
+      term: 'Image Pruning & Dangling Images',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Dangling images (<none>:<none>) are unreferenced layers left behind when a tag is reassigned to a newer build. Periodic pruning reclaims disk space from stopped containers, unused networks, dangling images, and BuildKit cache.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker system df\ndocker builder prune --filter "until=168h" -f',
+      pitfall: 'Running docker system prune -a --volumes on a shared build or staging host, wiping out named database volumes and cold-resetting every CI build cache.'
+    },
+    {
+      index: 39,
+      id: 'docker-039',
+      term: 'Docker Context',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A named CLI configuration pointing to a specific Docker daemon endpoint (local socket, remote SSH host, or cloud engine) so you can switch targets cleanly without juggling DOCKER_HOST shell variables.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker context create staging --docker "host=ssh://deploy@staging.internal"\ndocker context use staging',
+      pitfall: 'Leaving your active Docker context pointed at a remote staging or production host and running destructive commands thinking you are on localhost.'
+    },
+    {
+      index: 40,
+      id: 'docker-040',
+      term: 'Container Inspection (docker inspect)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Returns the full low-level JSON state and configuration of containers, images, volumes, or networks, supporting Go template formatting (--format) for scriptable operational queries.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker inspect --format "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}" api',
+      pitfall: 'Parsing human-formatted docker ps table output with awk/grep in automation scripts instead of using docker inspect --format JSON templates.'
     }
   ]
 };
