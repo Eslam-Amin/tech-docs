@@ -738,5 +738,229 @@ window.GLOSSARY_TRACKS['golang'] = {
     // =========================================================================
     // TIER 4: Runtime Scheduler, GC & Compiler Internals (#061-#080)
     // =========================================================================
+    {
+      index: 61,
+      id: 'golang-061',
+      term: 'GMP Scheduler Model',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Go M:N scheduler coordinates three entities: G (goroutine with its stack and state), M (OS thread managed by the kernel), and P (logical processor holding a local run queue and mcache). An M must acquire a P to execute Go code, bounding parallel CPU execution to GOMAXPROCS.',
+      exampleLabel: 'Go',
+      example: '// Inspect logical processors and active goroutines\nfmt.Println("P count:", runtime.GOMAXPROCS(0))\nfmt.Println("G count:", runtime.NumGoroutine())',
+      pitfall: 'Blocking thousands of goroutines in synchronous cgo or blocking OS syscalls, which forces the runtime to spawn extra M threads and can hit the 10,000-thread limit.'
+    },
+    {
+      index: 62,
+      id: 'golang-062',
+      term: 'Work Stealing & Global Run Queue',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Each P maintains a lock-free local run queue of up to 256 runnable goroutines to minimize contention. When a P runs empty, it checks the global run queue periodically and steals half the runnable goroutines from another random P.',
+      exampleLabel: 'Go CLI',
+      example: 'GODEBUG=schedtrace=1000,scheddetail=1 ./myservice',
+      pitfall: 'Spawning massive bursts of short-lived goroutines in tight loops, overflowing local run queues onto the mutex-protected global run queue and hurting multi-core scalability.'
+    },
+    {
+      index: 63,
+      id: 'golang-063',
+      term: 'Preemptive Scheduling (Asynchronous)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Since Go 1.14, the runtime uses OS signals (such as SIGURG on Unix) to asynchronously preempt goroutines that run longer than roughly 10 ms without making a function call. This prevents tight CPU loops from starving other goroutines or delaying GC safepoints.',
+      exampleLabel: 'Go',
+      example: '// Even a tight compute loop is preemptible in modern Go;\n// use runtime.Gosched() only in rare specialized cases.\nfor i := 0; i < 1e9; i++ {\n    sum += i\n}',
+      pitfall: 'Assuming goroutines cannot be interrupted mid-loop or relying on cooperative scheduling order for correctness instead of proper synchronization.'
+    },
+    {
+      index: 64,
+      id: 'golang-064',
+      term: 'Network Poller (netpoller)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Go wraps OS I/O multiplexing (epoll on Linux, kqueue on macOS/BSD, IOCP on Windows) inside the runtime netpoller. When a goroutine performs socket I/O that would block, it parks off its M and resumes automatically when the descriptor becomes ready.',
+      exampleLabel: 'Go',
+      example: '// Looks synchronous in code, but parks G on netpoller\n// without tying up an OS thread.\nn, err := conn.Read(buf)',
+      pitfall: 'Assuming regular local file I/O uses the netpoller; on Linux, disk file reads still execute blocking syscalls on OS threads and can cause M thread spikes under slow storage.'
+    },
+    {
+      index: 65,
+      id: 'golang-065',
+      term: 'Goroutine Stack Growth & Copying',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Goroutines start with a tiny contiguous stack (typically 2 KB) that doubles on demand when a function prologue detects stack exhaustion. The runtime allocates a larger contiguous stack, copies frames, and adjusts pointers into the stack.',
+      exampleLabel: 'Go',
+      example: '// Deep recursion triggers contiguous stack reallocation\nfunc walk(n *Node) {\n    if n == nil { return }\n    walk(n.Left)\n    walk(n.Right)\n}',
+      pitfall: 'Holding pointers to stack variables across cgo boundaries or triggering repeated stack growth/shrink cycles in deeply recursive hot paths.'
+    },
+    {
+      index: 66,
+      id: 'golang-066',
+      term: 'Escape Analysis',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'At compile time, Go escape analysis determines whether a variable lifetime is confined to its function stack frame or must escape to the garbage-collected heap. Keeping short-lived values on the stack eliminates allocation and GC work.',
+      exampleLabel: 'Go CLI',
+      example: 'go build -gcflags="-m -m" ./internal/parser',
+      pitfall: 'Passing values to interface parameters like fmt.Sprintf or returning pointers unnecessarily, which causes values to escape to the heap in hot loops.'
+    },
+    {
+      index: 67,
+      id: 'golang-067',
+      term: 'Tri-Color Mark-and-Sweep GC',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Go uses a concurrent, non-generational, non-compacting tri-color mark-and-sweep garbage collector tuned for low pause latencies. Objects transition from white (unvisited) to grey (queued) to black (reachable), with remaining white objects swept concurrently.',
+      exampleLabel: 'Go CLI',
+      example: 'GODEBUG=gctrace=1 ./myservice',
+      pitfall: 'Storing millions of pointer-rich small objects in an in-memory map; GC mark time scales with the number of live pointers, not just total heap bytes.'
+    },
+    {
+      index: 68,
+      id: 'golang-068',
+      term: 'Write Barrier & STW Phases',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'To mark concurrently while goroutines mutate pointers, Go enables a hybrid write barrier during brief sub-millisecond Stop-The-World (STW) mark-setup and mark-termination pauses. If allocation outpaces marking, mutator goroutines perform mark assist work.',
+      exampleLabel: 'Go',
+      example: 'var ms runtime.MemStats\nruntime.ReadMemStats(&ms)\nfmt.Println("GC cycles:", ms.NumGC, "last pause ns:", ms.PauseNs[(ms.NumGC+255)%256])',
+      pitfall: 'Calling runtime.ReadMemStats in a high-frequency metrics scrape loop; it triggers a brief STW pause, whereas runtime/metrics reads GC stats lock-free.'
+    },
+    {
+      index: 69,
+      id: 'golang-069',
+      term: 'GOGC & GOMEMLIMIT',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'GOGC (default 100) sets the percentage of live heap growth before the next GC cycle triggers. GOMEMLIMIT (Go 1.19+) establishes a soft memory ceiling for the entire Go runtime, letting containers run with higher GOGC without OOM-killing.',
+      exampleLabel: 'Go CLI',
+      example: 'GOGC=off GOMEMLIMIT=1800MiB ./myservice',
+      pitfall: 'Setting GOMEMLIMIT equal to 100% of the container cgroup limit instead of ~85–90%, leaving no headroom for non-Go memory and risking GC thrashing or OOM kills.'
+    },
+    {
+      index: 70,
+      id: 'golang-070',
+      term: 'Memory Allocator (mcache, mcentral, mheap)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Modeled after TCMalloc, Go allocator classifies small objects into size classes served lock-free from each P mcache. When an mcache span empties, it refills from shared mcentral lists, falling back to the global mheap and OS pages for large objects (>32 KB).',
+      exampleLabel: 'Go',
+      example: '// Tiny allocator combines tiny pointer-free objects (<16B)\n// into shared 16-byte blocks for lower overhead.\ntype Flags struct{ A, B, C, D uint8 }',
+      pitfall: 'Allocating slices just over a size-class boundary (such as 33 KB instead of 32 KB), bypassing mcache and hitting the global mheap lock on every allocation.'
+    },
+    {
+      index: 71,
+      id: 'golang-071',
+      term: 'Interface Representation (iface & eface)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'At runtime, a non-empty interface is a two-word iface holding an itab pointer (type metadata plus cached method table) and a data pointer; an empty interface (any) is an eface with a direct type descriptor and data pointer.',
+      exampleLabel: 'Go',
+      example: '// Assigning a non-pointer value larger than a pointer\n// to an interface typically allocates a heap copy.\nvar r io.Reader = bytes.NewReader(buf)',
+      pitfall: 'Calling methods through an interface inside an innermost tight loop where dynamic dispatch prevents compiler inlining and adds measurable CPU overhead.'
+    },
+    {
+      index: 72,
+      id: 'golang-072',
+      term: 'Map Internals (Buckets & Swiss Tables)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Go maps store entries in hash-indexed buckets (and Swiss Table groups starting in Go 1.24 for faster probing and lower overhead), growing incrementally to avoid latency spikes. Pointer-free key/value maps are skipped entirely by the GC marker.',
+      exampleLabel: 'Go',
+      example: '// Zero-pointer map: GC skips scanning entries completely\ncounts := make(map[uint64]uint64, 100_000)',
+      pitfall: 'Assuming delete(m, k) shrinks a map memory footprint; Go maps never release allocated bucket arrays back to the runtime until the map itself is replaced and collected.'
+    },
+    {
+      index: 73,
+      id: 'golang-073',
+      term: 'Channel Internals (hchan Struct)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'A channel is a pointer to a runtime hchan struct containing a circular buffer, send/receive wait queues (sudog linked lists), and an internal mutex. Direct stack-to-stack copy optimization transfers values straight into a waiting receiver stack.',
+      exampleLabel: 'Go',
+      example: '// Channels synchronize via hchan.lock internally;\n// for pure counter updates, atomic or Mutex is faster.\nch := make(chan Event, 128)',
+      pitfall: 'Using channels for fine-grained shared-memory state protection when a sync.Mutex or atomic is simpler and significantly faster under high contention.'
+    },
+    {
+      index: 74,
+      id: 'golang-074',
+      term: 'sync.Pool',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'sync.Pool caches temporary heap objects per P to reduce allocation rate and GC pressure on hot paths like JSON encoding or byte buffers. The runtime automatically clears pooled items across GC cycles so unused memory is reclaimed.',
+      exampleLabel: 'Go',
+      example: 'var bufPool = sync.Pool{\n    New: func() any { return new(bytes.Buffer) },\n}\nb := bufPool.Get().(*bytes.Buffer)\nb.Reset()\ndefer bufPool.Put(b)',
+      pitfall: 'Returning an oversized buffer (e.g., 50 MB from one outlier request) back into sync.Pool without a max-capacity cap, causing permanent memory bloat.'
+    },
+    {
+      index: 75,
+      id: 'golang-075',
+      term: 'Function Inlining & Mid-Stack Inlining',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'The Go compiler replaces calls to small functions (within an AST cost budget) with their bodies, removing call overhead and enabling further escape analysis optimizations. Mid-stack inlining even allows functions that call other functions to be inlined.',
+      exampleLabel: 'Go CLI',
+      example: 'go build -gcflags="-m" ./pkg/codec 2>&1 | grep "can inline"',
+      pitfall: 'Adding a single complex log statement or defer inside a tiny hot-path helper, pushing it over the inlining cost budget and causing its arguments to escape.'
+    },
+    {
+      index: 76,
+      id: 'golang-076',
+      term: 'Bounds Check Elimination (BCE)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Go inserts runtime bounds checks on every slice and array index to guarantee memory safety. The compiler SSA backend eliminates redundant checks when it can prove indices are in range, such as after an upfront _ = b[len-1] hint.',
+      exampleLabel: 'Go',
+      example: 'func readUint32BE(b []byte) uint32 {\n    _ = b[3] // single bounds check proves b[0..3] are safe\n    return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])\n}',
+      pitfall: 'Indexing slices with signed int variables in backwards or complex arithmetic loops without verifying BCE via -gcflags="-d=ssa/check_bce/debug=1".'
+    },
+    {
+      index: 77,
+      id: 'golang-077',
+      term: 'unsafe.Pointer & Memory Layout Alignment',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Struct fields are padded to satisfy CPU alignment boundaries, so ordering fields from largest to smallest can shrink struct size substantially. unsafe.Pointer bypasses Go type system for low-level interop and zero-copy views under strict safety rules.',
+      exampleLabel: 'Go',
+      example: '// Reordering bools after int64 reduces struct from 24B to 16B\ntype Compact struct {\n    Count  int64\n    Active bool\n    Ready  bool\n}',
+      pitfall: 'Converting a string to []byte via unsafe and mutating the resulting slice, which corrupts read-only memory or causes a SIGSEGV crash.'
+    },
+    {
+      index: 78,
+      id: 'golang-078',
+      term: 'cgo Boundary Overhead',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'cgo allows Go packages to call C libraries, but each crossing switches from the Go goroutine stack to an OS thread stack and pins an M thread. It also complicates cross-compilation and prevents pure static linking by default.',
+      exampleLabel: 'Go CLI',
+      example: 'CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/app ./cmd/app',
+      pitfall: 'Calling a tiny C function inside a tight Go loop, where cgo transition overhead (~40–100 ns per call) completely dwarfs the C work itself.'
+    },
+    {
+      index: 79,
+      id: 'golang-079',
+      term: 'pprof CPU, Heap & Goroutine Profiling',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'The net/http/pprof and runtime/pprof packages expose low-overhead production profiles for CPU samples, live heap (inuse_space), cumulative allocations (alloc_space), mutex contention, and blocked goroutines.',
+      exampleLabel: 'Go CLI',
+      example: 'go tool pprof -http=:6061 http://localhost:6060/debug/pprof/heap\ngo tool pprof -top http://localhost:6060/debug/pprof/profile?seconds=30',
+      pitfall: 'Exposing /debug/pprof on a public internet-facing HTTP mux instead of binding it to a private localhost or internal admin port.'
+    },
+    {
+      index: 80,
+      id: 'golang-080',
+      term: 'Execution Tracer (go tool trace)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'While pprof aggregates statistical samples, runtime/trace records exact microsecond timelines of goroutine scheduling, network waits, syscalls, GC phases, and user-defined tasks. It pinpoints tail-latency stalls and lock contention that CPU profiles miss.',
+      exampleLabel: 'Go CLI',
+      example: 'curl -o trace.out http://localhost:6060/debug/pprof/trace?seconds=5\ngo tool trace trace.out',
+      pitfall: 'Leaving continuous full execution tracing enabled indefinitely in production instead of capturing short 5-second bursts or using flight-recorder snapshots.'
+    },
+
+    // =========================================================================
+    // TIER 5: High-Throughput & Distributed Go Architecture (#081-#100)
+    // =========================================================================
   ]
 };
