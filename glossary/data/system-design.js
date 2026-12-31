@@ -290,5 +290,229 @@ window.GLOSSARY_TRACKS['system-design'] = {
     // =========================================================================
     // TIER 2: CORE MECHANICS (#021 - #040)
     // =========================================================================
+    {
+      index: 21,
+      id: 'system-design-021',
+      term: 'L4 vs. L7 Load Balancing',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Layer 4 (L4) load balancers route TCP/UDP packets using only IP addresses and ports without inspecting payloads, offering ultra-high throughput and low latency. Layer 7 (L7) load balancers terminate HTTP/gRPC and inspect headers, paths, and cookies to enable content-based routing, retries, and WAF rules.',
+      exampleLabel: 'Architecture',
+      example: 'L4 (NLB/IPVS) : Inspects Src/Dst IP:Port -> forwards TCP stream blindly\nL7 (ALB/Envoy): Parses HTTP/2 -> /api/v2/* -> Pool A | /static/* -> Pool B',
+      pitfall: 'Using an L4 load balancer for long-lived gRPC/HTTP2 connections, which balances connections rather than requests and leaves newly scaled pods idle.'
+    },
+    {
+      index: 22,
+      id: 'system-design-022',
+      term: 'Load Balancing Algorithms (Round Robin, Least Connections, EWMA)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Round Robin distributes requests sequentially and works best for uniform workloads; Least Connections favors nodes with fewer active requests; Peak EWMA (Exponentially Weighted Moving Average) routes away from nodes exhibiting rising latency. Power-of-Two-Choices (P2C) picks the better of two random nodes to avoid herd effects.',
+      exampleLabel: 'Architecture',
+      example: 'P2C + Least-Loaded:\n  Pick 2 random healthy backends: Node B (4 in-flight), Node E (19 in-flight)\n  Route request to Node B (O(1) decision, avoids global state lock)',
+      pitfall: 'Using plain Round Robin when requests have wildly different execution costs or heterogeneous hardware, overloading slower instances until they time out.'
+    },
+    {
+      index: 23,
+      id: 'system-design-023',
+      term: 'Consistent Hashing & Virtual Nodes',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Consistent hashing maps both keys and nodes onto a circular hash ring so adding or removing a node remaps only ~K/N keys instead of nearly all keys as in hash(key) % N. Virtual nodes (vnodes) assign each physical server many positions on the ring to smooth out load variance.',
+      exampleLabel: 'Formula',
+      example: 'Modulo Hashing     : node = hash(key) % N   (N -> N+1 remaps ~80-90% of keys)\nConsistent Hashing : walk clockwise from hash(key) to first vnode\n  Adding 1 node to N nodes remaps only 1/(N+1) of the keyspace',
+      pitfall: 'Using consistent hashing without virtual nodes (e.g., 100-200 vnodes per server), resulting in severely skewed key ranges where one node gets 3x the traffic.'
+    },
+    {
+      index: 24,
+      id: 'system-design-024',
+      term: 'Relational (SQL) vs. Non-Relational (NoSQL) Storage',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Relational databases enforce schemas, foreign keys, complex joins, and strong ACID transactions over structured tables. NoSQL stores (key-value, document, wide-column, graph) relax relational constraints to optimize for specific access patterns, horizontal sharding, or flexible schemas.',
+      exampleLabel: 'Architecture',
+      example: 'SQL (Postgres)      : Normalized tables, ad-hoc JOINs, multi-row ACID\nKey-Value (DynamoDB): PartitionKey + SortKey -> predictable single-digit ms at petabyte scale\nDocument (MongoDB)  : Nested aggregates co-located to avoid cross-table joins',
+      pitfall: 'Choosing NoSQL "for scale" when the domain has highly relational queries, then reinventing slow, buggy application-side joins and transactions.'
+    },
+    {
+      index: 25,
+      id: 'system-design-025',
+      term: 'ACID Transactions',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'ACID guarantees Atomicity (all-or-nothing execution), Consistency (invariants preserved), Isolation (concurrent transactions do not corrupt each other), and Durability (committed writes survive crashes). These properties make financial ledgers, inventory, and state transitions safe to reason about.',
+      exampleLabel: 'SQL',
+      example: 'BEGIN;\n  UPDATE accounts SET balance = balance - 100 WHERE id = 1 AND balance >= 100;\n  UPDATE accounts SET balance = balance + 100 WHERE id = 2;\nCOMMIT; -- Both rows update durably or neither does',
+      pitfall: 'Assuming "ACID" implies Serializable isolation—most SQL databases default to Read Committed or Repeatable Read, which still allow subtle concurrency anomalies.'
+    },
+    {
+      index: 26,
+      id: 'system-design-026',
+      term: 'BASE & Eventual Consistency',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'BASE (Basically Available, Soft state, Eventual consistency) prioritizes high write availability and low latency over immediate global agreement across replicas. Given no new updates, all replicas eventually converge to the same state.',
+      exampleLabel: 'Architecture',
+      example: 'Write -> Primary/Quorum (ACK in 5 ms)\nAsync Replication -> Replica B (converges in 40 ms)\nRead on Replica B at t=10 ms -> stale value | Read at t=50 ms -> latest value',
+      pitfall: 'Applying eventual consistency to invariant-sensitive flows like seat booking or double-spend prevention, where stale reads cause permanent business corruption.'
+    },
+    {
+      index: 27,
+      id: 'system-design-027',
+      term: 'Database Indexing (B-Tree & Composite Indexes)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A B-Tree index maintains sorted keys in a balanced tree so lookups and range scans execute in O(log N) page reads instead of O(N) full table scans. Composite indexes follow the leftmost-prefix rule, meaning an index on (a, b, c) accelerates queries on (a), (a, b), and (a, b, c), but not (b, c) alone.',
+      exampleLabel: 'SQL',
+      example: 'CREATE INDEX idx_orders_user_created ON orders (user_id, created_at DESC);\n-- Fast index range scan:\nSELECT * FROM orders WHERE user_id = 42 ORDER BY created_at DESC LIMIT 20;\n-- Cannot use index effectively:\nSELECT * FROM orders WHERE created_at > NOW() - INTERVAL \'1 day\';',
+      pitfall: 'Adding indexes on every column, which bloats RAM/disk and slows every INSERT and UPDATE because every index must be maintained on write.'
+    },
+    {
+      index: 28,
+      id: 'system-design-028',
+      term: 'Read Replicas & Replication Lag',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Read replicas asynchronously copy the primary database\'s change stream to scale read-heavy workloads and isolate analytics queries. Because replication is asynchronous, replicas trail the primary by milliseconds to seconds (replication lag).',
+      exampleLabel: 'Architecture',
+      example: 'Writes -> Primary DB --(WAL/Binlog stream, lag=150ms)--> Read Replica 1, 2\nReads  -> Read Replica Pool\nFix Read-Your-Writes: Route user\'s reads to Primary for 2s after they write',
+      pitfall: 'Redirecting a user immediately after a profile update to a read replica, making them think their save failed when they see stale data.'
+    },
+    {
+      index: 29,
+      id: 'system-design-029',
+      term: 'Database Sharding (Horizontal Partitioning)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Sharding splits a large logical table across multiple independent database instances by a shard key (e.g., tenant_id or user_id) to scale write throughput and storage beyond a single machine. Once sharded, cross-shard joins and multi-shard transactions become expensive or unsupported.',
+      exampleLabel: 'Architecture',
+      example: 'Shard Key = tenant_id\nShard 0: hash(tenant_id) in [0..33%]   -> DB Cluster 0\nShard 1: hash(tenant_id) in [34..66%]  -> DB Cluster 1\nShard 2: hash(tenant_id) in [67..100%] -> DB Cluster 2',
+      pitfall: 'Choosing a monotonically increasing shard key like created_at or auto-increment ID, which funnels 100% of current writes onto a single hot shard.'
+    },
+    {
+      index: 30,
+      id: 'system-design-030',
+      term: 'Vertical Partitioning & Functional Decomposition',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Vertical partitioning splits tables by column (e.g., separating hot metadata from large blob columns) or splits a monolithic database by business domain into separate service databases. It reduces buffer-pool churn and unlocks independent scaling before resorting to horizontal sharding.',
+      exampleLabel: 'SQL',
+      example: '-- Before: users (id, email, status, bio_text, avatar_blob)\n-- After vertical split:\nusers_core (id, email, status)          -- Fits cleanly in RAM\nusers_profile (user_id, bio_text, ...)  -- Loaded only on profile page',
+      pitfall: 'Splitting tables across domain databases while keeping hidden cross-database foreign-key expectations, creating orphaned records on partial failure.'
+    },
+    {
+      index: 31,
+      id: 'system-design-031',
+      term: 'Denormalization vs. Normalization',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Normalization eliminates redundant data across tables to ensure write integrity and a single source of truth. Denormalization intentionally duplicates data (such as storing author_name on a post) to eliminate expensive runtime joins on read-heavy hot paths.',
+      exampleLabel: 'SQL',
+      example: '-- Normalized: JOIN posts + users + comment_counts on every feed load\n-- Denormalized:\nposts (id, author_id, author_name, body, comment_count)\n-- Fast 1-row read, but author rename requires async fan-out update',
+      pitfall: 'Denormalizing without a clear update/reconciliation strategy, leaving stale duplicated fields permanently out of sync across tables.'
+    },
+    {
+      index: 32,
+      id: 'system-design-032',
+      term: 'Cache-Aside (Lazy Loading)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'The application checks the cache first; on a miss, it queries the database, writes the result into the cache with a TTL, and returns it. On writes, the application updates the database and invalidates (deletes) the cache entry so subsequent reads reload fresh data.',
+      exampleLabel: 'Architecture',
+      example: 'Read : App -> Redis.GET(k) -> [MISS] -> DB.SELECT -> Redis.SETEX(k, 300s, v)\nWrite: App -> DB.UPDATE(k, v2) -> Redis.DEL(k)\n(Deleting on write avoids race conditions better than updating cache directly)',
+      pitfall: 'Updating the cache before the database commits—if the DB transaction rolls back, the cache serves phantom data until TTL expiry.'
+    },
+    {
+      index: 33,
+      id: 'system-design-033',
+      term: 'Write-Through vs. Write-Back Caching',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Write-through writes synchronously to both cache and backing store before acknowledging the client, keeping cache warm at the cost of higher write latency. Write-back (write-behind) acknowledges immediately after writing to cache and flushes asynchronously to the database, boosting write throughput at the risk of data loss on cache crash.',
+      exampleLabel: 'Architecture',
+      example: 'Write-Through: App -> Cache -> (sync) DB -> ACK   [Strong durability, slower write]\nWrite-Back   : App -> Cache -> ACK -> (async batch) DB [Fast write, loss risk]',
+      pitfall: 'Using write-back caching for financial or order state without durable replicated write-ahead logging in the cache tier.'
+    },
+    {
+      index: 34,
+      id: 'system-design-034',
+      term: 'Cache Eviction Policies (LRU, LFU, TinyLFU)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'When a cache reaches its memory limit, eviction policies decide which keys to drop: LRU (Least Recently Used) evicts oldest-accessed items, LFU (Least Frequently Used) evicts rarely accessed items, and W-TinyLFU combines recency and frequency sketches for high hit ratios under skewed workloads.',
+      exampleLabel: 'Architecture',
+      example: 'LRU     : Good for temporal locality; vulnerable to one-time full-scan pollution\nLFU     : Keeps hot keys; slow to adapt when old popular keys go cold\nTinyLFU : Admission filter + segmented LRU (used in Caffeine/modern caches)',
+      pitfall: 'Running Redis with maxmemory-policy=noeviction for a pure cache, causing write errors across the application the moment memory fills.'
+    },
+    {
+      index: 35,
+      id: 'system-design-035',
+      term: 'Cache Stampede (Thundering Herd)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A failure mode where a hot cache key expires and hundreds of concurrent requests simultaneously miss the cache, hammering the backing database with identical expensive queries. Mitigations include single-flight request coalescing, mutex locks, probabilistic early expiration, and TTL jitter.',
+      exampleLabel: 'Architecture',
+      example: 'Problem : Key "homepage" expires -> 500 pods miss -> 500 heavy SQL queries -> DB OOM\nSolution: Singleflight per key (1 request recomputes, 499 wait) + TTL jitter (300s +/- 30s)',
+      pitfall: 'Assigning identical fixed TTLs to bulk-warmed cache keys, causing thousands of keys to expire in the exact same second.'
+    },
+    {
+      index: 36,
+      id: 'system-design-036',
+      term: 'Object Storage vs. Block Storage vs. File Storage',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Block storage (EBS, NVMe) exposes raw fixed-size blocks attached to one host for low-latency databases. File storage (NFS, EFS) provides a shared POSIX directory hierarchy across hosts, while Object storage (S3, GCS) stores immutable blobs via HTTP with massive durability and cheap petabyte scale.',
+      exampleLabel: 'Architecture',
+      example: 'Block (EBS) : Postgres data dir (sub-ms IOPS, single-node attach)\nFile  (EFS) : Shared CMS assets / ML checkpoints (POSIX mount across pods)\nObject (S3) : User uploads, Parquet data lake, backups (HTTP PUT/GET, 11 nines)',
+      pitfall: 'Storing large user images, PDFs, or videos as BYTEA/BLOB columns inside a relational database instead of storing them in object storage with a URL reference.'
+    },
+    {
+      index: 37,
+      id: 'system-design-037',
+      term: 'Time-Series Databases (TSDB)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Databases purpose-built for append-heavy, timestamp-indexed measurements (metrics, IoT telemetry, financial ticks) using delta-of-delta compression, time-partitioned chunks, and automatic retention downsampling. They handle millions of writes per second that would crush general-purpose B-Tree tables.',
+      exampleLabel: 'Architecture',
+      example: 'Metric Point: http_req_duration_ms{service="checkout",status="200"} 42.3 @ 1735689600\nRetention   : Raw 10s resolution (7d) -> 1m rollup (30d) -> 1h rollup (1y)',
+      pitfall: 'Putting unbounded high-cardinality values like user_id or request_id into TSDB metric labels, causing index cardinality explosion and OOM crashes.'
+    },
+    {
+      index: 38,
+      id: 'system-design-038',
+      term: 'Full-Text Search & Inverted Index',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'An inverted index maps every normalized token (word stem) to the posting list of document IDs and positions containing it, enabling millisecond full-text search, phrase matching, and relevance scoring (BM25). Search engines like Elasticsearch and OpenSearch maintain distributed inverted indexes across shards.',
+      exampleLabel: 'Architecture',
+      example: 'Tokenization: "Distributed Systems" -> ["distribut", "system"]\nInverted Index:\n  "distribut" -> [doc_12 (pos 1), doc_89 (pos 4)]\n  "system"    -> [doc_12 (pos 2), doc_44 (pos 1)]',
+      pitfall: 'Using a search engine like Elasticsearch as your primary system of record—search indexes are eventually consistent, expensive to reindex, and not ACID.'
+    },
+    {
+      index: 39,
+      id: 'system-design-039',
+      term: 'Connection Pool Sizing & Multiplexing',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Databases allocate significant memory and context-switching overhead per client connection, so applications maintain small bounded pools—or route through a server-side multiplexer like PgBouncer in transaction-pooling mode. Optimal database concurrency is far lower than most engineers assume.',
+      exampleLabel: 'Formula',
+      example: 'Rule of thumb (PostgreSQL): active_conns ~= (CPU_cores * 2) + effective_spindle_count\nFleet math: 40 app pods * 25 pool size = 1,000 DB connections (too high!)\nFix       : 40 app pods -> PgBouncer (transaction pool) -> 60 real DB connections',
+      pitfall: 'Scaling application pods from 10 to 100 without reducing per-pod DB pool size, instantly hitting max_connections and crashing the database.'
+    },
+    {
+      index: 40,
+      id: 'system-design-040',
+      term: 'Materialized Views & Precomputation',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Materialized views persist the result of expensive aggregations or multi-table joins on disk so reads execute in O(1) instead of recomputing on every request. They shift work from read time to write or scheduled-refresh time, trading data freshness for predictable latency.',
+      exampleLabel: 'SQL',
+      example: 'CREATE MATERIALIZED VIEW daily_revenue AS\n  SELECT date_trunc(\'day\', created_at) AS day, SUM(amount_cents) AS total\n  FROM orders WHERE status = \'PAID\' GROUP BY 1;\nREFRESH MATERIALIZED VIEW CONCURRENTLY daily_revenue;',
+      pitfall: 'Running REFRESH MATERIALIZED VIEW without CONCURRENTLY in PostgreSQL, which takes an AccessExclusiveLock and blocks all readers until the refresh finishes.'
+    },
+
+    // =========================================================================
+    // TIER 3: PRODUCTION PATTERNS (#041 - #060)
+    // =========================================================================
   ]
 };
