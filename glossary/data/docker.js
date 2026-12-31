@@ -722,6 +722,226 @@ window.GLOSSARY_TRACKS['docker'] = {
       exampleLabel: 'Dockerfile',
       example: 'RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \\\n    go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api',
       pitfall: 'Building a dynamically linked binary on Alpine (musl) and copying it into a Debian (glibc) runtime stage—or vice versa—resulting in cryptic "no such file or directory" exec errors.'
+    },
+    {
+      index: 61,
+      id: 'docker-061',
+      term: 'Linux Namespaces',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Kernel isolation primitives (pid, net, mnt, uts, ipc, user, cgroup, time) that give each container its own virtualized view of global OS resources. A container is simply a regular Linux process running inside a dedicated set of namespaces.',
+      exampleLabel: 'Runtime',
+      example: 'lsns -p $(docker inspect --format "{{.State.Pid}}" billing-api)',
+      pitfall: 'Confusing namespaces with hypervisor isolation; because all containers share one host kernel, a kernel syscall vulnerability can break out across namespaces.'
+    },
+    {
+      index: 62,
+      id: 'docker-062',
+      term: 'PID & Mount Namespaces',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'The PID namespace isolates process IDs so the container entrypoint sees itself as PID 1, while the mount namespace isolates the filesystem mount table via pivot_root so the container cannot traverse the host root filesystem.',
+      exampleLabel: 'Runtime',
+      example: 'docker run --rm --pid=container:billing-api nicolaka/netshoot ps aux',
+      pitfall: 'Using --pid=host in production debugging sidecars without strict RBAC, exposing every host process and its /proc/<pid>/environ secrets.'
+    },
+    {
+      index: 63,
+      id: 'docker-063',
+      term: 'Network Namespace (netns) & veth Pairs',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Each bridge-networked container runs in its own network namespace with isolated interfaces, routing tables, and iptables rules, wired to the host bridge via a virtual Ethernet (veth) cable pair.',
+      exampleLabel: 'Runtime',
+      example: 'ip link show type veth\nbrctl show docker0',
+      pitfall: 'Assuming localhost inside one container reaches a service running on the host or another container; each netns has its own independent loopback interface.'
+    },
+    {
+      index: 64,
+      id: 'docker-064',
+      term: 'User Namespace Remapping (userns)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Maps UID 0 (root) inside a container to an unprivileged high-numbered UID (such as 100000) on the host kernel, so even a container process running as root has no host root privileges if it escapes.',
+      exampleLabel: 'Runtime',
+      example: '# /etc/docker/daemon.json\n{\n  "userns-remap": "default"\n}',
+      pitfall: 'Enabling userns-remap without adjusting bind-mount directory ownership on the host, causing permission denied errors on mounted volumes.'
+    },
+    {
+      index: 65,
+      id: 'docker-065',
+      term: 'Control Groups (cgroups v2)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'The unified Linux kernel subsystem that meters and limits CPU, memory, block I/O, and PIDs for container process trees. cgroups v2 replaces the fragmented v1 hierarchy and adds Pressure Stall Information (PSI) and safer OOM handling.',
+      exampleLabel: 'Runtime',
+      example: 'cat /sys/fs/cgroup/system.slice/docker-*.scope/memory.current\ncat /sys/fs/cgroup/system.slice/docker-*.scope/cpu.stat',
+      pitfall: 'Running legacy runtimes or monitoring agents that only read cgroups v1 paths (/sys/fs/cgroup/memory/...) on modern Linux kernels using cgroups v2, misreading host memory as container memory.'
+    },
+    {
+      index: 66,
+      id: 'docker-066',
+      term: 'Seccomp Profile',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'A kernel BPF filter applied to a container that restricts which Linux syscalls processes are allowed to invoke. Docker default seccomp profile blocks dozens of dangerous syscalls (like kexec_load, mount, and ptrace) while keeping standard workloads working.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker run --rm --security-opt seccomp=./custom-seccomp.json billing-api:1.4.2',
+      pitfall: 'Passing --security-opt seccomp=unconfined globally to work around a single tool (like Chrome sandboxing or strace) instead of granting a minimal custom profile.'
+    },
+    {
+      index: 67,
+      id: 'docker-067',
+      term: 'AppArmor & SELinux Confinement',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Linux Security Modules (LSM) that enforce Mandatory Access Control policies on container processes beyond standard Unix permissions. Docker applies the docker-default AppArmor profile on Debian/Ubuntu and uses MCS SELinux labels (:z / :Z) on RHEL/Fedora.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker run --rm -v "$PWD/conf:/etc/app:ro,Z" billing-api:1.4.2',
+      pitfall: 'Applying the :Z SELinux relabel flag to a shared host system directory like /var or /home, which breaks host services by rewriting their SELinux file contexts.'
+    },
+    {
+      index: 68,
+      id: 'docker-068',
+      term: 'OCI Image Specification',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'The open industry standard defining the structure of container images: an image index (multi-arch), an image manifest, a JSON config blob (env, entrypoint, history), and ordered compressed filesystem layer blobs.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker buildx imagetools inspect --raw nginx:1.27-alpine',
+      pitfall: 'Assuming "Docker images" only work with Docker; any OCI-compliant image built by Docker, Podman, Kaniko, or ko runs identically on containerd and CRI-O.'
+    },
+    {
+      index: 69,
+      id: 'docker-069',
+      term: 'OCI Runtime Specification',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'The open specification defining how a low-level runtime unpacks a rootfs and reads a config.json bundle to create, start, and delete an isolated container process using Linux namespaces, cgroups, and mounts.',
+      exampleLabel: 'Runtime',
+      example: 'runc spec\n# Inspects generated config.json for OCI bundle execution',
+      pitfall: 'Assuming Docker itself creates namespaces directly; dockerd delegates OCI bundle creation to containerd, which invokes runc (or an alternative OCI runtime like gVisor or Kata).'
+    },
+    {
+      index: 70,
+      id: 'docker-070',
+      term: 'containerd',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'The industry-standard daemon that manages image pulling, snapshot storage, container execution, and supervision underneath Docker Engine and Kubernetes CRI. Separating containerd from dockerd keeps runtime orchestration modular and lightweight.',
+      exampleLabel: 'Runtime',
+      example: 'ctr --namespace moby containers list\nctr --namespace moby tasks list',
+      pitfall: 'Assuming Kubernetes still requires the full Docker daemon; Kubernetes talks directly to containerd over CRI without dockerd in the datapath.'
+    },
+    {
+      index: 71,
+      id: 'docker-071',
+      term: 'runc & containerd-shim',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'runc is the short-lived OCI CLI that spawns the containerized process and immediately exits, while containerd-shim stays alive as the lightweight parent of the container to keep stdio open and report exit status—allowing daemon restarts without killing running containers.',
+      exampleLabel: 'Runtime',
+      example: 'ps -ef | grep containerd-shim',
+      pitfall: 'Expecting dockerd crashes or live-restore upgrades to kill running containers; containerd-shim decouples running workloads from the higher-level daemon.'
+    },
+    {
+      index: 72,
+      id: 'docker-072',
+      term: 'Rootless Docker',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Runs both the Docker daemon (dockerd) and its containers inside a non-root user namespace via rootlesskit and slirp4netns/pasta, mitigating host root compromise even if a vulnerability exists in the daemon itself.',
+      exampleLabel: 'Docker CLI',
+      example: 'dockerd-rootless-setuptool.sh install\ndocker context use rootless',
+      pitfall: 'Overlooking rootless limitations such as slightly higher network translation overhead, restricted privileged port binding (<1024), and requiring cgroups v2 delegation for resource limits.'
+    },
+    {
+      index: 73,
+      id: 'docker-073',
+      term: 'Overlay2 Storage Driver',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Docker default Linux graph driver built on kernel OverlayFS, supporting up to 128 lower read-only layers with efficient page-cache sharing across containers instantiated from the same image.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker info --format "{{.Driver}} | {{.DriverStatus}}"',
+      pitfall: 'Mounting /var/lib/docker on an XFS filesystem formatted without d_type=true (ftype=1), which breaks Overlay2 whiteout handling and causes subtle file-deletion bugs.'
+    },
+    {
+      index: 74,
+      id: 'docker-074',
+      term: 'Content-Addressable Storage (CAS)',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Stores every image manifest, config, and layer blob indexed strictly by its cryptographic SHA-256 digest. CAS guarantees tamper detection on pull and automatic deduplication of identical layers across unrelated images.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker inspect --format "{{json .RootFS.Layers}}" alpine:3.20',
+      pitfall: 'Assuming two builds with identical source code always produce identical layer digests; non-deterministic timestamps, package mirror drift, or varying file mtimes change the SHA-256.'
+    },
+    {
+      index: 75,
+      id: 'docker-075',
+      term: 'Whiteout Files & Opaque Directories',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Special OverlayFS marker entries (0/0 character devices or .wh.<name> files in OCI tarballs) written in an upper layer to hide files or entire directories deleted from lower read-only image layers.',
+      exampleLabel: 'Runtime',
+      example: '# Deleting /tmp/big.bin in a new RUN layer creates a whiteout marker\n# while leaving big.bin intact in the lower layer tarball.',
+      pitfall: 'Believing rm -rf /secrets/key.pem in a subsequent Dockerfile RUN removes the file from the image; it only adds a whiteout mask while the raw key remains extractable from the prior layer.'
+    },
+    {
+      index: 76,
+      id: 'docker-076',
+      term: 'Multi-Architecture Images & Manifest Lists',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'An OCI image index (manifest list) that maps a single tag to multiple platform-specific manifests (such as linux/amd64 and linux/arm64), letting Docker pull the native binary automatically on both Apple Silicon laptops and x86/Graviton servers.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker buildx build --platform linux/amd64,linux/arm64 \\\n  -t ghcr.io/acme/api:1.4.2 --push .',
+      pitfall: 'Building an image on an Apple Silicon (arm64) Mac without specifying --platform linux/amd64 and pushing it to an x86_64 cluster, causing exec format error crashes on startup.'
+    },
+    {
+      index: 77,
+      id: 'docker-077',
+      term: 'QEMU & binfmt_misc Emulation',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'Linux kernel binfmt_misc registration routes foreign-architecture binaries through user-space QEMU emulation so an amd64 CI runner can execute arm64 Dockerfile RUN steps transparently.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker run --privileged --rm tonistiigi/binfmt --install arm64',
+      pitfall: 'Compiling large C++, Rust, or Node native addons under QEMU emulation in CI, which can run 10-20x slower than native cross-compilation or dedicated arm64 builders.'
+    },
+    {
+      index: 78,
+      id: 'docker-078',
+      term: 'Buildx & BuildKit Builders',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'BuildKit is the modern DAG-based build engine with parallel stage execution, cache mounts, and attestations; docker buildx manages named builder instances using docker, docker-container, or kubernetes drivers.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker buildx create --name multi --driver docker-container --use\ndocker buildx inspect --bootstrap',
+      pitfall: 'Using the default docker driver with buildx and wondering why multi-platform pushes or registry cache exports fail—those features require the docker-container driver (or containerd image store).'
+    },
+    {
+      index: 79,
+      id: 'docker-079',
+      term: 'Docker Engine API',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'The versioned RESTful HTTP API exposed by dockerd over /var/run/docker.sock (or mTLS TCP) that powers the Docker CLI, SDKs, Testcontainers, and monitoring tools.',
+      exampleLabel: 'Runtime',
+      example: 'curl --unix-socket /var/run/docker.sock http://localhost/v1.45/containers/json',
+      pitfall: 'Hardcoding unversioned API paths in custom tooling instead of pinning an API version (e.g., /v1.45/), causing silent breakage when the host upgrades Docker Engine.'
+    },
+    {
+      index: 80,
+      id: 'docker-080',
+      term: 'Zombie Process Reaping',
+      tier: 4,
+      difficulty: 'Internals',
+      definition: 'When a child process exits and its parent dies before calling wait(), the orphan is reparented to PID 1. Inside a container, if PID 1 is an application that does not reap unknown children, defunct zombie entries stay in the kernel process table indefinitely.',
+      exampleLabel: 'Runtime',
+      example: 'docker exec billing-api ps -eo pid,ppid,stat,comm | grep " Z"',
+      pitfall: 'Ignoring a steady climb of defunct (Z) processes in containers that shell out to helper binaries until the host or cgroup pids.max limit blocks all new forks.'
     }
   ]
 };
