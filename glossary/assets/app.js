@@ -425,5 +425,100 @@
       updateProgressUI();
     }
 
+    // Event Delegation for Understood Checkboxes
+    root.addEventListener('change', function (e) {
+      const cb = e.target;
+      if (!cb.classList || !cb.classList.contains('understood-checkbox')) return;
+      const termId = cb.getAttribute('data-term-id');
+      if (!termId) return;
+
+      if (cb.checked) {
+        understood.add(termId);
+      } else {
+        understood.delete(termId);
+      }
+      saveUnderstoodSet(understood);
+
+      if (hideUnderstood) {
+        renderTrack();
+      } else {
+        const card = cb.closest('.term-card');
+        if (card) card.classList.toggle('is-understood', cb.checked);
+        updateProgressUI();
+      }
+    });
+
+    // Search Input
+    if (searchInput) {
+      searchInput.addEventListener('input', function () {
+        searchQuery = searchInput.value.trim().toLowerCase();
+        renderTrack();
+      });
+    }
+
+    // Hide Understood Toggle
+    if (hideToggle) {
+      hideToggle.addEventListener('change', function () {
+        hideUnderstood = Boolean(hideToggle.checked);
+        renderTrack();
+      });
+    }
+
+    // Reset Track Progress
+    if (resetTrackBtn) {
+      resetTrackBtn.addEventListener('click', function () {
+        let hasAny = false;
+        for (let i = 0; i < track.terms.length; i++) {
+          if (understood.has(track.terms[i].id)) {
+            hasAny = true;
+            break;
+          }
+        }
+        if (!hasAny) return;
+        if (!window.confirm('Reset understood progress for ' + track.title + '?')) return;
+        for (let i = 0; i < track.terms.length; i++) {
+          understood.delete(track.terms[i].id);
+        }
+        saveUnderstoodSet(understood);
+        renderTrack();
+      });
+    }
+
+    // Keyboard Shortcuts: "/" focuses search, "Escape" clears search
+    document.addEventListener('keydown', function (e) {
+      if (!searchInput) return;
+      const tag = (e.target && e.target.tagName) || '';
+      const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+      if (e.key === '/' && !isTyping && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        searchInput.focus();
+        searchInput.select();
+      } else if (e.key === 'Escape' && document.activeElement === searchInput) {
+        if (searchInput.value) {
+          searchInput.value = '';
+          searchQuery = '';
+          renderTrack();
+        } else {
+          searchInput.blur();
+        }
+      }
+    });
+
+    renderTrack();
   }
+
+  // --------------------------------------------------------------------------
+  // Bootstrap
+  // --------------------------------------------------------------------------
+  document.addEventListener('DOMContentLoaded', function () {
+    initThemeToggle();
+    const pageType = document.body.getAttribute('data-page');
+    if (pageType === 'overview') {
+      initOverviewPage();
+    } else if (pageType === 'track') {
+      const trackId = document.body.getAttribute('data-track');
+      if (trackId) initTrackPage(trackId);
+    }
+  });
 })();
