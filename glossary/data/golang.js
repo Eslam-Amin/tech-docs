@@ -290,5 +290,229 @@ window.GLOSSARY_TRACKS['golang'] = {
     // =========================================================================
     // TIER 2: Memory Semantics, Interfaces & Concurrency Primitives (#021-#040)
     // =========================================================================
+    {
+      index: 21,
+      id: 'golang-021',
+      term: 'Pointer & Value Semantics',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Go passes every function argument by value; passing a pointer (*T) copies the memory address so the callee can share and mutate the underlying state. Go has no pointer arithmetic in safe code, keeping memory access bounds-checked.',
+      exampleLabel: 'Go',
+      example: 'func applyDiscount(o *Order, cents int64) {\n    o.Amount -= cents\n}\napplyDiscount(&order, 500)',
+      pitfall: 'Overusing pointers for small immutable structs under the assumption it is always faster; pointers often force heap allocation and increase GC scanning overhead.'
+    },
+    {
+      index: 22,
+      id: 'golang-022',
+      term: 'Slice Header & Backing Array',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A slice is a 3-word header (Data pointer, Len, Cap) pointing into a backing array. Sub-slicing creates a new header sharing the same backing array, so mutations or appends within capacity overwrite elements visible to the original slice.',
+      exampleLabel: 'Go',
+      example: 'a := []int{1, 2, 3, 4}\n// Full slice expression caps capacity to prevent overwriting a[2]\nb := a[0:2:2]\nb = append(b, 99) // allocates new backing array',
+      pitfall: 'Holding a tiny sub-slice of a multi-megabyte buffer (such as an HTTP body) in a long-lived struct, which pins the entire backing array in memory until copied.'
+    },
+    {
+      index: 23,
+      id: 'golang-023',
+      term: 'make vs. new',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'new(T) allocates zeroed storage for any type T and returns *T, whereas make(T, args) only initializes Go three built-in reference structures (slices, maps, channels) and returns an initialized value of type T ready for use.',
+      exampleLabel: 'Go',
+      example: 'ch := make(chan Job, 64)       // initialized buffered channel\nm := make(map[string]int, 100) // pre-sized hash map\np := new(int)                  // *int pointing to 0',
+      pitfall: 'Using make([]int, 10) when you meant make([]int, 0, 10) and then appending, which leaves 10 leading zeros before your appended elements.'
+    },
+    {
+      index: 24,
+      id: 'golang-024',
+      term: 'Implicit Interface Satisfaction',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'In Go, a type satisfies an interface simply by implementing its method set with no explicit implements keyword. This lets consumers define narrow, behavior-focused interfaces right where they are needed rather than coupling to concrete packages.',
+      exampleLabel: 'Go',
+      example: 'type Notifier interface {\n    Send(ctx context.Context, msg string) error\n}\n// Any concrete type with matching Send method satisfies Notifier.',
+      pitfall: 'Defining huge Java-style interfaces on the producer side before multiple implementations exist, creating rigid mocks and unnecessary indirection.'
+    },
+    {
+      index: 25,
+      id: 'golang-025',
+      term: 'Empty Interface (any)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'any is a built-in alias for interface{}, an interface with zero methods that every Go type satisfies. It is useful for heterogeneous data like JSON decoding or logging attributes, but sacrifices compile-time type safety.',
+      exampleLabel: 'Go',
+      example: 'func logKV(key string, val any) {\n    fmt.Printf("%s=%v\\n", key, val)\n}',
+      pitfall: 'Using any for generic containers or helper functions where Go generics ([T any]) would preserve type safety and avoid boxing allocations.'
+    },
+    {
+      index: 26,
+      id: 'golang-026',
+      term: 'Typed-Nil Interface Trap',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'An interface value holds a pair of (dynamic type, dynamic value) and is equal to nil only when both are nil. Returning a typed nil pointer (such as var e *MyError = nil) as an error interface produces a non-nil interface.',
+      exampleLabel: 'Go',
+      example: 'func validate() error {\n    var err *ValidationError // nil pointer\n    if ok {\n        return nil // MUST return untyped nil, NOT err\n    }\n    return err\n}',
+      pitfall: 'Returning a concrete *CustomError variable from a function whose signature returns error; callers checking if err != nil will falsely treat success as a failure.'
+    },
+    {
+      index: 27,
+      id: 'golang-027',
+      term: 'Struct Embedding & Method Promotion',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Go favors composition over inheritance by allowing a struct to embed another struct or interface anonymously. Promoted fields and methods are accessible directly on the outer struct, though the receiver of a promoted method remains the inner type.',
+      exampleLabel: 'Go',
+      example: 'type SafeCache struct {\n    sync.RWMutex\n    items map[string]string\n}\n// c.RLock() is promoted from sync.RWMutex',
+      pitfall: 'Embedding sync.Mutex directly in an exported struct, which leaks Lock() and Unlock() into your public API and lets callers accidentally deadlock your type.'
+    },
+    {
+      index: 28,
+      id: 'golang-028',
+      term: 'Goroutine',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A goroutine is a lightweight user-space thread of execution launched with the go keyword, starting with roughly a 2 KB dynamically growing stack. The Go runtime multiplexes thousands or millions of goroutines onto a small pool of OS threads.',
+      exampleLabel: 'Go',
+      example: 'go func(id string) {\n    if err := processOrder(ctx, id); err != nil {\n        slog.Error("order failed", "id", id, "err", err)\n    }\n}(orderID)',
+      pitfall: 'Spawning fire-and-forget goroutines without an explicit exit condition or WaitGroup, leading to silent goroutine leaks and unbounded memory growth.'
+    },
+    {
+      index: 29,
+      id: 'golang-029',
+      term: 'Unbuffered Channel',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'An unbuffered channel (make(chan T)) has zero capacity and enforces synchronous handoff: a send blocks until another goroutine is ready to receive, and vice versa. This provides both data transfer and a happens-before synchronization guarantee.',
+      exampleLabel: 'Go',
+      example: 'done := make(chan struct{})\ngo func() {\n    runCleanup()\n    close(done) // broadcasts completion to all receivers\n}()\n<-done',
+      pitfall: 'Sending to an unbuffered channel when the receiver has already exited early due to an error or timeout, permanently deadlocking the sender goroutine.'
+    },
+    {
+      index: 30,
+      id: 'golang-030',
+      term: 'Buffered Channel',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A buffered channel (make(chan T, n)) holds up to n elements in a FIFO ring buffer before sends block. It decouples bursts between producers and consumers and is also commonly used as a counting semaphore.',
+      exampleLabel: 'Go',
+      example: 'sem := make(chan struct{}, 8) // max 8 concurrent tasks\nsem <- struct{}{}\ngo func() {\n    defer func() { <-sem }()\n    fetchRemote()\n}()',
+      pitfall: 'Choosing an arbitrary large buffer size to hide a deadlock instead of sizing buffers intentionally for backpressure or semaphore limits.'
+    },
+    {
+      index: 31,
+      id: 'golang-031',
+      term: 'select Statement',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'select multiplexes across multiple channel send and receive operations, blocking until one case is ready or executing a default branch if non-blocking. When multiple cases are ready simultaneously, Go chooses one pseudo-randomly to prevent starvation.',
+      exampleLabel: 'Go',
+      example: 'select {\ncase msg := <-inbox:\n    handle(msg)\ncase <-ctx.Done():\n    return ctx.Err()\n}',
+      pitfall: 'Assuming select checks cases in top-to-bottom priority order; if ctx.Done() and inbox are both ready, inbox may still be picked unless you add a nested check.'
+    },
+    {
+      index: 32,
+      id: 'golang-032',
+      term: 'Channel Directionality (<-chan, chan<-)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Channel types can be restricted in function signatures to receive-only (<-chan T) or send-only (chan<- T). Enforcing directionality at compile time makes ownership clear: only the sender should close a channel.',
+      exampleLabel: 'Go',
+      example: 'func produce(out chan<- int) {\n    defer close(out)\n    for i := 0; i < 5; i++ {\n        out <- i\n    }\n}',
+      pitfall: 'Closing a channel from a consumer or closing an already-closed channel, which immediately panics at runtime.'
+    },
+    {
+      index: 33,
+      id: 'golang-033',
+      term: 'sync.WaitGroup',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'sync.WaitGroup coordinates waiting for a collection of goroutines to finish. Call Add(1) before spawning each goroutine, defer Done() inside it, and block on Wait() until the counter reaches zero.',
+      exampleLabel: 'Go',
+      example: 'var wg sync.WaitGroup\nfor _, url := range urls {\n    wg.Add(1)\n    go func(u string) {\n        defer wg.Done()\n        ping(u)\n    }(url)\n}\nwg.Wait()',
+      pitfall: 'Calling wg.Add(1) inside the spawned goroutine instead of before the go statement, which races with wg.Wait() and can return before workers even start.'
+    },
+    {
+      index: 34,
+      id: 'golang-034',
+      term: 'sync.Mutex & sync.RWMutex',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'sync.Mutex provides mutual exclusion for protecting shared state, while sync.RWMutex allows concurrent readers when no writer holds the lock. Both are non-reentrant and have usable zero values.',
+      exampleLabel: 'Go',
+      example: 'mu.Lock()\ndefer mu.Unlock()\ncache[key] = val',
+      pitfall: 'Calling Lock() recursively from the same goroutine (instant deadlock), or using RWMutex on write-heavy workloads where its atomic reader accounting is slower than a plain Mutex.'
+    },
+    {
+      index: 35,
+      id: 'golang-035',
+      term: 'sync.Once',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'sync.Once guarantees that an initialization function runs exactly once across all goroutines, with other callers blocking until that first execution completes. Go 1.21+ also offers sync.OnceValue and sync.OnceValues for typed memoization.',
+      exampleLabel: 'Go',
+      example: 'var loadConfig = sync.OnceValues(func() (*Config, error) {\n    return readConfigFile("app.yaml")\n})\ncfg, err := loadConfig()',
+      pitfall: 'Retrying a fallible network initialization inside sync.Once.Do; if the first call fails, sync.Once still marks itself done and never retries.'
+    },
+    {
+      index: 36,
+      id: 'golang-036',
+      term: 'context.Context',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'context.Context carries deadlines, cancellation signals, and request-scoped metadata across API boundaries and goroutines. Conventionally passed as the first parameter named ctx, it forms a tree where cancelling a parent cancels all children.',
+      exampleLabel: 'Go',
+      example: 'ctx, cancel := context.WithTimeout(parentCtx, 2*time.Second)\ndefer cancel()\n\nreq, err := http.NewRequestWithContext(ctx, "GET", url, nil)',
+      pitfall: 'Forgetting defer cancel() on WithTimeout or WithCancel (leaking timer resources until expiration), or storing context inside a struct instead of passing it per call.'
+    },
+    {
+      index: 37,
+      id: 'golang-037',
+      term: 'sync/atomic Primitives',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'The sync/atomic package provides low-level CPU atomic operations (Load, Store, Add, CompareAndSwap) and typed wrappers like atomic.Int64, atomic.Bool, and atomic.Pointer[T]. They enable lock-free counters and hot-swappable read-mostly config pointers.',
+      exampleLabel: 'Go',
+      example: 'var activeReqs atomic.Int64\nactiveReqs.Add(1)\ndefer activeReqs.Add(-1)',
+      pitfall: 'Replacing a mutex with multiple independent atomic variables that must stay consistent together; two separate atomic operations are not atomic as a pair.'
+    },
+    {
+      index: 38,
+      id: 'golang-038',
+      term: 'Race Detector (-race)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Built on ThreadSanitizer, the -race flag instruments memory accesses during go test or go build to dynamically detect unsynchronized concurrent reads and writes. It reports exact stack traces of both conflicting goroutines.',
+      exampleLabel: 'Go CLI',
+      example: 'go test -race -count=1 ./...',
+      pitfall: 'Treating a passing -race run as proof of race-freedom for untested code paths; the detector only catches data races that actually execute during the test run.'
+    },
+    {
+      index: 39,
+      id: 'golang-039',
+      term: 'Generics & Type Constraints',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Go generics allow functions and types to declare type parameters constrained by interfaces, including union type sets (~int | ~string) and built-in comparable. They shine for type-safe data structures, slices/maps helpers, and concurrency wrappers.',
+      exampleLabel: 'Go',
+      example: 'func Keys[K comparable, V any](m map[K]V) []K {\n    out := make([]K, 0, len(m))\n    for k := range m {\n        out = append(out, k)\n    }\n    return out\n}',
+      pitfall: 'Reaching for generics when a plain interface suffices, or omitting the ~ tilde operator in constraints and accidentally excluding named types with the same underlying type.'
+    },
+    {
+      index: 40,
+      id: 'golang-040',
+      term: 'panic & recover',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'panic aborts normal execution, unwinding deferred functions up the current goroutine stack, while recover catches a panic only when called directly inside a deferred function. Idiomatic Go reserves panic for programmer invariants, never routine errors.',
+      exampleLabel: 'Go',
+      example: 'defer func() {\n    if r := recover(); r != nil {\n        slog.Error("recovered panic", "value", r)\n    }\n}()',
+      pitfall: 'Assuming recover() in main or an HTTP handler catches panics in child goroutines; an unrecovered panic in any spawned goroutine crashes the entire process.'
+    },
+
+    // =========================================================================
+    // TIER 3: Idiomatic Production Services & Reliability (#041-#060)
+    // =========================================================================
   ]
 };
