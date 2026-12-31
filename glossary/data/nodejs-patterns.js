@@ -282,6 +282,226 @@ window.GLOSSARY_TRACKS['nodejs-patterns'] = {
       exampleLabel: 'Node.js',
       example: '// package.json\n"exports": {\n  ".": {\n    "import": "./esm/wrapper.mjs",\n    "require": "./cjs/index.cjs"\n  }\n}',
       pitfall: 'Letting CJS and ESM entry points instantiate separate class constructors breaks instanceof checks and duplicates connection pools in the same process.'
+    },
+    {
+      index: 21,
+      id: 'nodejs-patterns-021',
+      term: 'Observer Pattern (EventEmitter)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Node.js implements the Observer pattern natively through EventEmitter, allowing a subject to broadcast named events to zero or more decoupled listeners synchronously. It is the foundation for streams, HTTP servers, and child processes.',
+      exampleLabel: 'Node.js',
+      example: 'import { EventEmitter } from \'node:events\';\nclass JobRunner extends EventEmitter {\n  run(id) { this.emit(\'started\', id); }\n}\nconst runner = new JobRunner();\nrunner.on(\'started\', (id) => console.log(\'Running\', id));',
+      pitfall: 'Emitting an "error" event when no error listener is attached throws an uncaught exception and crashes the Node.js process immediately.'
+    },
+    {
+      index: 22,
+      id: 'nodejs-patterns-022',
+      term: 'EventEmitter Memory Leak Guard',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'EventEmitter warns when more than 10 listeners are registered for a single event name to surface forgotten subscriptions early. Always pair .on() with .off()/.removeListener(), use .once() for single-shot events, or pass an AbortSignal to events.on().',
+      exampleLabel: 'Node.js',
+      example: 'import { once } from \'node:events\';\nconst ac = new AbortController();\nconst [payload] = await once(emitter, \'ready\', { signal: ac.signal });',
+      pitfall: 'Silencing the warning with emitter.setMaxListeners(0) instead of fixing a per-request listener registration bug that leaks closures on every HTTP hit.'
+    },
+    {
+      index: 23,
+      id: 'nodejs-patterns-023',
+      term: 'Readable Stream (Flowing vs Paused Mode)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Readable streams operate in paused mode (explicitly pulling chunks with read()) or flowing mode (pushing chunks automatically via data events or pipe()). Switching modes controls how aggressively data is pulled from the underlying OS resource.',
+      exampleLabel: 'Node.js',
+      example: 'readable.on(\'readable\', () => {\n  let chunk;\n  while ((chunk = readable.read(4096)) !== null) {\n    processChunk(chunk);\n  }\n});',
+      pitfall: 'Attaching a data listener to a stream before downstream consumers are ready drops chunks or buffers them uncontrollably in memory.'
+    },
+    {
+      index: 24,
+      id: 'nodejs-patterns-024',
+      term: 'Writable Stream & drain Event',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A Writable stream buffers incoming data up to its highWaterMark and returns false from write() when that internal buffer is full. Producers must pause writing and wait for the drain event before resuming to prevent unbounded memory growth.',
+      exampleLabel: 'Node.js',
+      example: 'function writeSafe(stream, chunk) {\n  if (!stream.write(chunk)) {\n    return new Promise((res) => stream.once(\'drain\', res));\n  }\n  return Promise.resolve();\n}',
+      pitfall: 'Ignoring the boolean return value of stream.write() in a tight loop buffers gigabytes in RAM while writing to a slow disk or socket.'
+    },
+    {
+      index: 25,
+      id: 'nodejs-patterns-025',
+      term: 'Backpressure Propagation',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'The flow-control mechanism where a slow downstream Writable signals upstream Readable sources to pause reading until buffer space frees up. Properly propagated backpressure keeps process RSS flat regardless of input file or payload size.',
+      exampleLabel: 'Node.js',
+      example: 'import { pipeline } from \'node:stream/promises\';\nimport { createReadStream, createWriteStream } from \'node:fs\';\nawait pipeline(createReadStream(\'big.log\'), createWriteStream(\'copy.log\'));',
+      pitfall: 'Reading an entire upload into a Buffer or string before streaming it downstream defeats backpressure and invites OOM kills under concurrent traffic.'
+    },
+    {
+      index: 26,
+      id: 'nodejs-patterns-026',
+      term: 'stream.pipeline() Composition',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'The recommended way to chain multiple streams together with automatic error forwarding, backpressure management, and deterministic cleanup of every stream in the chain. Its promise version in node:stream/promises integrates cleanly with async/await and AbortSignal.',
+      exampleLabel: 'Node.js',
+      example: 'import { pipeline } from \'node:stream/promises\';\nimport { createGzip } from \'node:zlib\';\nawait pipeline(sourceStream, createGzip(), destStream);',
+      pitfall: 'Chaining raw .pipe() calls does not forward errors or destroy upstream streams on failure, leaking open file descriptors and sockets.'
+    },
+    {
+      index: 27,
+      id: 'nodejs-patterns-027',
+      term: 'Transform Stream Pipeline',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A Duplex stream whose output is computed incrementally from its input via _transform() and optional _flush() hooks. Transform streams let you parse, filter, compress, or encrypt streaming payloads without buffering the whole dataset.',
+      exampleLabel: 'Node.js',
+      example: 'import { Transform } from \'node:stream\';\nconst upper = new Transform({\n  transform(chunk, _enc, cb) {\n    cb(null, chunk.toString().toUpperCase());\n  }\n});',
+      pitfall: 'Calling chunk.toString() directly on arbitrary binary UTF-8 chunks can split multi-byte characters across chunk boundaries; use StringDecoder instead.'
+    },
+    {
+      index: 28,
+      id: 'nodejs-patterns-028',
+      term: 'PassThrough Stream Instrumentation',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A no-op Transform stream that forwards bytes untouched while letting you tap into the pipeline for byte counting, checksum hashing, logging, or late-binding a readable source before its consumer is attached.',
+      exampleLabel: 'Node.js',
+      example: 'import { PassThrough } from \'node:stream\';\nlet bytes = 0;\nconst meter = new PassThrough();\nmeter.on(\'data\', (chunk) => { bytes += chunk.length; });',
+      pitfall: 'Inserting a PassThrough stream without piping it into a sink causes data to stall once its highWaterMark buffer fills.'
+    },
+    {
+      index: 29,
+      id: 'nodejs-patterns-029',
+      term: 'Object Mode Streams',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Streams configured with objectMode: true pass discrete JavaScript objects (such as parsed JSON records or database rows) instead of Buffers or strings. In object mode, highWaterMark counts the number of objects (default 16) rather than bytes.',
+      exampleLabel: 'Node.js',
+      example: 'import { Transform } from \'node:stream\';\nconst filterActive = new Transform({\n  objectMode: true,\n  transform(row, _enc, cb) { cb(null, row.active ? row : undefined); }\n});',
+      pitfall: 'Piping an object-mode stream directly into a byte-mode stream like fs.createWriteStream throws ERR_INVALID_ARG_TYPE unless serialized first.'
+    },
+    {
+      index: 30,
+      id: 'nodejs-patterns-030',
+      term: 'Async Iterator Stream Consumption (for await...of)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Every Node.js Readable stream implements Symbol.asyncIterator, allowing consumers to process chunks sequentially with for await...of while automatically respecting backpressure and propagating errors as thrown exceptions.',
+      exampleLabel: 'Node.js',
+      example: 'import { createReadStream } from \'node:fs\';\nfor await (const chunk of createReadStream(\'events.ndjson\', \'utf8\')) {\n  await ingestChunk(chunk);\n}',
+      pitfall: 'Breaking out of a for await...of loop automatically destroys the underlying stream, so do not reuse a partially iterated stream afterward.'
+    },
+    {
+      index: 31,
+      id: 'nodejs-patterns-031',
+      term: 'Stream Multiplexing & Demultiplexing',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Multiplexing frames multiple logical channels (e.g., stdout and stderr, or tenant feeds) onto a single transport stream using length-prefixed headers, while demultiplexing splits the shared wire stream back into distinct target streams.',
+      exampleLabel: 'Node.js',
+      example: 'function encodeFrame(channelId, buf) {\n  const header = Buffer.alloc(5);\n  header.writeUInt8(channelId, 0);\n  header.writeUInt32BE(buf.length, 1);\n  return Buffer.concat([header, buf]);\n}',
+      pitfall: 'Allowing one slow demultiplexed consumer to stall the shared transport causes head-of-line blocking for all other channels.'
+    },
+    {
+      index: 32,
+      id: 'nodejs-patterns-032',
+      term: 'Web Streams Interop',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Node.js supports WHATWG Web Streams (ReadableStream, WritableStream, TransformStream) used by fetch() alongside native Node streams, providing Readable.toWeb() and Readable.fromWeb() adapters to bridge both worlds cleanly.',
+      exampleLabel: 'Node.js',
+      example: 'import { Readable } from \'node:stream\';\nconst res = await fetch(\'https://example.com/archive.tar.gz\');\nconst nodeStream = Readable.fromWeb(res.body);',
+      pitfall: 'Forgetting to cancel or consume a fetch response Web ReadableStream prevents the underlying undici HTTP connection from returning to the pool.'
+    },
+    {
+      index: 33,
+      id: 'nodejs-patterns-033',
+      term: 'Proxy Pattern (ES Proxy & Object Augmentation)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Intercepting property lookups, method calls, or writes on a subject to add validation, access control, caching, or virtualized lazy loading without altering the target class. JavaScript ES Proxy provides transparent interception across arbitrary properties.',
+      exampleLabel: 'Node.js',
+      example: 'const safeConfig = new Proxy(config, {\n  get(target, prop) {\n    if (!(prop in target)) throw new Error(`Missing key: ${String(prop)}`);\n    return target[prop];\n  }\n});',
+      pitfall: 'Wrapping built-ins with internal slots (like Map, Date, or private #fields) in a naive ES Proxy throws TypeError unless methods are bound to the target.'
+    },
+    {
+      index: 34,
+      id: 'nodejs-patterns-034',
+      term: 'Decorator Pattern (Object Composition)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Dynamically layering new behavior—such as retries, metrics timing, or encryption—onto an existing object or function by wrapping it rather than creating deep inheritance hierarchies. Composition keeps each capability independently testable.',
+      exampleLabel: 'Node.js',
+      example: 'function withTiming(fn, label) {\n  return async (...args) => {\n    const t0 = performance.now();\n    try { return await fn(...args); }\n    finally { console.log(label, performance.now() - t0); }\n  };\n}',
+      pitfall: 'Stacking too many opaque decorators hides stack traces and makes it hard to tell which layer mutated arguments or swallowed errors.'
+    },
+    {
+      index: 35,
+      id: 'nodejs-patterns-035',
+      term: 'Adapter Pattern',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Translating one module or vendor SDK interface into the contract expected by your domain code—for example, exposing an S3 bucket or Redis store behind a uniform KeyValueStore interface. Adapters isolate third-party breaking changes to a single file.',
+      exampleLabel: 'Node.js',
+      example: 'export function createFsBlobAdapter(dir) {\n  return {\n    get: (k) => fs.promises.readFile(path.join(dir, k)),\n    put: (k, buf) => fs.promises.writeFile(path.join(dir, k), buf)\n  };\n}',
+      pitfall: 'Leaking vendor-specific error codes or pagination cursors through the adapter forces callers to couple to the underlying library anyway.'
+    },
+    {
+      index: 36,
+      id: 'nodejs-patterns-036',
+      term: 'Facade Pattern',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Providing a concise, task-oriented interface over a complex subsystem of low-level APIs—such as combining crypto key derivation, IV generation, and AES-GCM streaming into a single encryptPayload helper.',
+      exampleLabel: 'Node.js',
+      example: 'export const mailer = {\n  async sendWelcome(user) {\n    const html = await renderTemplate(\'welcome\', user);\n    return smtpPool.send({ to: user.email, html });\n  }\n};',
+      pitfall: 'Hiding critical operational knobs like timeouts or AbortSignal behind an overly rigid facade prevents callers from enforcing latency budgets.'
+    },
+    {
+      index: 37,
+      id: 'nodejs-patterns-037',
+      term: 'Plugin Wrapping Pattern',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'An extensibility pattern popularized by Fastify and LevelUP where plugins receive a scoped host instance and attach hooks, decorators, or sub-namespaces without polluting sibling scopes. Encapsulation keeps large modular monoliths decoupled.',
+      exampleLabel: 'Node.js',
+      example: 'export async function metricsPlugin(app, opts) {\n  app.addHook(\'onResponse\', (req, reply, done) => {\n    opts.registry.observe(req.url, reply.elapsedTime);\n    done();\n  });\n}',
+      pitfall: 'Mutating shared root prototypes inside a plugin breaks encapsulation and creates load-order dependencies between unrelated plugins.'
+    },
+    {
+      index: 38,
+      id: 'nodejs-patterns-038',
+      term: 'Lazy Stream Creation (Readable.from)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Using Readable.from() with an async generator function turns pull-based paginated APIs or database cursors into backpressure-aware Readable streams on demand. Pages are fetched only when the downstream consumer asks for more data.',
+      exampleLabel: 'Node.js',
+      example: 'import { Readable } from \'node:stream\';\nasync function* fetchPages() {\n  for (let p = 1; p <= 5; p++) yield await getPage(p);\n}\nconst stream = Readable.from(fetchPages());',
+      pitfall: 'Passing an already-materialized huge array to Readable.from() defeats laziness because the entire dataset is already allocated in memory.'
+    },
+    {
+      index: 39,
+      id: 'nodejs-patterns-039',
+      term: 'Stream Forking & Merging',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Forking pipes one Readable into multiple Writable destinations (e.g., computing a SHA-256 hash while uploading to object storage), while merging combines multiple Readables into one sink and ends the destination only after all sources finish.',
+      exampleLabel: 'Node.js',
+      example: 'const input = createReadStream(\'backup.tar\');\ninput.pipe(sha256Stream);\ninput.pipe(s3UploadStream);',
+      pitfall: 'In a forked stream, backpressure slows the entire source down to the slowest branch, and ending one source in a merge prematurely closes the shared sink unless end: false is set.'
+    },
+    {
+      index: 40,
+      id: 'nodejs-patterns-040',
+      term: 'Zero-Copy File Streaming',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Streaming static files directly from disk to an HTTP response socket via fs.createReadStream() and stream.pipeline() avoids buffering whole files into V8 heap memory and keeps memory usage proportional to highWaterMark (64 KB default).',
+      exampleLabel: 'Node.js',
+      example: 'import { createReadStream } from \'node:fs\';\nimport { pipeline } from \'node:stream/promises\';\nasync function serveFile(filePath, res) {\n  await pipeline(createReadStream(filePath), res);\n}',
+      pitfall: 'Failing to validate and normalize user-supplied file paths before streaming opens path-traversal vulnerabilities.'
     }
   ]
 };
