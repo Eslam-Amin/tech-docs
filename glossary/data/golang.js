@@ -962,5 +962,225 @@ window.GLOSSARY_TRACKS['golang'] = {
     // =========================================================================
     // TIER 5: High-Throughput & Distributed Go Architecture (#081-#100)
     // =========================================================================
+    {
+      index: 81,
+      id: 'golang-081',
+      term: 'GOMAXPROCS & Container CPU Quotas',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Go defaults GOMAXPROCS to the host logical CPU count, which in Kubernetes or Docker containers can vastly exceed the container cgroup CPU quota. Oversubscribing P threads triggers Linux CFS throttling and severe p99 latency spikes.',
+      exampleLabel: 'Go',
+      example: 'import _ "go.uber.org/automaxprocs"\n// Automatically aligns GOMAXPROCS with Linux cgroup CPU quota\n// (also built into Go 1.25+ runtime by default).',
+      pitfall: 'Running a 2-vCPU Kubernetes pod on a 64-core node without cgroup-aware GOMAXPROCS, causing constant 100 ms CFS quota throttling pauses.'
+    },
+    {
+      index: 82,
+      id: 'golang-082',
+      term: 'Static Binary & Distroless Images',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Compiling with CGO_ENABLED=0 and -ldflags="-s -w" produces a self-contained static binary with zero runtime dependencies. Multi-stage Docker builds copy only this binary into a scratch or distroless image, shrinking containers to ~10–20 MB with minimal CVE surface.',
+      exampleLabel: 'Go CLI',
+      example: 'CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/server ./cmd/server',
+      pitfall: 'Deploying into FROM scratch without copying CA root certificates (/etc/ssl/certs/ca-certificates.crt) or tzdata, causing every outbound HTTPS call to fail TLS verification.'
+    },
+    {
+      index: 83,
+      id: 'golang-083',
+      term: 'Backpressure & Bounded Queues',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'High-throughput Go services bound every in-memory queue, worker pool, and semaphore so overload is rejected fast (HTTP 429/503) rather than buffering unboundedly into OOM crashes. Non-blocking select with default or context deadlines enforces crisp load shedding.',
+      exampleLabel: 'Go',
+      example: 'select {\ncase workQueue <- req:\n    return nil\ndefault:\n    return ErrOverloaded // fast-fail backpressure\n}',
+      pitfall: 'Spawning an unbounded goroutine per incoming message from Kafka or HTTP without a semaphore, turning a brief downstream slowdown into a total memory collapse.'
+    },
+    {
+      index: 84,
+      id: 'golang-084',
+      term: 'Context-Aware Rate Limiting (x/time/rate)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'golang.org/x/time/rate implements a concurrency-safe token bucket limiter supporting both immediate shedding (Allow) and deadline-aware pacing (Wait(ctx)). It smooths outbound traffic to protect downstream APIs and databases.',
+      exampleLabel: 'Go',
+      example: 'limiter := rate.NewLimiter(rate.Limit(500), 50) // 500 req/s, burst 50\nif err := limiter.Wait(ctx); err != nil {\n    return err // context deadline would be exceeded\n}',
+      pitfall: 'Setting burst to 0 on rate.NewLimiter(r, 0), which silently denies every single request regardless of the configured refill rate.'
+    },
+    {
+      index: 85,
+      id: 'golang-085',
+      term: 'Singleflight (x/sync/singleflight)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'singleflight.Group coalesces concurrent in-flight calls for the same key into a single upstream execution and shares the result with all waiting callers. It eliminates cache stampedes (thundering herds) when a hot key expires.',
+      exampleLabel: 'Go',
+      example: 'v, err, _ := sfGroup.Do(cacheKey, func() (any, error) {\n    return db.FetchProduct(ctx, id)\n})',
+      pitfall: 'Passing the first caller request context into the shared singleflight function; if that single caller disconnects, it cancels the work for every other coalesced waiter.'
+    },
+    {
+      index: 86,
+      id: 'golang-086',
+      term: 'Circuit Breaker & Adaptive Shedding',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Circuit breakers track rolling failure rates to short-circuit calls to degraded dependencies (Open state) and probe recovery gradually (Half-Open). Combined with Little Law concurrency limits, they prevent cascading failures across microservices.',
+      exampleLabel: 'Go',
+      example: 'res, err := cb.Execute(func() (any, error) {\n    return paymentsClient.Charge(ctx, req)\n})',
+      pitfall: 'Counting client 4xx validation errors as dependency failures in the circuit breaker, which trips the breaker open during bad user traffic and takes down healthy backends.'
+    },
+    {
+      index: 87,
+      id: 'golang-087',
+      term: 'Hedged Requests & Tail-Latency Mitigation',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'For idempotent reads, hedged requests fire a backup RPC to another replica if the primary has not responded within the p95 latency threshold, returning whichever finishes first and cancelling the slower call via context.',
+      exampleLabel: 'Go',
+      example: 'hedgeCtx, cancel := context.WithCancel(ctx)\ndefer cancel()\n// Fire primary; after 15ms timer, fire secondary replica on hedgeCtx',
+      pitfall: 'Enabling unbounded hedging during a backend overload incident, which doubles request volume right when replicas are saturated and turns a slowdown into an outage.'
+    },
+    {
+      index: 88,
+      id: 'golang-088',
+      term: 'gRPC & Protobuf Streaming',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Go is a first-class gRPC runtime, multiplexing unary and bidirectional streaming RPCs over HTTP/2 with strongly typed Protocol Buffers. Interceptors provide uniform deadlines, auth, retries, and metrics across service meshes.',
+      exampleLabel: 'Go',
+      example: 'conn, err := grpc.NewClient("dns:///orders.internal:9090",\n    grpc.WithTransportCredentials(creds),\n    grpc.WithDefaultServiceConfig(`{"loadBalancingConfig":[{"round_robin":{}}]}`),\n)',
+      pitfall: 'Using a single gRPC channel against a Kubernetes ClusterIP Service without headless DNS or L7 load balancing, pinning all HTTP/2 streams onto a single backend pod.'
+    },
+    {
+      index: 89,
+      id: 'golang-089',
+      term: 'OpenTelemetry Tracing & Context Propagation',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'OpenTelemetry propagates W3C TraceContext headers through Go context.Context across HTTP, gRPC, and queue boundaries, correlating spans, metrics, and slog trace IDs across distributed services.',
+      exampleLabel: 'Go',
+      example: 'ctx, span := tracer.Start(ctx, "checkout.Authorize")\ndefer span.End()\nspan.SetAttributes(attribute.String("currency", "USD"))',
+      pitfall: 'Creating spans without defer span.End() or recording high-cardinality values like user IDs as metric labels instead of trace span attributes, exploding Prometheus memory.'
+    },
+    {
+      index: 90,
+      id: 'golang-090',
+      term: 'Lock-Free Sharding & Cache-Line Padding',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'When a single mutex or atomic counter becomes a multi-core bottleneck, sharding state across N buckets (often power-of-two) and padding structs to 64-byte CPU cache lines eliminates lock contention and false sharing.',
+      exampleLabel: 'Go',
+      example: 'type PaddedCounter struct {\n    val atomic.Int64\n    _   [56]byte // prevent false sharing on 64B cache lines\n}',
+      pitfall: 'Adding manual sharding and cache-line padding before profiling with pprof mutex/block profiles proves contention is actually the bottleneck.'
+    },
+    {
+      index: 91,
+      id: 'golang-091',
+      term: 'Zero-Allocation Parsing & Buffer Reuse',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'At tens of thousands of requests per second, avoiding per-request heap allocations cuts CPU and GC tail latency dramatically. Techniques include bytes.Buffer reuse, strconv.AppendInt into caller-owned slices, and streaming decoders.',
+      exampleLabel: 'Go',
+      example: 'buf := make([]byte, 0, 64)\nbuf = append(buf, "order:"...)\nbuf = strconv.AppendInt(buf, orderID, 10)',
+      pitfall: 'Returning a sub-slice of a reused pooled buffer to a caller that retains it asynchronously, resulting in silent data corruption when the next request overwrites the buffer.'
+    },
+    {
+      index: 92,
+      id: 'golang-092',
+      term: 'io.Copy & sendfile Zero-Copy',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'io.Copy automatically checks for io.WriterTo and io.ReaderFrom interfaces so copying an *os.File to a *net.TCPConn delegates to the Linux sendfile or splice syscall, transferring data directly in kernel space without user-space copies.',
+      exampleLabel: 'Go',
+      example: '// Uses kernel sendfile() automatically on *net.TCPConn\n_, err := io.Copy(tcpConn, file)',
+      pitfall: 'Wrapping *net.TCPConn in a custom struct that hides ReadFrom, inadvertently disabling sendfile zero-copy and doubling CPU and memory bandwidth.'
+    },
+    {
+      index: 93,
+      id: 'golang-093',
+      term: 'Connection Draining & Keep-Alive Tuning',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Under rolling deployments, Go services must disable keep-alives during shutdown, return non-ready on health probes before stopping listeners, and tune MaxIdleConnsPerHost and IdleConnTimeout to match upstream load balancer timeouts.',
+      exampleLabel: 'Go',
+      example: '// Ensure client IdleConnTimeout is shorter than LB idle timeout\ntr.IdleConnTimeout = 50 * time.Second\ntr.MaxIdleConns = 512\ntr.MaxIdleConnsPerHost = 128',
+      pitfall: 'Setting Go HTTP client IdleConnTimeout longer than the load balancer idle timeout (commonly 60 s), causing sporadic EOF errors when reusing half-closed sockets.'
+    },
+    {
+      index: 94,
+      id: 'golang-094',
+      term: 'Memory Arenas & GC Pressure Reduction',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'To cut GC scanning in allocation-heavy services, engineers batch-allocate flat slices of structs (slab/arena style) using integer indices instead of pointers. Pointer-free slices are marked in O(1) time by Go GC.',
+      exampleLabel: 'Go',
+      example: '// Index-based arena avoids per-node heap allocations and GC pointer scans\ntype Node struct { Left, Right int32; Val int64 }\nnodes := make([]Node, 0, 4096)',
+      pitfall: 'Retaining a single live element from a giant slab slice without compacting or recycling slots, holding dead memory hostage indefinitely.'
+    },
+    {
+      index: 95,
+      id: 'golang-095',
+      term: 'Goroutine Leak Detection (goleak)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Tools like go.uber.org/goleak verify in TestMain or individual tests that no unexpected goroutines remain running after a test completes, catching blocked channel sends and uncancelled background loops before production.',
+      exampleLabel: 'Go',
+      example: 'func TestMain(m *testing.M) {\n    goleak.VerifyTestMain(m)\n}',
+      pitfall: 'Adding broad goleak.IgnoreAnyFunction filters to make failing tests pass instead of fixing the actual missing context cancellation or unclosed worker.'
+    },
+    {
+      index: 96,
+      id: 'golang-096',
+      term: 'runtime/metrics & Production Telemetry',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'The runtime/metrics package provides a stable, low-overhead, lock-free interface to export scheduler latency histograms, GC CPU fraction, live heap bytes, and goroutine counts directly to Prometheus or OpenTelemetry.',
+      exampleLabel: 'Go',
+      example: 'samples := []metrics.Sample{{Name: "/sched/latencies:seconds"}}\nmetrics.Read(samples)\nhist := samples[0].Value.Float64Histogram()',
+      pitfall: 'Monitoring only average CPU utilization while ignoring /sched/latencies:seconds, which reveals CPU starvation and goroutine queueing long before CPU hits 100%.'
+    },
+    {
+      index: 97,
+      id: 'golang-097',
+      term: 'Profile-Guided Optimization (PGO)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Available since Go 1.21, PGO feeds a representative production CPU profile (default.pgo) back into the compiler to aggressively inline hot call paths and devirtualize frequent interface calls, typically yielding 2–7% free throughput gains.',
+      exampleLabel: 'Go CLI',
+      example: 'cp prod-cpu.pprof cmd/server/default.pgo\ngo build -pgo=auto ./cmd/server',
+      pitfall: 'Generating default.pgo from an artificial synthetic benchmark or cold startup traffic, which steers compiler optimizations away from real production hot paths.'
+    },
+    {
+      index: 98,
+      id: 'golang-098',
+      term: 'Deterministic Simulation & Clock Injection',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Injecting a Clock interface (or using Go testing/synctest virtual clocks) decouples retry timers, TTL caches, and lease expirations from wall-clock time, allowing distributed protocols to be tested deterministically in milliseconds.',
+      exampleLabel: 'Go',
+      example: 'type Clock interface {\n    Now() time.Time\n    After(d time.Duration) <-chan time.Time\n}',
+      pitfall: 'Writing time.Sleep(2 * time.Second) inside unit tests for timeouts or retries, producing slow, flaky test suites that fail under CI CPU load.'
+    },
+    {
+      index: 99,
+      id: 'golang-099',
+      term: 'Idempotent Retry with Jittered Backoff',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Distributed Go clients retry only transient errors on idempotent operations using exponential backoff plus random jitter, while respecting the parent context deadline and Retry-After headers to prevent synchronized retry storms.',
+      exampleLabel: 'Go',
+      example: 'backoff := base * (1 << attempt)\njitter := time.Duration(rand.Int64N(int64(backoff / 2)))\nselect {\ncase <-time.After(backoff + jitter):\ncase <-ctx.Done():\n    return ctx.Err()\n}',
+      pitfall: 'Retrying non-idempotent POST mutations without an idempotency key, or using time.After inside a loop without draining or switching to a reusable time.Timer.'
+    },
+    {
+      index: 100,
+      id: 'golang-100',
+      term: 'Multi-Module Workspace (go.work)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'go.work coordinates simultaneous local development across multiple Go modules without polluting go.mod with temporary replace directives. It enables atomic cross-module refactors while keeping each module independently versioned.',
+      exampleLabel: 'Go CLI',
+      example: 'go work init ./services/orders ./pkg/events\ngo test ./services/orders/...',
+      pitfall: 'Committing a local go.work file into a repository inadvertently, which overrides CI dependency resolution and hides missing version bumps in individual go.mod files.'
+    }
   ]
 };
