@@ -514,5 +514,229 @@ window.GLOSSARY_TRACKS['system-design'] = {
     // =========================================================================
     // TIER 3: PRODUCTION PATTERNS (#041 - #060)
     // =========================================================================
+    {
+      index: 41,
+      id: 'system-design-041',
+      term: 'Message Queue vs. Event Log (Pub/Sub)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'A traditional message queue (SQS, RabbitMQ) routes each task to one competing worker and deletes it upon acknowledgment. A distributed event log (Kafka, Pulsar) appends immutable events to partitioned logs retained for days, allowing multiple independent consumer groups to read and replay history at their own offsets.',
+      exampleLabel: 'Architecture',
+      example: 'Queue (SQS)  : Producer -> [Job Queue] -> 1 of N Workers (deleted after ACK)\nLog   (Kafka): Producer -> [Topic Partition] -> Group A (offset 910, Billing)\n                                             -> Group B (offset 420, Analytics)',
+      pitfall: 'Using Kafka as a per-message arbitrary-delay job queue with selective deletion, or using SQS when you need multi-consumer replayable event streams.'
+    },
+    {
+      index: 42,
+      id: 'system-design-042',
+      term: 'Delivery Guarantees (At-Most-Once, At-Least-Once, Exactly-Once)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'At-most-once delivers zero or one time (fire-and-forget, possible loss); at-least-once retries until acknowledged (no loss, possible duplicates). True end-to-end "exactly-once" across arbitrary external side effects is impossible over unreliable networks—in practice, systems achieve effectively-once semantics by pairing at-least-once delivery with idempotent consumers.',
+      exampleLabel: 'Architecture',
+      example: 'At-Most-Once   : ACK before processing -> crash loses message\nAt-Least-Once  : Process then ACK      -> crash before ACK redelivers duplicate\nEffectively-Once = At-Least-Once Delivery + Idempotent Consumer Deduplication',
+      pitfall: 'Trusting a broker\'s "exactly-once" marketing flag without making downstream HTTP calls and database writes idempotent.'
+    },
+    {
+      index: 43,
+      id: 'system-design-043',
+      term: 'Idempotency & Idempotency Keys',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'An operation is idempotent if executing it multiple times produces the same final state as executing it once. For non-idempotent mutations like charging a card, clients send a unique Idempotency-Key header that the server stores atomically with the operation result to safely replay cached responses on retry.',
+      exampleLabel: 'HTTP',
+      example: 'POST /v1/charges\nIdempotency-Key: ord_98234_attempt_1\n\nServer: INSERT INTO idempotency_keys (key, status) ... ON CONFLICT DO NOTHING\nIf duplicate key -> return stored 200 response without charging again',
+      pitfall: 'Storing idempotency keys only in an in-memory cache (Redis) without atomic DB coordination, allowing duplicate charges if the cache evicts or fails over.'
+    },
+    {
+      index: 44,
+      id: 'system-design-044',
+      term: 'Dead-Letter Queue (DLQ) & Poison Pills',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'A poison pill is a malformed or unprocessable message that repeatedly crashes consumers and blocks partition progress. A Dead-Letter Queue (DLQ) isolates messages that exceed a maximum retry count so healthy traffic keeps flowing while engineers inspect, fix, and replay failed payloads.',
+      exampleLabel: 'Architecture',
+      example: 'Main Queue -> Worker (fails 5x on bad JSON) -> Move to Orders-DLQ\nAlert fires on DLQ depth > 0 -> Fix bug -> Replay DLQ back to Main Queue',
+      pitfall: 'Routing failed messages to a DLQ with no monitoring alerts and no replay tooling, turning the DLQ into a silent data graveyard.'
+    },
+    {
+      index: 45,
+      id: 'system-design-045',
+      term: 'Backpressure & Load Shedding',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Backpressure propagates congestion signals upstream so producers slow down to match consumer capacity (e.g., bounded queues, TCP flow control, HTTP 429). When callers cannot slow down, load shedding intentionally drops low-priority or excess requests early (returning 503) to preserve low latency for admitted traffic.',
+      exampleLabel: 'Architecture',
+      example: 'Bounded Queue (cap=100) full -> Shed low-priority traffic immediately (503)\nLIFO / CoDel queue: Drop requests already waiting longer than client timeout\nResult: 80% of users get 20 ms responses instead of 100% timing out at 30 s',
+      pitfall: 'Using unbounded in-memory queues between producers and consumers, which hides overload until the process crashes with Out-Of-Memory and drops all buffered work.'
+    },
+    {
+      index: 46,
+      id: 'system-design-046',
+      term: 'Rate Limiting Algorithms (Token Bucket, Leaky Bucket, Sliding Window)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Rate limiters protect APIs from abuse and overload by capping request rates per client, key, or endpoint. Token Bucket allows controlled bursts up to bucket capacity; Leaky Bucket smooths traffic to a constant outflow; Sliding Window Log/Counter avoids boundary burst spikes seen in Fixed Window counters.',
+      exampleLabel: 'HTTP',
+      example: 'Token Bucket: capacity=100, refill=10 tokens/sec (allows 100-req burst)\nExceeded Response:\n  HTTP/1.1 429 Too Many Requests\n  Retry-After: 2\n  X-RateLimit-Remaining: 0',
+      pitfall: 'Using a Fixed Window counter (e.g., 100 req/min) where a client sends 100 requests at 00:59 and 100 at 01:00, inflicting 2x burst load in 2 seconds.'
+    },
+    {
+      index: 47,
+      id: 'system-design-047',
+      term: 'Circuit Breaker Pattern',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'A stateful proxy around remote calls that transitions from Closed (normal) to Open (fail fast) when downstream error rates or timeouts exceed a threshold. After a cooldown period, it enters Half-Open state to send probe requests and closes again only if the dependency has recovered.',
+      exampleLabel: 'Architecture',
+      example: 'CLOSED --(error rate > 50% over 20 reqs)--> OPEN (fast-fail 503 for 30s)\nOPEN   --(cooldown elapsed)---------------> HALF-OPEN (allow 3 probes)\nHALF-OPEN --(probes succeed)--> CLOSED | (probe fails) --> OPEN',
+      pitfall: 'Setting circuit breaker thresholds too sensitive on low-traffic endpoints, where 2 transient errors trip the breaker and cause a self-inflicted 30-second outage.'
+    },
+    {
+      index: 48,
+      id: 'system-design-048',
+      term: 'Retries with Exponential Backoff & Jitter',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'When transient errors occur (network blips, HTTP 503), clients retry with exponentially increasing delays (e.g., 100ms, 200ms, 400ms) capped at a maximum wait. Adding random jitter desynchronizes retries across thousands of clients so they do not slam a recovering server in synchronized waves.',
+      exampleLabel: 'Formula',
+      example: 'Full Jitter Formula:\n  cap = 10_000 ms, base = 100 ms\n  sleep = random(0, min(cap, base * 2^attempt))\nRetry ONLY idempotent operations and transient errors (429, 502, 503, 504)',
+      pitfall: 'Retrying non-idempotent POST requests without idempotency keys, or retrying HTTP 400/401/404 client errors that will never succeed.'
+    },
+    {
+      index: 49,
+      id: 'system-design-049',
+      term: 'Bulkhead Isolation',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Named after watertight ship compartments, bulkheads partition resources—thread pools, connection pools, queues, or compute clusters—by dependency or tenant. If one slow downstream API exhausts its dedicated pool, unrelated endpoints continue serving normally.',
+      exampleLabel: 'Architecture',
+      example: 'Shared Pool (Bad) : 100 threads -> Slow Recommendations API takes all 100 -> Checkout dies\nBulkhead (Good)   : Pool A (60 threads -> Checkout) | Pool B (20 threads -> Recs)\n                    Recs hangs -> Pool B saturates -> Checkout unaffected',
+      pitfall: 'Isolating thread pools per dependency while still sharing a single global database connection pool or CPU-starved container.'
+    },
+    {
+      index: 50,
+      id: 'system-design-050',
+      term: 'Timeouts & Deadline Propagation',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Every network call must enforce connect and read timeouts so stalled dependencies cannot hold resources forever. Deadline propagation passes the caller\'s remaining time budget (e.g., gRPC-Timeout) down the call chain so downstream services abort work the user has already abandoned.',
+      exampleLabel: 'Architecture',
+      example: 'Edge Budget: 500 ms remaining\n  -> Service A spends 120 ms -> forwards deadline 380 ms to Service B\n  -> Service B spends 400 ms -> deadline expired -> skips calling Service C',
+      pitfall: 'Setting downstream timeouts longer than upstream timeouts (e.g., Gateway=2s, Service=10s), wasting compute finishing requests the gateway already failed.'
+    },
+    {
+      index: 51,
+      id: 'system-design-051',
+      term: 'Health Checks (Liveness, Readiness, Startup Probes)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Orchestrators use startup probes to wait for slow initialization, readiness probes to decide whether a pod should receive load-balancer traffic, and liveness probes to restart deadlocked processes. Separating liveness from readiness prevents cascading restarts during dependency blips.',
+      exampleLabel: 'HTTP',
+      example: 'GET /healthz/live  -> 200 OK (process event loop alive; NO DB checks!)\nGET /healthz/ready -> 200 OK (caches warm, DB pool reachable, not draining)\nFailed readiness   -> removed from LB | Failed liveness -> container restarted',
+      pitfall: 'Checking external database or third-party API health inside a liveness probe—a brief DB hiccup causes Kubernetes to kill and restart your entire fleet simultaneously.'
+    },
+    {
+      index: 52,
+      id: 'system-design-052',
+      term: 'Graceful Shutdown & Connection Draining',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'During deploys or scale-down, an instance receives SIGTERM, marks itself unready so the load balancer stops sending new traffic, waits for in-flight requests to complete within a grace period, flushes buffers/pools, and exits cleanly. Connection draining prevents 502 Bad Gateway spikes on every release.',
+      exampleLabel: 'Architecture',
+      example: 't=0s : SIGTERM received -> /ready returns 503\nt=5s : LB finishes deregistering endpoint (propagates across proxies)\nt=12s: All in-flight HTTP requests finish -> close DB pools -> exit(0)',
+      pitfall: 'Closing the HTTP listener the instant SIGTERM arrives before the load balancer has finished removing the pod from its target group, causing race-condition 502s.'
+    },
+    {
+      index: 53,
+      id: 'system-design-053',
+      term: 'Transactional Outbox Pattern',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Solves the dual-write problem between a database and a message broker by inserting domain state changes and an outbox event row inside the same local ACID transaction. A background relay (or CDC connector) then reads the outbox table and publishes events to the broker with at-least-once guarantees.',
+      exampleLabel: 'SQL',
+      example: 'BEGIN;\n  INSERT INTO orders (id, status) VALUES (901, \'CREATED\');\n  INSERT INTO outbox (event_type, payload) VALUES (\'OrderCreated\', \'{"id":901}\');\nCOMMIT;\n-- Relay worker polls outbox -> publishes to Kafka -> marks sent',
+      pitfall: 'Writing to Postgres and then calling Kafka.publish() directly in application code—if the process crashes between the two calls, the event is lost forever.'
+    },
+    {
+      index: 54,
+      id: 'system-design-054',
+      term: 'Change Data Capture (CDC)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'CDC streams row-level inserts, updates, and deletes directly from a database\'s transaction log (Postgres WAL, MySQL binlog) into an event bus like Kafka via connectors such as Debezium. It decouples search indexes, caches, and data warehouses from application write paths with minimal DB overhead.',
+      exampleLabel: 'Architecture',
+      example: 'App -> Primary DB (WAL) -> Debezium CDC -> Kafka Topic -> Search Indexer\n                                                       -> Cache Invalidator\n                                                       -> Warehouse Loader',
+      pitfall: 'Exposing raw internal database table schemas as public CDC events, tightly coupling downstream consumers to every internal column rename or migration.'
+    },
+    {
+      index: 55,
+      id: 'system-design-055',
+      term: 'Saga Pattern (Orchestration vs. Choreography)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'A Saga coordinates a multi-service business workflow as a sequence of local ACID transactions where each step publishes an event or responds to a central orchestrator. If a later step fails, the saga executes compensating transactions to semantically undo prior steps rather than holding distributed locks.',
+      exampleLabel: 'Architecture',
+      example: 'Happy Path : Reserve Inventory -> Charge Card -> Confirm Shipment\nFailure    : Charge Card FAILS -> Compensate: Release Inventory -> Mark Order Failed\nOrchestration: Central state machine | Choreography: Services react to events',
+      pitfall: 'Assuming compensating transactions can always cleanly "undo" reality (e.g., an already-sent email or settled wire transfer) and forgetting isolation anomalies (dirty reads) mid-saga.'
+    },
+    {
+      index: 56,
+      id: 'system-design-056',
+      term: 'CQRS (Command Query Responsibility Segregation)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'CQRS separates the write model (optimized for validation, invariants, and normalized transactions) from one or more read models (denormalized projections optimized for fast queries). Updates flow asynchronously from the write store to read projections via events or CDC.',
+      exampleLabel: 'Architecture',
+      example: 'Command: POST /orders -> Write Service -> Postgres (normalized ACID)\n                           | (async event)\nQuery  : GET /orders  -> Read Service  <- Elasticsearch / Read-Optimized View',
+      pitfall: 'Applying CQRS globally to simple CRUD services, doubling infrastructure complexity and introducing eventual consistency bugs where a single database would suffice.'
+    },
+    {
+      index: 57,
+      id: 'system-design-057',
+      term: 'Event Sourcing',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Instead of mutating current state in place, Event Sourcing persists every state transition as an immutable sequence of domain events in an append-only log. Current state is reconstructed by replaying events from the beginning or from periodic snapshots, providing a complete audit trail and time-travel debugging.',
+      exampleLabel: 'Architecture',
+      example: 'Account #42 Event Stream:\n  1. AccountOpened { balance: 0 }\n  2. MoneyDeposited { amount: 500 }\n  3. MoneyWithdrawn { amount: 120 }\nDerived Current State -> balance: 380 (snapshot every 100 events)',
+      pitfall: 'Underestimating schema evolution—old events live forever in the log, requiring upcasters, versioning, and careful GDPR erasure strategies (crypto-shredding).'
+    },
+    {
+      index: 58,
+      id: 'system-design-058',
+      term: 'Service Discovery & Client-Side Load Balancing',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'In dynamic container environments where pod IPs constantly churn, a service registry (Kubernetes Endpoints, Consul, Eureka) tracks healthy instances. With client-side load balancing (or a service mesh sidecar like Envoy), callers fetch the live endpoint list and route directly without an extra proxy hop.',
+      exampleLabel: 'Architecture',
+      example: 'Registry (K8s/Consul) <-- watches endpoints -- Client / Envoy Sidecar\nClient picks healthy pod directly using P2C/EWMA -> Pod 10.0.4.18:8080',
+      pitfall: 'Letting stale endpoint caches linger when a pod terminates, or creating a control-plane bottleneck by having thousands of clients aggressively poll the registry.'
+    },
+    {
+      index: 59,
+      id: 'system-design-059',
+      term: 'Distributed Tracing & Context Propagation',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Distributed tracing tracks a single user request across dozens of microservices by propagating a W3C traceparent header (Trace ID and Parent Span ID) across HTTP, gRPC, and queue boundaries. It visualizes the critical path so engineers pinpoint which downstream hop caused a p99 spike.',
+      exampleLabel: 'HTTP',
+      example: 'Header: traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\nTrace Tree:\n  [API Gateway 140ms]\n    |-- [Auth Service 12ms]\n    +-- [Order Service 122ms] -> [Postgres Query 108ms]',
+      pitfall: 'Sampling 100% of traces at high QPS (exploding observability bills) or using head-based 1% random sampling that drops the exact rare error traces you need.'
+    },
+    {
+      index: 60,
+      id: 'system-design-060',
+      term: 'Zero-Downtime Deployments (Blue/Green, Canary, Rolling)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Safe rollout strategies upgrade production without dropping traffic: Rolling updates replace pods incrementally; Blue/Green runs a full parallel environment and flips traffic atomically; Canary routes 1-5% of live traffic to the new version and promotes only if error and latency SLOs hold.',
+      exampleLabel: 'Architecture',
+      example: 'Canary Rollout:\n  v1 (95% traffic) + v2 (5% traffic) -> Compare p99 & 5xx for 15 min\n  Healthy -> 25% -> 50% -> 100% | Regression -> Auto-rollback to v1 in < 30s',
+      pitfall: 'Running destructive database schema migrations (e.g., DROP COLUMN or RENAME) in the same deploy as code changes—always use expand-and-contract migrations so old and new versions coexist.'
+    },
+
+    // =========================================================================
+    // TIER 4: INTERNALS & EDGE CASES (#061 - #080)
+    // =========================================================================
   ]
 };
