@@ -2,6 +2,8 @@
 
 A self-contained, zero-backend interactive HTML learning reference covering **500 essential engineering concepts** across **5 core technology tracks** (100 progressive terms per track).
 
+**Live Site (GitHub Pages):** https://eslam-amin.github.io/tech-docs/
+
 ## Technology Tracks
 
 | Track | Page | Terms | Focus |
