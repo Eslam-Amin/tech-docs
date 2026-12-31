@@ -190,4 +190,240 @@
     renderOverview();
   }
 
+  // --------------------------------------------------------------------------
+  // Track Page Renderer (golang.html, docker.html, etc.)
+  // --------------------------------------------------------------------------
+  function initTrackPage(trackId) {
+    const track = (window.GLOSSARY_TRACKS || {})[trackId];
+    const root = document.getElementById('glossary-root');
+    if (!track || !root) return;
+
+    const understood = loadUnderstoodSet();
+    let activeTier = 'all';
+    let searchQuery = '';
+    let hideUnderstood = false;
+
+    const titleEl = document.getElementById('track-title');
+    const taglineEl = document.getElementById('track-tagline');
+    const tierFiltersEl = document.getElementById('tier-filters');
+    const jumpBarEl = document.getElementById('jump-bar');
+    const searchInput = document.getElementById('search-input');
+    const hideToggle = document.getElementById('hide-understood-toggle');
+    const resetTrackBtn = document.getElementById('reset-track-progress');
+    const resultsCountEl = document.getElementById('results-count');
+
+    if (titleEl) titleEl.textContent = track.title;
+    if (taglineEl) taglineEl.textContent = track.tagline;
+
+    // Build Tier Filter Buttons
+    if (tierFiltersEl) {
+      const allBtn =
+        '<button type="button" class="tier-filter-btn is-active" data-tier="all">All (' +
+        track.terms.length +
+        ')</button>';
+      const tierBtns = track.tiers
+        .map(function (t) {
+          return (
+            '<button type="button" class="tier-filter-btn" data-tier="' +
+            t.number +
+            '">' +
+            t.number +
+            '. ' +
+            escapeHtml(t.level) +
+            '</button>'
+          );
+        })
+        .join('');
+      tierFiltersEl.innerHTML = allBtn + tierBtns;
+
+      tierFiltersEl.addEventListener('click', function (e) {
+        const btn = e.target.closest('.tier-filter-btn');
+        if (!btn) return;
+        activeTier = btn.getAttribute('data-tier') || 'all';
+        const buttons = tierFiltersEl.querySelectorAll('.tier-filter-btn');
+        for (let i = 0; i < buttons.length; i++) {
+          buttons[i].classList.toggle('is-active', buttons[i] === btn);
+        }
+        renderTrack();
+      });
+    }
+
+    // Build Jump-to-Tier Anchor Bar
+    if (jumpBarEl) {
+      const links = track.tiers
+        .map(function (t) {
+          return (
+            '<a href="#' +
+            escapeHtml(t.id) +
+            '">T' +
+            t.number +
+            ': ' +
+            escapeHtml(t.level) +
+            ' (' +
+            escapeHtml(t.range) +
+            ')</a>'
+          );
+        })
+        .join('');
+      jumpBarEl.innerHTML = '<span class="jump-label">Jump to tier:</span>' + links;
+    }
+
+    function updateProgressUI() {
+      const total = track.terms.length;
+      let done = 0;
+      for (let i = 0; i < total; i++) {
+        if (understood.has(track.terms[i].id)) done++;
+      }
+      const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+
+      const countEl = document.getElementById('track-progress-count');
+      const pctEl = document.getElementById('track-progress-pct');
+      const fillEl = document.getElementById('track-progress-fill');
+      const navPill = document.getElementById('nav-progress-pill');
+
+      if (countEl) countEl.textContent = done + ' / ' + total + ' understood';
+      if (pctEl) pctEl.textContent = pct + '%';
+      if (fillEl) {
+        fillEl.style.width = pct + '%';
+        fillEl.classList.toggle('is-complete', pct === 100 && total > 0);
+      }
+      if (navPill) navPill.textContent = done + ' / ' + total;
+
+      // Update per-tier badges if rendered
+      for (let t = 0; t < track.tiers.length; t++) {
+        const tierNum = track.tiers[t].number;
+        const badge = document.getElementById('tier-progress-' + tierNum);
+        if (!badge) continue;
+        let tierTotal = 0;
+        let tierDone = 0;
+        for (let k = 0; k < track.terms.length; k++) {
+          if (track.terms[k].tier === tierNum) {
+            tierTotal++;
+            if (understood.has(track.terms[k].id)) tierDone++;
+          }
+        }
+        badge.textContent = tierDone + ' / ' + tierTotal + ' understood';
+      }
+    }
+
+    function matchesFilters(item) {
+      if (activeTier !== 'all' && String(item.tier) !== String(activeTier)) {
+        return false;
+      }
+      if (hideUnderstood && understood.has(item.id)) {
+        return false;
+      }
+      if (searchQuery) {
+        const q = searchQuery;
+        const idxStr = padIndex(item.index).toLowerCase();
+        const haystack = (
+          idxStr + ' ' +
+          item.term + ' ' +
+          item.difficulty + ' ' +
+          item.definition + ' ' +
+          item.example + ' ' +
+          item.pitfall
+        ).toLowerCase();
+        if (haystack.indexOf(q) === -1) return false;
+      }
+      return true;
+    }
+
+    function renderTermCard(item) {
+      const isDone = understood.has(item.id);
+      const checkedAttr = isDone ? ' checked' : '';
+      const doneClass = isDone ? ' is-understood' : '';
+      const checkId = 'chk-' + item.id;
+
+      return (
+        '<article class="term-card' + doneClass + '" data-term-id="' + escapeHtml(item.id) + '">' +
+          '<div class="term-card-header">' +
+            '<div class="term-title-group">' +
+              '<div class="term-meta-row">' +
+                '<span class="term-index">' + padIndex(item.index) + '</span>' +
+                '<span class="difficulty-badge difficulty-tier-' + item.tier + '">' +
+                  escapeHtml(item.difficulty) +
+                '</span>' +
+              '</div>' +
+              '<h3 class="term-name">' + escapeHtml(item.term) + '</h3>' +
+            '</div>' +
+            '<label class="understood-control" for="' + escapeHtml(checkId) + '">' +
+              '<input class="understood-checkbox" type="checkbox" id="' + escapeHtml(checkId) + '" data-term-id="' + escapeHtml(item.id) + '"' + checkedAttr + '>' +
+              '<span>Understood</span>' +
+            '</label>' +
+          '</div>' +
+          '<p class="term-definition">' + escapeHtml(item.definition) + '</p>' +
+          '<div class="term-example">' +
+            '<div class="term-example-label"><span>' + escapeHtml(item.exampleLabel || 'Example') + '</span></div>' +
+            '<pre><code>' + escapeHtml(item.example) + '</code></pre>' +
+          '</div>' +
+          '<div class="term-pitfall">' +
+            '<span class="term-pitfall-label">Watch out for:</span>' +
+            escapeHtml(item.pitfall) +
+          '</div>' +
+        '</article>'
+      );
+    }
+
+    function renderTrack() {
+      const filtered = track.terms.filter(matchesFilters);
+
+      if (resultsCountEl) {
+        resultsCountEl.textContent = 'Showing ' + filtered.length + ' of ' + track.terms.length + ' terms';
+      }
+
+      if (filtered.length === 0) {
+        root.innerHTML =
+          '<div class="empty-state">' +
+            '<h3>No matching terms</h3>' +
+            '<p>Try clearing your search filter or switching back to all difficulty tiers.</p>' +
+          '</div>';
+        updateProgressUI();
+        return;
+      }
+
+      const sectionsHtml = track.tiers
+        .map(function (tier) {
+          const tierTerms = filtered.filter(function (item) {
+            return item.tier === tier.number;
+          });
+          if (tierTerms.length === 0) return '';
+
+          const cards = tierTerms.map(renderTermCard).join('');
+
+          return (
+            '<section class="tier-section" id="' + escapeHtml(tier.id) + '" aria-labelledby="heading-' + escapeHtml(tier.id) + '">' +
+              '<div class="tier-header-card">' +
+                '<div class="tier-header-top">' +
+                  '<span class="tier-eyebrow">Tier 0' + tier.number + ' &middot; ' + escapeHtml(tier.level) + ' &middot; ' + escapeHtml(tier.range) + '</span>' +
+                  '<span class="tier-progress-badge" id="tier-progress-' + tier.number + '">0 / 20 understood</span>' +
+                '</div>' +
+                '<h2 class="tier-title" id="heading-' + escapeHtml(tier.id) + '">' + escapeHtml(tier.title) + '</h2>' +
+                '<p class="tier-summary">' + escapeHtml(tier.summary) + '</p>' +
+                '<div class="tier-bridge-grid">' +
+                  '<div class="bridge-box">' +
+                    '<span class="bridge-label">Prerequisites</span>' +
+                    '<p class="bridge-text">' + escapeHtml(tier.prerequisites) + '</p>' +
+                  '</div>' +
+                  '<div class="bridge-box">' +
+                    '<span class="bridge-label">Next Step</span>' +
+                    '<p class="bridge-text">' + escapeHtml(tier.nextStep) + '</p>' +
+                  '</div>' +
+                  '<div class="bridge-box">' +
+                    '<span class="bridge-label">Cross-Track Connection</span>' +
+                    '<p class="bridge-text">' + escapeHtml(tier.crossTrack) + '</p>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="terms-grid">' + cards + '</div>' +
+            '</section>'
+          );
+        })
+        .join('');
+
+      root.innerHTML = sectionsHtml;
+      updateProgressUI();
+    }
+
+  }
 })();
