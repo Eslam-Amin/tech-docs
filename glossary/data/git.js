@@ -962,5 +962,225 @@ window.GLOSSARY_TRACKS['git'] = {
     // =========================================================================
     // TIER 5: Scale & Distributed Trade-offs (#081–#100)
     // =========================================================================
+    {
+      index: 81,
+      id: 'git-081',
+      term: 'Shallow Clone (--depth)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'A shallow clone (`git clone --depth 1`) downloads only the latest `N` commits of a branch rather than the entire history, cutting CI checkout time and disk usage from minutes to seconds. Add `--single-branch` to avoid fetching other branches.',
+      exampleLabel: 'Git CLI',
+      example: 'git clone --depth 1 --single-branch --branch main https://github.com/org/app.git\n# Expand history later if needed:\ngit fetch --unshallow',
+      pitfall: 'Running `git describe`, `git merge-base`, or Sonar/linter diff checks in a `--depth 1` CI runner fails when the base commit is outside the shallow boundary.'
+    },
+    {
+      index: 82,
+      id: 'git-082',
+      term: 'Partial Clone (--filter=blob:none)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Partial clone downloads the full commit and tree graph immediately while omitting file blobs (`--filter=blob:none`, blobless) or trees (`--filter=tree:0`, treeless) until they are actually needed. Blobless clones keep `git log` fast locally while avoiding gigabytes of historical file payloads.',
+      exampleLabel: 'Git CLI',
+      example: 'git clone --filter=blob:none https://github.com/org/monorepo.git\n# For ephemeral CI builds:\ngit clone --filter=tree:0 --no-checkout https://github.com/org/monorepo.git',
+      pitfall: 'Running `git log -S` or `git grep` across history in a blobless clone triggers thousands of on-demand network fetches unless scoped to a path or recent range.'
+    },
+    {
+      index: 83,
+      id: 'git-083',
+      term: 'Promisor Remote',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'A promisor remote is the server configured to lazily supply missing objects omitted during a partial clone. Git marks packfiles from a promisor remote with a `.promisor` file so `git fsck` and `git gc` know missing referenced objects can be fetched on demand.',
+      exampleLabel: 'Git Config',
+      example: '# .git/config in a partial clone\n[remote "origin"]\n  promisor = true\n  partialclonefilter = blob:none',
+      pitfall: 'Going offline with a partial clone breaks operations that touch uncached historical blobs because the promisor remote is unreachable.'
+    },
+    {
+      index: 84,
+      id: 'git-084',
+      term: 'Sparse Checkout (Cone Mode)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Sparse checkout populates your working tree with only the specific directories you need in a monorepo, leaving everything else absent from disk. Cone mode (`--cone`) restricts patterns to directory prefixes rather than arbitrary globs, enabling O(1) path matching.',
+      exampleLabel: 'Git CLI',
+      example: 'git clone --filter=blob:none --sparse https://github.com/org/monorepo.git\ncd monorepo\ngit sparse-checkout set --cone services/billing libs/auth',
+      pitfall: 'Using non-cone gitignore-style patterns disables the sparse index optimization and forces Git to evaluate expensive regexes against every tracked path.'
+    },
+    {
+      index: 85,
+      id: 'git-085',
+      term: 'Sparse Index',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Sparse index (`index.sparse = true`) collapses out-of-cone directories in `.git/index` into single tree entries instead of listing every file inside them. In a 1M-file monorepo, this shrinks the index from hundreds of megabytes to a few kilobytes, keeping `git status` sub-second.',
+      exampleLabel: 'Git CLI',
+      example: 'git sparse-checkout init --cone --sparse-index\ngit config index.sparse true\ngit status',
+      pitfall: 'Running third-party Git wrappers or old Git versions that do not understand sparse index entries forces Git to expand the full index back onto disk.'
+    },
+    {
+      index: 86,
+      id: 'git-086',
+      term: 'FSMonitor & Untracked Cache',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Git\'s built-in FSMonitor daemon (`core.fsmonitor = true`) subscribes to OS filesystem events so `git status` only inspects files that actually changed instead of calling `lstat()` across the entire working tree. Paired with `core.untrackedCache`, status stays fast on huge trees.',
+      exampleLabel: 'Git Config',
+      example: 'git config core.fsmonitor true\ngit config core.untrackedCache true\ngit fsmonitor--daemon status',
+      pitfall: 'Enabling FSMonitor on network-mounted filesystems (NFS/SMB) or inside minimal containers without OS watch support can silently miss changes or fail to start.'
+    },
+    {
+      index: 87,
+      id: 'git-087',
+      term: 'Background Maintenance (git maintenance)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: '`git maintenance start` schedules periodic OS background tasks (hourly prefetch, daily commit-graph and loose-object packing, weekly incremental repack) so repositories stay fast without ever pausing your terminal for a foreground `git gc`.',
+      exampleLabel: 'Git CLI',
+      example: 'git maintenance start\ngit maintenance run --task=commit-graph\ngit config --global --get-all maintenance.repo',
+      pitfall: 'Background `prefetch` updates refs under `refs/prefetch/` rather than `refs/remotes/origin/`, so you still run `git fetch` to advance remote-tracking branches (which then completes almost instantly).'
+    },
+    {
+      index: 88,
+      id: 'git-088',
+      term: 'Scalar CLI',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Scalar is a companion CLI bundled with modern Git that configures all monorepo scaling features in a single command: partial clone (`blob:none`), cone-mode sparse checkout, sparse index, FSMonitor, commit-graph, and background maintenance.',
+      exampleLabel: 'Git CLI',
+      example: 'scalar clone https://github.com/org/monorepo.git\ncd monorepo/src\ngit sparse-checkout add services/orders\nscalar diagnose',
+      pitfall: 'Assuming Scalar requires a proprietary server—Scalar works with any standard Git host that supports Wire Protocol v2 and partial clone.'
+    },
+    {
+      index: 89,
+      id: 'git-089',
+      term: 'Git LFS (Large File Storage)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Git LFS replaces large binary assets (ML weights, media, datasets) in the Git object database with tiny text pointer files while storing the actual binary blobs on an external LFS server. Clean/smudge filters transparently swap pointers for binaries on checkout.',
+      exampleLabel: 'Git CLI',
+      example: 'git lfs install\ngit lfs track "*.onnx" "*.parquet"\ngit add .gitattributes model.onnx',
+      pitfall: 'Tracking a file type in LFS *after* large binaries were already committed does not shrink existing history; you must migrate history with `git lfs migrate import`.'
+    },
+    {
+      index: 90,
+      id: 'git-090',
+      term: 'History Rewriting (git-filter-repo)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: '`git-filter-repo` is the modern, fast replacement for `git filter-branch` used to purge leaked secrets, strip oversized binaries, or split a subdirectory into its own repository with full history preserved.',
+      exampleLabel: 'Git CLI',
+      example: 'git filter-repo --invert-paths --path secrets/prod.key\n# Or extract a service into a standalone repo:\ngit filter-repo --subdirectory-filter services/billing/',
+      pitfall: 'Purging a secret from Git history is never sufficient on its own—rotate and revoke the exposed credential immediately, and assume forks or CI caches already fetched it.'
+    },
+    {
+      index: 91,
+      id: 'git-091',
+      term: 'Commit & Tag Signing (GPG / SSH)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Cryptographic signing embeds a GPG, SSH, or X.509 signature inside commit and annotated tag objects so consumers can verify author authenticity independently of spoofable `user.name` / `user.email` headers. SSH signing (`gpg.format = ssh`) eliminates GPG keyring overhead.',
+      exampleLabel: 'Git Config',
+      example: 'git config --global gpg.format ssh\ngit config --global user.signingkey ~/.ssh/id_ed25519.pub\ngit config --global commit.gpgsign true\ngit config --global tag.gpgsign true',
+      pitfall: 'Unsigned commits can impersonate any teammate\'s email trivially; enforce signature verification on release tags and protected branches in CI.'
+    },
+    {
+      index: 92,
+      id: 'git-092',
+      term: 'allowedSignersFile Verification',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'When using SSH commit signing, `gpg.ssh.allowedSignersFile` maps trusted email principals to their public SSH keys so `git log --show-signature` and `git verify-commit` can cryptographically validate signatures locally and in CI.',
+      exampleLabel: 'Git Config',
+      example: '# ~/.ssh/allowed_signers\nalice@company.com namespaces="git" ssh-ed25519 AAAAC3Nza...\n\ngit config gpg.ssh.allowedSignersFile ~/.ssh/allowed_signers\ngit verify-tag v2.4.0',
+      pitfall: 'Checking only that a signature *exists* without pinning trusted keys in an `allowedSignersFile` lets any attacker sign commits with their own self-generated key.'
+    },
+    {
+      index: 93,
+      id: 'git-093',
+      term: 'Server-Side Hooks (pre-receive / update)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Server-side hooks execute on the remote Git host during a push: `pre-receive` inspects all ref updates atomically (rejecting the entire push on non-zero exit), while `update` runs once per branch. Unlike client hooks, they cannot be bypassed by contributors.',
+      exampleLabel: 'Plumbing',
+      example: '#!/usr/bin/env bash\n# hooks/pre-receive: block pushes containing .pem files\nwhile read oldrev newrev refname; do\n  git diff --name-only "$oldrev" "$newrev" | grep -q "\\.pem$" && exit 1\ndone',
+      pitfall: 'Running slow external API calls or full builds inside `pre-receive` blocks push connections and triggers client timeouts; keep server hooks fast and deterministic.'
+    },
+    {
+      index: 94,
+      id: 'git-094',
+      term: 'Branch Protection & Rulesets',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Branch protection and repository rulesets enforce server-side invariants on critical refs (`main`, `release/*`): blocking force pushes and deletions, requiring signed commits, enforcing linear history, and mandating passing CI status checks plus reviewer approvals.',
+      exampleLabel: 'Git Config',
+      example: '# Typical production ruleset for refs/heads/main:\n# - Restrict direct pushes (PR + merge queue only)\n# - Require 2 approvals + CODEOWNERS review\n# - Require signed commits + status checks',
+      pitfall: 'Protecting `main` while leaving `release/*` or `refs/tags/v*` unprotected allows an attacker or misconfigured script to overwrite release tags feeding production Docker builds.'
+    },
+    {
+      index: 95,
+      id: 'git-095',
+      term: 'CODEOWNERS Governance',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'A `CODEOWNERS` file maps directory and glob patterns to owning teams or individuals so pull requests touching sensitive paths (such as `infra/`, `auth/`, or `Dockerfile`) automatically require approval from the domain owners.',
+      exampleLabel: 'Git Config',
+      example: '# .github/CODEOWNERS\n*                  @org/platform-eng\n/services/billing/ @org/payments-team\n/migrations/       @org/dba-reviewers\nDockerfile         @org/security-eng',
+      pitfall: 'Assigning individual engineers instead of GitHub/GitLab teams in `CODEOWNERS` creates single points of failure whenever someone is on vacation or changes teams.'
+    },
+    {
+      index: 96,
+      id: 'git-096',
+      term: 'Bare & Mirror Repositories',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'A bare repository (`git init --bare`) contains only the `.git` database with no working tree, making it safe to receive pushes as a remote server. A mirror clone (`git clone --mirror`) is a bare repo configured to replicate every ref (branches, tags, notes) 1:1 for backups or host migrations.',
+      exampleLabel: 'Git CLI',
+      example: 'git clone --mirror git@old-host:org/repo.git\ncd repo.git\ngit push --mirror git@new-host:org/repo.git',
+      pitfall: 'Running `git push --mirror` to a repository that has read-only forge refs (like `refs/pull/*`) fails unless you prune or filter those refs first.'
+    },
+    {
+      index: 97,
+      id: 'git-097',
+      term: 'Git Bundle (git bundle)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: '`git bundle` packages objects and refs into a single self-contained binary file that acts as an offline remote for `clone` and `fetch`. Teams use bundles for air-gapped deployments, disaster recovery backups, and CDN-hosted clone acceleration (bundle URIs).',
+      exampleLabel: 'Git CLI',
+      example: 'git bundle create release-2.4.bundle main ^v2.3.0\ngit bundle verify release-2.4.bundle\ngit fetch release-2.4.bundle main:refs/heads/imported',
+      pitfall: 'Creating an incremental bundle without verifying that the target repo already has the prerequisite base commits causes `git bundle verify` to fail on the receiving side.'
+    },
+    {
+      index: 98,
+      id: 'git-098',
+      term: 'Secret Scanning & Push Protection',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Secret scanning inspects commits and diffs for API keys, private keys, and cloud tokens using high-entropy and provider-specific patterns. Push protection blocks leaked credentials at the remote before the commit ever enters shared history.',
+      exampleLabel: 'Git CLI',
+      example: '# Local pre-push check with gitleaks:\ngitleaks detect --source . --log-opts="origin/main..HEAD"',
+      pitfall: 'Assuming deleting a secret in a follow-up commit removes it—every prior commit remains reachable in the Git object database and visible to anyone who clones.'
+    },
+    {
+      index: 99,
+      id: 'git-099',
+      term: 'Transfer Integrity (transfer.fsckObjects)',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'Enabling `transfer.fsckObjects = true` (plus `fetch.fsckObjects` and `receive.fsckObjects`) forces Git to validate every incoming object\'s hash, tree sorting, and structural integrity during `fetch` and `push`, blocking malformed or maliciously crafted packfiles.',
+      exampleLabel: 'Git Config',
+      example: 'git config --global transfer.fsckObjects true\ngit config --global fetch.fsckObjects true\ngit config --global receive.fsckObjects true',
+      pitfall: 'Very old legacy repositories sometimes contain minor historical quirks (like invalid timezone offsets) that require targeted `fsck.<msg-id> = warn` overrides rather than disabling fsck globally.'
+    },
+    {
+      index: 100,
+      id: 'git-100',
+      term: 'Monorepo vs Polyrepo Trade-offs',
+      tier: 5,
+      difficulty: 'Scale',
+      definition: 'A monorepo co-locates multiple services and shared libraries in one Git repository for atomic cross-service refactors and unified tooling, while polyrepos isolate blast radius, permissions, and release cadences per service. Monorepos require investment in sparse checkout, affected-target CI, and build caching to stay fast.',
+      exampleLabel: 'Git CLI',
+      example: '# Inspect changed services in a monorepo for affected-target CI:\ngit diff --name-only origin/main...HEAD | cut -d/ -f1-2 | sort -u',
+      pitfall: 'Migrating to a monorepo without affected-target CI and sparse-checkout tooling turns every single-line change into a full-org rebuild and merge-queue bottleneck.'
+    }
   ]
 };
