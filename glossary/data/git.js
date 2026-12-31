@@ -290,5 +290,229 @@ window.GLOSSARY_TRACKS['git'] = {
     // =========================================================================
     // TIER 2: Core Mechanics (#021–#040)
     // =========================================================================
+    {
+      index: 21,
+      id: 'git-021',
+      term: 'Branch',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A branch is simply a lightweight, movable 41-byte file under `.git/refs/heads/` containing the commit hash of its tip. Creating or switching branches is near-instant because Git never copies source directories per branch.',
+      exampleLabel: 'Git CLI',
+      example: 'git branch -vv\ncat .git/refs/heads/main\ngit branch -d feat/old-cleanup',
+      pitfall: 'Using `git branch -D` (force delete) instead of `-d` skips the merged-check safeguard and can orphan unmerged commits until reflog expiry.'
+    },
+    {
+      index: 22,
+      id: 'git-022',
+      term: 'Detached HEAD',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A detached HEAD occurs when `.git/HEAD` points directly to a commit SHA rather than a branch ref, typically after checking out a tag, commit hash, or remote-tracking branch. You can inspect, build, and even commit there, but switching away leaves those commits unreachable by any branch.',
+      exampleLabel: 'Git CLI',
+      example: 'git switch --detach v1.8.0\n# If you made commits you want to keep:\ngit switch -c hotfix/v1.8.1',
+      pitfall: 'Switching back to `main` from a detached HEAD without creating a branch orphans your new commits, requiring `git reflog` recovery before garbage collection prunes them.'
+    },
+    {
+      index: 23,
+      id: 'git-023',
+      term: 'Switch (git switch)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: '`git switch` is the dedicated command for changing branches and creating new ones (`-c`), separating branch navigation from file restoration (`git restore`). Passing `git switch -` toggles back to your previous branch immediately.',
+      exampleLabel: 'Git CLI',
+      example: 'git switch -c feat/idempotency-key\ngit switch main\ngit switch -   # jump back to previous branch',
+      pitfall: 'Still using `git checkout` for everything invites accidental file overwrites when a branch name and a file path collide.'
+    },
+    {
+      index: 24,
+      id: 'git-024',
+      term: 'Fast-Forward Merge',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'When the target branch has no new commits since the feature branch diverged, Git performs a fast-forward merge by simply advancing the target branch pointer forward with zero merge commit. Use `--ff-only` to guarantee no accidental merge commits during pulls, or `--no-ff` to preserve feature-branch grouping.',
+      exampleLabel: 'Git CLI',
+      example: 'git switch main\ngit merge --ff-only feat/metrics\ngit merge --no-ff feat/metrics  # force merge commit',
+      pitfall: 'Leaving default merge behavior on `git pull` creates noisy "Merge branch \'main\' of ..." commits whenever local and remote histories diverge.'
+    },
+    {
+      index: 25,
+      id: 'git-025',
+      term: 'Three-Way Merge (Merge Commit)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'When two branches have diverged, Git locates their common ancestor (the merge base) and combines changes from both tips relative to that base into a new merge commit with two parents. Modern Git uses the `ort` (Ostensibly Recursive\'s Twin) merge strategy for faster, cleaner rename handling.',
+      exampleLabel: 'Git CLI',
+      example: 'git merge-base main feat/payments\ngit merge feat/payments\ngit log --merges -n 5',
+      pitfall: 'Reverting a merge commit later requires specifying `-m 1` (the mainline parent), and re-merging the same branch afterward will silently omit previously reverted changes unless you revert the revert.'
+    },
+    {
+      index: 26,
+      id: 'git-026',
+      term: 'Merge Conflict & Conflict Markers',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A merge conflict occurs when both sides modify the same lines (or one side deletes a file the other modifies) and Git cannot auto-resolve the intent. Git pauses the merge, writes `<<<<<<<`, `=======`, and `>>>>>>>` markers into affected files, and waits for you to resolve, `git add`, and commit.',
+      exampleLabel: 'Git CLI',
+      example: 'git status --short | grep "^UU"\n# Edit file to resolve markers, then:\ngit add src/config.go\ngit merge --continue   # or git merge --abort',
+      pitfall: 'Staging a file without removing every conflict marker commits broken syntax straight into the codebase; run tests or `git diff --check` before continuing.'
+    },
+    {
+      index: 27,
+      id: 'git-027',
+      term: 'Squash Merge',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A squash merge (`git merge --squash`) collapses all changes from a feature branch into staged edits on the target branch so they land as a single clean commit without a second parent pointer. It keeps `main` linear and readable while letting developers commit freely on feature branches.',
+      exampleLabel: 'Git CLI',
+      example: 'git switch main\ngit merge --squash feat/cache-layer\ngit commit -m "Add Redis read-through cache (#412)"',
+      pitfall: 'Continuing to work on a feature branch after it was squash-merged into `main` causes duplicate conflicts on the next merge because Git sees no shared merge parent.'
+    },
+    {
+      index: 28,
+      id: 'git-028',
+      term: 'Remote',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A remote is a named alias (commonly `origin` or `upstream`) stored in `.git/config` that maps to a URL and refspecs for fetching and pushing objects. Repositories can configure multiple remotes, such as a fork (`origin`) and the canonical repo (`upstream`).',
+      exampleLabel: 'Git CLI',
+      example: 'git remote -v\ngit remote add upstream git@github.com:org/service.git\ngit remote set-url origin git@github.com:me/service.git',
+      pitfall: 'Cloning over HTTPS when your team enforces SSH keys or hardware tokens causes repeated credential failures; inspect `git remote -v` to verify the transport protocol.'
+    },
+    {
+      index: 29,
+      id: 'git-029',
+      term: 'Remote-Tracking Branch',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A remote-tracking branch (such as `refs/remotes/origin/main`) is a read-only local cache recording where a branch pointed on the remote during your last `git fetch`. It lets you diff, log, and merge against remote state offline.',
+      exampleLabel: 'Git CLI',
+      example: 'git fetch --prune origin\ngit branch -r\ngit log HEAD..origin/main --oneline',
+      pitfall: 'Forgetting to run `git fetch` first and comparing against a stale `origin/main` gives a false sense that your branch is up to date.'
+    },
+    {
+      index: 30,
+      id: 'git-030',
+      term: 'Upstream Branch',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'An upstream branch links a local branch to a corresponding remote-tracking branch so `git status`, `git pull`, and `git push` know the target without extra arguments. Set it once with `git push -u` or `git branch --set-upstream-to`.',
+      exampleLabel: 'Git CLI',
+      example: 'git push -u origin feat/oauth-pkce\ngit branch --set-upstream-to=origin/main main\ngit status -sb',
+      pitfall: 'Tracking `origin/main` directly from a feature branch can cause an accidental push straight to `main` if `push.default` is misconfigured; enable `push.autoSetupRemote = true` instead.'
+    },
+    {
+      index: 31,
+      id: 'git-031',
+      term: 'Fetch (git fetch)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: '`git fetch` downloads new objects and updates remote-tracking refs from a remote repository without modifying your working tree or local branches. It is completely safe to run at any time to inspect incoming changes before integrating them.',
+      exampleLabel: 'Git CLI',
+      example: 'git fetch origin --prune\ngit diff main...origin/main --stat',
+      pitfall: 'Running `git fetch` without `--prune` (or `fetch.prune = true`) leaves dead `origin/*` refs around forever after branches are deleted on the server.'
+    },
+    {
+      index: 32,
+      id: 'git-032',
+      term: 'Pull (git pull)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: '`git pull` is a two-step shorthand that runs `git fetch` followed by either `git merge` or `git rebase` into the current branch. Configuring `pull.ff = only` or `pull.rebase = true` makes integration explicit and predictable.',
+      exampleLabel: 'Git Config',
+      example: 'git config --global pull.ff only\n# Or rebase local commits on top of upstream:\ngit pull --rebase origin main',
+      pitfall: 'Running `git pull` on a dirty working tree without `--autostash` either aborts mid-integration or tangles uncommitted edits into merge conflict resolution.'
+    },
+    {
+      index: 33,
+      id: 'git-033',
+      term: 'Push (git push)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: '`git push` uploads local commit objects missing from the remote and updates the target remote refs. By default, Git rejects non-fast-forward pushes so you cannot silently overwrite another engineer\'s commits.',
+      exampleLabel: 'Git CLI',
+      example: 'git push origin feat/rate-limit\ngit push origin --delete feat/old-branch\ngit push origin v2.1.0',
+      pitfall: 'Running `git push --tags` pushes every local scratch tag in your repo; push specific release tags explicitly or use `--follow-tags` for annotated tags only.'
+    },
+    {
+      index: 34,
+      id: 'git-034',
+      term: 'Refspec',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A refspec (`[+]<src>:<dst>`) maps source references to destination references during `fetch` and `push`. The optional leading `+` allows non-fast-forward updates, while an empty `<src>` (`:branch`) deletes the destination ref.',
+      exampleLabel: 'Git Config',
+      example: '# Default fetch refspec in .git/config\nfetch = +refs/heads/*:refs/remotes/origin/*\n# Fetch a GitHub PR locally:\ngit fetch origin pull/412/head:pr-412',
+      pitfall: 'Misreading `<src>:<dst>` order during a push can accidentally push a local branch onto `main` or delete a remote branch if `<src>` is left blank.'
+    },
+    {
+      index: 35,
+      id: 'git-035',
+      term: 'Lightweight vs Annotated Tag',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'A lightweight tag is just a static ref pointing to a commit SHA, whereas an annotated tag (`-a`) is a full Git object storing tagger identity, timestamp, release notes, and an optional cryptographic signature. Always use annotated tags for releases and deployments.',
+      exampleLabel: 'Git CLI',
+      example: 'git tag -a v1.12.0 -m "Release v1.12.0: gRPC keepalive"\ngit push origin v1.12.0\ngit describe --tags --always',
+      pitfall: 'Commands like `git describe` and `git push --follow-tags` ignore lightweight tags by default, breaking automated version derivation in CI.'
+    },
+    {
+      index: 36,
+      id: 'git-036',
+      term: 'Ancestor Syntax (~ vs ^)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'Tilde (`~N`) walks backward `N` generations strictly along the first-parent chain, while caret (`^N`) selects the `N`th immediate parent of a merge commit. `HEAD~1` and `HEAD^1` are identical, but `HEAD^2` jumps into the merged feature branch.',
+      exampleLabel: 'Git CLI',
+      example: 'git show HEAD~3      # 3 commits back along first parent\ngit show HEAD^2      # 2nd parent of a merge commit\ngit show HEAD~1^2~2  # combined traversal',
+      pitfall: 'Confusing `HEAD^2` (second parent of a merge) with `HEAD~2` (grandparent commit) inspects the wrong commit entirely on non-linear histories.'
+    },
+    {
+      index: 37,
+      id: 'git-037',
+      term: 'Revision Ranges (.. vs ...)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'In `git log`, `A..B` lists commits reachable from `B` but not `A`, while `A...B` lists commits reachable from either `A` or `B` excluding their shared ancestry. In `git diff`, `A...B` has a distinct meaning: it diffs `B` against the merge-base of `A` and `B` (exactly what a pull request shows).',
+      exampleLabel: 'Git CLI',
+      example: 'git log main..HEAD --oneline   # commits unique to branch\ngit diff main...HEAD           # PR diff since merge-base\ngit log --left-right main...HEAD',
+      pitfall: 'Running `git diff main..HEAD` instead of `main...HEAD` includes every new commit on `main` as reverse deletions, confusing code review.'
+    },
+    {
+      index: 38,
+      id: 'git-038',
+      term: 'Reset (--soft, --mixed, --hard)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: '`git reset` moves the current branch pointer to a target commit and optionally updates the index and working tree. `--soft` preserves both staged and working changes, `--mixed` (default) unstages changes into the working tree, and `--hard` discards both index and working-tree edits.',
+      exampleLabel: 'Git CLI',
+      example: 'git reset --soft HEAD~2   # combine last 2 commits into staged edits\ngit reset --mixed HEAD~1  # undo commit and unstage\ngit reset --hard origin/main',
+      pitfall: 'Running `git reset --hard` permanently destroys uncommitted working-tree changes that were never staged or committed, since the reflog only tracks commits.'
+    },
+    {
+      index: 39,
+      id: 'git-039',
+      term: 'Revert (git revert)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: '`git revert` creates a new commit that applies the inverse diff of one or more past commits, safely undoing bad changes on shared branches without rewriting history. Use `-m 1` when reverting a merge commit to specify the mainline parent.',
+      exampleLabel: 'Git CLI',
+      example: 'git revert a1b2c3d\ngit revert -m 1 <merge-sha>\ngit revert --no-commit HEAD~3..HEAD',
+      pitfall: 'Using `git reset` instead of `git revert` on `main` breaks every downstream clone and CI build; always revert on public branches.'
+    },
+    {
+      index: 40,
+      id: 'git-040',
+      term: 'Reflog (git reflog)',
+      tier: 2,
+      difficulty: 'Core Mechanics',
+      definition: 'The reflog is a local, append-only journal of every position `HEAD` and branch refs have pointed to over the last 30-90 days. It is your primary safety net for recovering commits after a bad reset, rebase, or branch deletion.',
+      exampleLabel: 'Git CLI',
+      example: 'git reflog -n 10\n# Recover state from before a bad rebase:\ngit reset --hard HEAD@{3}',
+      pitfall: 'Reflogs are strictly local and never pushed to remotes—and they only record committed states, never uncommitted working-tree edits.'
+    },
+
+    // =========================================================================
+    // TIER 3: Production Patterns (#041–#060)
+    // =========================================================================
   ]
 };
