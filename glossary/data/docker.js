@@ -502,6 +502,226 @@ window.GLOSSARY_TRACKS['docker'] = {
       exampleLabel: 'Docker CLI',
       example: 'docker inspect --format "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}" api',
       pitfall: 'Parsing human-formatted docker ps table output with awk/grep in automation scripts instead of using docker inspect --format JSON templates.'
+    },
+    {
+      index: 41,
+      id: 'docker-041',
+      term: 'Multi-Stage Build',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Uses multiple FROM statements in a single Dockerfile so heavy build toolchains, compilers, and dev headers stay in intermediate builder stages while only compiled artifacts are copied into a minimal final runtime image.',
+      exampleLabel: 'Dockerfile',
+      example: 'FROM golang:1.23-alpine AS build\nWORKDIR /src\nCOPY . .\nRUN CGO_ENABLED=0 go build -o /out/server ./cmd/server\n\nFROM gcr.io/distroless/static-debian12:nonroot\nCOPY --from=build /out/server /server\nENTRYPOINT ["/server"]',
+      pitfall: 'Shipping the full SDK base image (such as golang:1.23 or node:22) to production, bloating image size by hundreds of megabytes and including compilers and shells attackers can abuse.'
+    },
+    {
+      index: 42,
+      id: 'docker-042',
+      term: 'Distroless & Scratch Images',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Ultra-minimal final runtime images: scratch is a completely empty 0-byte filesystem for static binaries, while distroless includes only minimal runtime libraries (glibc, CA certs, tzdata) with no shell or package manager.',
+      exampleLabel: 'Dockerfile',
+      example: 'FROM scratch\nCOPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/\nCOPY --from=build /out/worker /worker\nENTRYPOINT ["/worker"]',
+      pitfall: 'Copying a Go or Rust binary into FROM scratch without CA root certificates or timezone data, causing outbound HTTPS calls to fail with x509 unknown authority errors.'
+    },
+    {
+      index: 43,
+      id: 'docker-043',
+      term: 'Non-Root User (USER)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Configures the container process to execute as an unprivileged UID/GID rather than UID 0 (root), dramatically limiting blast radius if an application vulnerability or container breakout occurs.',
+      exampleLabel: 'Dockerfile',
+      example: 'RUN addgroup -S app && adduser -S -G app -u 10001 app\nCOPY --chown=10001:10001 dist/ /app/\nUSER 10001:10001',
+      pitfall: 'Using a username like USER app instead of a numeric UID (USER 10001); Kubernetes runAsNonRoot admission checks cannot verify non-numeric usernames against /etc/passwd.'
+    },
+    {
+      index: 44,
+      id: 'docker-044',
+      term: 'Read-Only Root Filesystem (--read-only)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Mounts the container root filesystem as read-only at runtime so compromised processes cannot modify binaries, drop malware, or tamper with config files. Writable paths like /tmp are granted explicitly via bounded tmpfs mounts.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker run -d --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m billing-api:1.4.2',
+      pitfall: 'Enabling --read-only without verifying where frameworks write PID files, caches, or compiled templates, leading to EROFS crashes only under live traffic.'
+    },
+    {
+      index: 45,
+      id: 'docker-045',
+      term: 'Linux Capabilities (--cap-drop / --cap-add)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Fine-grained kernel privileges that subdivide traditional root power (such as CAP_NET_BIND_SERVICE or CAP_SYS_ADMIN). Production containers should drop ALL capabilities and add back only the exact capability required, if any.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker run -d --cap-drop=ALL --cap-add=NET_BIND_SERVICE nginx:1.27-alpine',
+      pitfall: 'Using --privileged to fix a permission error, which grants all Linux capabilities and full host device access, effectively disabling container isolation.'
+    },
+    {
+      index: 46,
+      id: 'docker-046',
+      term: 'no-new-privileges Security Option',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Sets the Linux kernel PR_SET_NO_NEW_PRIVS bit on the container process so neither it nor its children can gain elevated privileges through setuid/setgid binaries or file capabilities.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker run -d --security-opt=no-new-privileges:true --cap-drop=ALL billing-api:1.4.2',
+      pitfall: 'Relying solely on USER 10001 while leaving setuid binaries intact in a Debian or Alpine base image without enabling no-new-privileges.'
+    },
+    {
+      index: 47,
+      id: 'docker-047',
+      term: 'HEALTHCHECK Instruction',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Defines a periodic probe command that marks a container healthy or unhealthy based on exit code (0 healthy, 1 unhealthy), enabling Compose, Swarm, and load balancers to detect wedged processes that are still running.',
+      exampleLabel: 'Dockerfile',
+      example: 'HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \\\n  CMD ["/server", "--healthcheck"]',
+      pitfall: 'Installing curl into a hardened production image just to run HEALTHCHECK, or hitting a heavy database query inside a 5-second health probe that DoSes the DB.'
+    },
+    {
+      index: 48,
+      id: 'docker-048',
+      term: 'Graceful Shutdown & PID 1',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'When stopping a container, Docker sends SIGTERM (or STOPSIGNAL) to PID 1 and waits a grace period (default 10s) before sending SIGKILL. In Linux, PID 1 ignores default SIGTERM handlers unless the process explicitly registers a signal handler.',
+      exampleLabel: 'Dockerfile',
+      example: 'STOPSIGNAL SIGTERM\nENTRYPOINT ["/usr/local/bin/server"]',
+      pitfall: 'Running node or a custom binary as PID 1 without handling SIGTERM, causing every deploy to hang for 10 seconds and then abruptly drop in-flight requests on SIGKILL.'
+    },
+    {
+      index: 49,
+      id: 'docker-049',
+      term: 'Init Process (--init / tini)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Wraps the container entrypoint with a lightweight init process (tini) as PID 1 so signals are forwarded cleanly to the application and orphaned zombie child processes are reaped automatically.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker run -d --init --name worker acme/worker:2.1.0',
+      pitfall: 'Spawning subprocesses (such as ffmpeg, chromium, or git) inside a container without --init, accumulating zombie processes until the PID cgroup limit is exhausted.'
+    },
+    {
+      index: 50,
+      id: 'docker-050',
+      term: 'Exec Form vs Shell Form',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Exec form (CMD ["node", "server.js"]) invokes the binary directly as PID 1 with no shell overhead, whereas shell form (CMD node server.js) wraps the command in /bin/sh -c, making the shell PID 1 instead of your application.',
+      exampleLabel: 'Dockerfile',
+      example: '# Good: exec form receives SIGTERM directly\nCMD ["node", "dist/server.js"]\n# Bad: /bin/sh becomes PID 1 and swallows SIGTERM\n# CMD node dist/server.js',
+      pitfall: 'Using shell form for CMD or ENTRYPOINT, which prevents SIGTERM from reaching your app and breaks graceful connection draining during rolling deployments.'
+    },
+    {
+      index: 51,
+      id: 'docker-051',
+      term: 'BuildKit Cache Mounts (--mount=type=cache)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Mounts a persistent, host-managed BuildKit cache directory during a RUN step (for apt, npm, pip, cargo, or go build caches) so package managers reuse downloaded artifacts across rebuilds without bloating the final image.',
+      exampleLabel: 'Dockerfile',
+      example: 'RUN --mount=type=cache,target=/go/pkg/mod \\\n    --mount=type=cache,target=/root/.cache/go-build \\\n    go build -o /out/api ./cmd/api',
+      pitfall: 'Running apt-get with a cache mount while Debian default docker-clean hook deletes /var/cache/apt immediately after install unless that hook is removed.'
+    },
+    {
+      index: 52,
+      id: 'docker-052',
+      term: 'BuildKit Secret Mounts (--mount=type=secret)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Temporarily mounts a build-time secret (such as a private npm or PyPI token) into /run/secrets during a single RUN step without writing it into any image layer, build cache, or metadata.',
+      exampleLabel: 'Dockerfile',
+      example: 'RUN --mount=type=secret,id=npmrc,target=/root/.npmrc \\\n    npm ci --omit=dev\n# Build: docker build --secret id=npmrc,src=.npmrc .',
+      pitfall: 'Copying .npmrc or private keys with COPY and deleting them in a later RUN, which leaves the secret permanently recoverable from the intermediate layer.'
+    },
+    {
+      index: 53,
+      id: 'docker-053',
+      term: 'BuildKit SSH Mounts (--mount=type=ssh)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Forwards the host SSH agent socket into a single RUN instruction so git clone or go mod download can fetch private repositories without ever copying private SSH keys into the build context or image.',
+      exampleLabel: 'Dockerfile',
+      example: 'RUN --mount=type=ssh git clone git@github.com:acme/private-lib.git /tmp/lib\n# Build: docker build --ssh default .',
+      pitfall: 'Forgetting to pre-populate known_hosts (or disable strict check safely for known fingerprints), causing SSH mounts to hang waiting for an interactive host-key prompt.'
+    },
+    {
+      index: 54,
+      id: 'docker-054',
+      term: 'Memory Limits & OOM Kill (--memory)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Enforces a hard cgroup memory ceiling on a container; if resident memory plus page cache exceeds the limit, the Linux kernel OOM killer terminates a process inside the container with exit code 137.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker run -d --memory=512m --memory-swap=512m \\\n  -e NODE_OPTIONS=--max-old-space-size=384 billing-api:1.4.2',
+      pitfall: 'Setting --memory=512m without setting --memory-swap=512m (which silently allows an extra 512m of swap) or forgetting to tune language heaps like Node.js V8 or JVM below the cgroup ceiling.'
+    },
+    {
+      index: 55,
+      id: 'docker-055',
+      term: 'CPU Limits & Shares (--cpus)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Caps a container CPU bandwidth using CFS quota (--cpus=1.5) or sets relative contention weight (--cpu-shares). Hard CPU quotas prevent noisy neighbors from starving co-located services.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker run -d --cpus="1.5" --pids-limit=200 billing-api:1.4.2',
+      pitfall: 'Ignoring CFS throttling latency on latency-sensitive Go or Node.js services when GOMAXPROCS or worker thread pools default to host core count instead of the container CPU quota.'
+    },
+    {
+      index: 56,
+      id: 'docker-056',
+      term: 'Logging Drivers & Log Rotation',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Configures how dockerd stores or forwards container stdout/stderr (such as local, json-file, journald, or fluentd). Enabling max-size and max-file rotation bounds disk consumption per container.',
+      exampleLabel: 'Compose',
+      example: 'services:\n  api:\n    image: acme/api:1.4.2\n    logging:\n      driver: json-file\n      options:\n        max-size: "25m"\n        max-file: "5"',
+      pitfall: 'Leaving Docker default json-file driver with no max-size cap, which eventually fills /var/lib/docker to 100% and takes down every container on the host.'
+    },
+    {
+      index: 57,
+      id: 'docker-057',
+      term: 'Restart Policies (--restart)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Controls whether dockerd automatically restarts a container on exit or host reboot: no, on-failure[:max-retries], always, or unless-stopped. Docker applies exponential backoff between restarts to prevent crash-loop storms.',
+      exampleLabel: 'Docker CLI',
+      example: 'docker run -d --restart=unless-stopped --name api acme/api:1.4.2',
+      pitfall: 'Using --restart=always on a one-shot migration container or misconfigured service, causing an endless crash loop that floods logs and masks the underlying failure.'
+    },
+    {
+      index: 58,
+      id: 'docker-058',
+      term: 'Docker Socket Exposure (/var/run/docker.sock)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'The Unix domain socket through which clients communicate with dockerd. Mounting it into a container gives that container unrestricted control to spawn privileged host containers and read any host file.',
+      exampleLabel: 'Runtime',
+      example: '# High-risk pattern — restrict via a read-only socket proxy when unavoidable:\n# -v /var/run/docker.sock:/var/run/docker.sock',
+      pitfall: 'Mounting /var/run/docker.sock into a web-facing app or CI agent as a shortcut; mounting the socket is functionally equivalent to granting full root access on the host.'
+    },
+    {
+      index: 59,
+      id: 'docker-059',
+      term: 'Image Digest Pinning (@sha256)',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'References an image by its immutable SHA-256 manifest digest instead of (or in addition to) a mutable tag, guaranteeing bit-for-bit identical pulls across every build and production node.',
+      exampleLabel: 'Dockerfile',
+      example: 'FROM node:22-alpine@sha256:6b8c4f1c2e4a5f8e1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f',
+      pitfall: 'Pinning base images by digest without automated dependency update tooling (like Renovate or Dependabot), which stalls critical OS security patches.'
+    },
+    {
+      index: 60,
+      id: 'docker-060',
+      term: 'Static Binary Packaging',
+      tier: 3,
+      difficulty: 'Production',
+      definition: 'Compiling a self-contained binary with zero dynamic libc dependencies (e.g., CGO_ENABLED=0 in Go or musl static linking in Rust) so it can run inside scratch or distroless/static with minimal size and CVE count.',
+      exampleLabel: 'Dockerfile',
+      example: 'RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \\\n    go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api',
+      pitfall: 'Building a dynamically linked binary on Alpine (musl) and copying it into a Debian (glibc) runtime stage—or vice versa—resulting in cryptic "no such file or directory" exec errors.'
     }
   ]
 };
