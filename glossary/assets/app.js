@@ -347,8 +347,89 @@
       const doneClass = isDone ? ' is-understood' : '';
       const checkId = 'chk-' + item.id;
 
+      const mentalModel = item.mentalModel || item.definition || '';
+      const underTheHood = item.underTheHood || '';
+      const productionUseCase = item.productionUseCase || '';
+      const pitfallsList = Array.isArray(item.pitfalls)
+        ? item.pitfalls
+        : (item.pitfall ? [item.pitfall] : []);
+      const whenToUse = item.whenToUse || '';
+      const whenNotToUse = item.whenNotToUse || '';
+      const relatedTerms = Array.isArray(item.relatedTerms) ? item.relatedTerms : [];
+
+      const conceptsHtml = underTheHood
+        ? (
+          '<div class="term-concepts-grid">' +
+            '<div class="term-section-box box-mental">' +
+              '<span class="term-section-heading">01 &middot; Plain-English Mental Model</span>' +
+              '<p class="term-section-body">' + escapeHtml(mentalModel) + '</p>' +
+            '</div>' +
+            '<div class="term-section-box box-hood">' +
+              '<span class="term-section-heading">02 &middot; How It Works Under the Hood</span>' +
+              '<p class="term-section-body">' + escapeHtml(underTheHood) + '</p>' +
+            '</div>' +
+          '</div>'
+        )
+        : '<p class="term-definition">' + escapeHtml(mentalModel) + '</p>';
+
+      const productionHtml = productionUseCase
+        ? (
+          '<div class="term-section-box box-production">' +
+            '<span class="term-section-heading">04 &middot; Real-World Production Use Case</span>' +
+            '<p class="term-section-body">' + escapeHtml(productionUseCase) + '</p>' +
+          '</div>'
+        )
+        : '';
+
+      const pitfallsHtml = pitfallsList.length > 0
+        ? (
+          '<div class="term-pitfall">' +
+            '<span class="term-pitfall-label">05 &middot; Common Pitfalls, Anti-Patterns &amp; Edge Cases</span>' +
+            '<ul class="term-pitfall-list">' +
+              pitfallsList.map(function (p) { return '<li>' + escapeHtml(p) + '</li>'; }).join('') +
+            '</ul>' +
+          '</div>'
+        )
+        : '';
+
+      const decisionsHtml = (whenToUse || whenNotToUse)
+        ? (
+          '<div class="term-decisions-grid">' +
+            '<div class="decision-box decision-use">' +
+              '<span class="term-section-heading">06a &middot; When to Use</span>' +
+              '<p class="term-section-body">' + escapeHtml(whenToUse) + '</p>' +
+            '</div>' +
+            '<div class="decision-box decision-avoid">' +
+              '<span class="term-section-heading">06b &middot; When NOT to Use</span>' +
+              '<p class="term-section-body">' + escapeHtml(whenNotToUse) + '</p>' +
+            '</div>' +
+          '</div>'
+        )
+        : '';
+
+      const relatedHtml = relatedTerms.length > 0
+        ? (
+          '<div class="term-related">' +
+            '<span class="term-section-heading">07 &middot; Prerequisites &amp; Related Terms</span>' +
+            '<div class="related-chips">' +
+              relatedTerms.map(function (rel) {
+                const relTag = rel.relation
+                  ? '<span class="related-relation">' + escapeHtml(rel.relation) + '</span>'
+                  : '';
+                return (
+                  '<a class="related-chip" href="' + escapeHtml(rel.href) + '">' +
+                    relTag +
+                    '<span>' + escapeHtml(rel.label) + '</span>' +
+                  '</a>'
+                );
+              }).join('') +
+            '</div>' +
+          '</div>'
+        )
+        : '';
+
       return (
-        '<article class="term-card' + doneClass + '" data-term-id="' + escapeHtml(item.id) + '">' +
+        '<article class="term-card' + doneClass + '" id="' + escapeHtml(item.id) + '" data-term-id="' + escapeHtml(item.id) + '">' +
           '<div class="term-card-header">' +
             '<div class="term-title-group">' +
               '<div class="term-meta-row">' +
@@ -356,6 +437,7 @@
                 '<span class="difficulty-badge difficulty-tier-' + item.tier + '">' +
                   escapeHtml(item.difficulty) +
                 '</span>' +
+                '<a class="term-permalink" href="#' + escapeHtml(item.id) + '" aria-label="Direct link to ' + escapeHtml(item.term) + '">#</a>' +
               '</div>' +
               '<h3 class="term-name">' + escapeHtml(item.term) + '</h3>' +
             '</div>' +
@@ -364,15 +446,18 @@
               '<span>Understood</span>' +
             '</label>' +
           '</div>' +
-          '<p class="term-definition">' + escapeHtml(item.definition) + '</p>' +
+          conceptsHtml +
           '<div class="term-example">' +
-            '<div class="term-example-label"><span>' + escapeHtml(item.exampleLabel || 'Example') + '</span></div>' +
+            '<div class="term-example-label">' +
+              '<span>03 &middot; ' + escapeHtml(item.exampleLabel || 'Example') + '</span>' +
+              '<button type="button" class="copy-code-btn" aria-label="Copy example code">Copy</button>' +
+            '</div>' +
             '<pre><code>' + escapeHtml(item.example) + '</code></pre>' +
           '</div>' +
-          '<div class="term-pitfall">' +
-            '<span class="term-pitfall-label">Watch out for:</span>' +
-            escapeHtml(item.pitfall) +
-          '</div>' +
+          productionHtml +
+          pitfallsHtml +
+          decisionsHtml +
+          relatedHtml +
         '</article>'
       );
     }
