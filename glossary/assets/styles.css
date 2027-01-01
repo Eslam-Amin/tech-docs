@@ -1525,7 +1525,8 @@ a:hover {
   }
 
   .term-card {
-    padding: 16px;
+    padding: 16px 14px;
+    scroll-margin-top: 265px;
   }
 
   .understood-control {
@@ -1593,6 +1594,43 @@ a:hover {
   .cross-table td {
     padding: 10px 12px;
     font-size: 0.82rem;
+  }
+}
+
+@media (max-width: 380px) {
+  .container {
+    padding: 14px 10px 48px;
+  }
+
+  .nav-inner {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .brand-mark {
+    width: 24px;
+    height: 24px;
+    font-size: 0.7rem;
+  }
+
+  .brand {
+    font-size: 0.82rem;
+  }
+
+  #theme-toggle {
+    font-size: 0.72rem;
+    padding: 6px 8px;
+    min-width: 0;
+  }
+
+  .term-card {
+    padding: 14px 12px;
+  }
+
+  .term-section-box,
+  .decision-box,
+  .term-pitfall {
+    padding: 10px 11px;
   }
 }
 
