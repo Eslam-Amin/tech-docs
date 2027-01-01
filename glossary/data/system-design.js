@@ -1862,6 +1862,366 @@ window.GLOSSARY_TRACKS["system-design"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 51,
+      "id": "system-design-051",
+      "term": "Transactional Outbox Pattern & Change Data Capture (CDC)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Writing to a relational database and publishing an event to Kafka are two separate systems—a dual write—so if your process crashes between them, your database and event stream permanently diverge. The Transactional Outbox pattern eliminates dual-write inconsistency by inserting the event row into an outbox table inside the exact same ACID database transaction as the domain change, then reliably relaying those committed rows to the broker via polling or Change Data Capture (CDC).",
+      "underTheHood": "During a business mutation, the service runs BEGIN, updates the domain table (e.g., orders), inserts an event payload into outbox_events, and COMMITs atomically: either both persist or neither does. A separate relay process publishes rows to Kafka/RabbitMQ using either a polling worker (SELECT ... FOR UPDATE SKIP LOCKED marking published_at) or log-based CDC (such as Debezium tailing PostgreSQL's WAL via logical replication slots or MySQL's binlog). Because CDC streams directly from the database transaction log, it delivers sub-100 ms latency with zero polling load on the primary tables and guarantees at-least-once broker delivery.",
+      "exampleLabel": "SQL",
+      "example": "-- Single ACID transaction eliminates DB + Kafka dual-write race\nBEGIN;\n  INSERT INTO orders (id, customer_id, total_cents, status)\n  VALUES ('ord_9182', 'cus_44', 4900, 'confirmed');\n\n  INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)\n  VALUES (\n    gen_random_uuid(), 'Order', 'ord_9182', 'order.confirmed',\n    '{\"orderId\":\"ord_9182\",\"totalCents\":4900}'::jsonb\n  );\nCOMMIT;\n-- Debezium tails the PostgreSQL WAL for outbox_events inserts and\n-- routes each row to Kafka topic 'order.confirmed' keyed by aggregate_id.",
+      "productionUseCase": "A fintech ledger service must update account balances in PostgreSQL and emit ledger.posted events to Kafka for real-time fraud and statement generation. By writing both records in one PostgreSQL transaction and streaming outbox_events via Debezium Kafka Connect, zero events were lost even during abrupt pod evictions and broker maintenance.",
+      "pitfalls": [
+        "Forgetting to monitor PostgreSQL replication slot lag when using Debezium CDC allows a stalled connector to retain gigabytes of unarchived WAL segments until the primary database disk fills up and crashes.",
+        "Letting the outbox_events table grow indefinitely without periodic pruning or time-based partitioning degrades vacuum performance and bloats disk storage.",
+        "Assuming the outbox guarantees exactly-once delivery to downstream consumers; if the relay crashes after publishing to Kafka but before advancing its checkpoint, the event is published twice, so consumers must still be idempotent."
+      ],
+      "whenToUse": "Use the Transactional Outbox pattern whenever a service must atomically mutate a relational database and notify downstream services via a message broker without distributed 2PC locks.",
+      "whenNotToUse": "Do not add Debezium and an outbox pipeline for purely best-effort analytics or audit logs where occasional loss on a crash is acceptable, or when your entire system already uses Event Sourcing as its sole source of truth.",
+      "relatedTerms": [
+        {
+          "label": "ACID Transactions & Durability Guarantees",
+          "href": "#system-design-029",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Saga Pattern (Orchestration vs. Choreography & Compensating Transactions)",
+          "href": "#system-design-052",
+          "relation": "Next"
+        },
+        {
+          "label": "Transactional Outbox Pattern (Atomic DB Write + Relay Publisher)",
+          "href": "nodejs-patterns.html#nodejs-patterns-093",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 52,
+      "id": "system-design-052",
+      "term": "Saga Pattern (Orchestration vs. Choreography & Compensating Transactions)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "When a business workflow spans multiple microservices with separate databases (such as Order, Payment, and Inventory), holding a distributed Two-Phase Commit lock across services kills availability and latency. A Saga breaks the workflow into a sequence of local ACID transactions; if step N fails, the saga executes explicit semantic compensating transactions (like refunding a charge or releasing reserved stock) to undo steps N-1 down to 1.",
+      "underTheHood": "Sagas are coordinated via two topologies: Choreography (each service publishes domain events and reacts to others with no central controller) or Orchestration (a durable state machine or workflow engine like Temporal or AWS Step Functions commands each participant and tracks progress). Because local transactions commit immediately, Sagas provide ACD without Isolation—intermediate states are visible to concurrent readers, requiring semantic countermeasures such as PENDING/RESERVING statuses, pivot transactions (the point of no return after which retries replace rollbacks), and idempotent compensations.",
+      "exampleLabel": "Architecture",
+      "example": "# Orchestrated Checkout Saga (Happy Path vs. Compensation Path)\n[Order Orchestrator] --1. ReserveStock--> [Inventory Svc] (OK)\n                     --2. ChargeCard----> [Payment Svc]   (OK)\n                     --3. CreateLabel---> [Shipping Svc]  (FAIL: address invalid)\n\n# Semantic Rollback (Reverse Order, Idempotent Commands)\n[Order Orchestrator] --C2. RefundCard---> [Payment Svc]   (OK)\n                     --C1. ReleaseStock-> [Inventory Svc] (OK)\n                     --Mark order FAILED_COMPENSATED",
+      "productionUseCase": "A travel booking platform coordinates flight reservation, hotel booking, and credit card capture across three partner APIs using an orchestrated Temporal workflow. If the airline seat hold fails after the hotel was booked, the orchestrator reliably retries the hotel cancellation compensation with exponential backoff until confirmed, leaving an auditable execution history.",
+      "pitfalls": [
+        "Using event choreography for workflows with more than 3-4 steps creates an invisible distributed spaghetti graph where engineers cannot tell which service owns failure handling or circular event loops.",
+        "Designing compensating transactions that are not idempotent or can fail silently leaves half-rolled-back money or inventory stuck in limbo; compensations must be retried until they succeed or escalated to a manual ops queue.",
+        "Ignoring lack of isolation allows a concurrent user to spend funds or read a confirmed order that is about to be compensated unless you mark in-flight records with PENDING semantic locks."
+      ],
+      "whenToUse": "Use Sagas to coordinate multi-service business processes across independent databases where eventual consistency and explicit business-level rollback semantics are acceptable.",
+      "whenNotToUse": "Avoid Sagas when all affected tables live inside the same relational database (use a normal ACID transaction instead) or when strict cross-service serializable isolation is legally mandatory.",
+      "relatedTerms": [
+        {
+          "label": "Transactional Outbox Pattern & Change Data Capture (CDC)",
+          "href": "#system-design-051",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Two-Phase Commit (2PC) & Coordinator Blocking Vulnerabilities",
+          "href": "#system-design-087",
+          "relation": "Related"
+        },
+        {
+          "label": "Saga Pattern (Orchestration vs. Choreography & Compensating Actions)",
+          "href": "nodejs-patterns.html#nodejs-patterns-094",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 53,
+      "id": "system-design-053",
+      "term": "CQRS (Command Query Responsibility Segregation)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "CQRS separates the write model (Commands that validate invariants and mutate normalized source-of-truth state) from one or more read models (Queries optimized for fast dashboards, search, or reporting). Instead of forcing a single database schema to simultaneously serve high-contention transactional writes and complex multi-join analytics reads, each side scales and optimizes its storage engine independently.",
+      "underTheHood": "In a lightweight in-process CQRS design, commands and queries simply use separate code paths and DTOs against the same database. In distributed CQRS, the write side commits normalized rows to PostgreSQL (and emits change events via Transactional Outbox/CDC), while asynchronous projector workers consume those events to maintain denormalized read views in Elasticsearch (full-text search), Redis (low-latency profiles), or ClickHouse (aggregations). Because read projections update asynchronously, the system becomes eventually consistent, so UX flows often return the command result directly or pass a version watermark to read-your-own-writes.",
+      "exampleLabel": "Architecture",
+      "example": "# Distributed CQRS: Normalized Write Store + Specialized Read Projections\nWrite API (POST /orders) --> [Command Handler] --> PostgreSQL (3NF + Outbox)\n                                                        |\n                                                 (CDC / Kafka)\n                                                        v\n                                            [Async Projector Workers]\n                                               |                |\n                                               v                v\nQuery API (GET /search)  <-- Elasticsearch (denormalized)   Redis (order summary)",
+      "productionUseCase": "An e-commerce catalog receives infrequent merchant product edits (writes) alongside 50,000 RPS of faceted product searches and price-filtered listings (reads). Applying CQRS keeps inventory and pricing invariants strictly normalized in PostgreSQL while streaming changes into Elasticsearch read projections that answer complex multi-filter queries in 15 ms.",
+      "pitfalls": [
+        "Applying distributed CQRS across an entire CRUD application triples engineering overhead with projection workers, schema drift, and eventual-consistency bugs on screens that a single SQL index would have solved.",
+        "Failing to handle replication lag in the UI causes users to submit a form, redirect to a list page backed by a lagging read model, and think their save disappeared.",
+        "Neglecting to build a replayable projection-rebuild pipeline makes adding a new column or fixing a projector bug painful when millions of historical records must be backfilled."
+      ],
+      "whenToUse": "Adopt CQRS selectively for bounded contexts with asymmetric read/write ratios (e.g., 100:1), radically different query shapes (full-text search, graph traversals, time-series rollups), or write-contention bottlenecks.",
+      "whenNotToUse": "Do not introduce separate write/read datastores for simple administrative CRUD services where read replicas, covering indexes, or materialized views already meet latency and throughput targets.",
+      "relatedTerms": [
+        {
+          "label": "Normalization vs. Denormalization Read/Write Trade-offs",
+          "href": "#system-design-032",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Event Sourcing (Immutable Event Ledgers & Snapshots)",
+          "href": "#system-design-054",
+          "relation": "Next"
+        },
+        {
+          "label": "Read Replicas, Replication Lag & Read-Your-Own-Writes Consistency",
+          "href": "#system-design-033",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 54,
+      "id": "system-design-054",
+      "term": "Event Sourcing (Immutable Event Ledgers & Snapshots)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Rather than overwriting a row's current state in place (UPDATE accounts SET balance = 80), Event Sourcing persists every state transition as an immutable, append-only fact (AccountOpened, FundsDeposited, FundsWithdrawn) in an event store. Current state is derived by folding the entity's event stream from the beginning, giving you a lossless audit trail, time-travel debugging, and the ability to derive brand-new read views retroactively.",
+      "underTheHood": "An event store (such as EventStoreDB or a partitioned PostgreSQL events table) enforces optimistic concurrency per aggregate stream using a UNIQUE constraint on (aggregate_id, version): appending version N+1 succeeds only if no concurrent writer already claimed N+1. Because replaying tens of thousands of events on every command would add unacceptable read latency, services periodically persist periodic Snapshots (the folded aggregate state at version K) and replay only events with version > K. Schema evolution is handled via upcasters that transform legacy event versions in memory during replay without mutating historical immutable records.",
+      "exampleLabel": "SQL",
+      "example": "-- Append-only Event Store with optimistic concurrency per aggregate\nCREATE TABLE domain_events (\n  global_seq    BIGSERIAL   PRIMARY KEY,\n  aggregate_id  UUID        NOT NULL,\n  version       INT         NOT NULL,\n  event_type    TEXT        NOT NULL,\n  payload       JSONB       NOT NULL,\n  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),\n  UNIQUE (aggregate_id, version) -- Rejects concurrent stale writes\n);\n-- Snapshot table bounds replay time to at most N events\nCREATE TABLE aggregate_snapshots (\n  aggregate_id  UUID PRIMARY KEY,\n  version       INT  NOT NULL,\n  state         JSONB NOT NULL\n);",
+      "productionUseCase": "A regulated brokerage ledger uses Event Sourcing for customer cash and equity positions so compliance auditors can reconstruct exact account balances at any historical microsecond, replay corrections as compensating adjustment events, and spin up new risk-analytics projections from the full historical stream.",
+      "pitfalls": [
+        "Breaking backward compatibility on persisted event schemas without upcasters causes historical replays to crash months later when old events are loaded from disk.",
+        "Handling GDPR 'right to be forgotten' deletion requests inside an immutable log is painful unless PII is encrypted with per-user crypto-shredding keys stored outside the event stream.",
+        "Querying across aggregates directly against the raw event table is impossibly slow; Event Sourcing almost always requires pairing with CQRS read projections."
+      ],
+      "whenToUse": "Use Event Sourcing in domains where the history of how state evolved is as valuable as current state—financial ledgers, medical records, supply-chain custody, collaborative editing, and regulated audit systems.",
+      "whenNotToUse": "Avoid Event Sourcing for standard user profiles, CMS content, or rapidly evolving MVP schemas where simple relational tables plus an audit-log trigger deliver 90% of the benefit at 10% of the operational complexity.",
+      "relatedTerms": [
+        {
+          "label": "CQRS (Command Query Responsibility Segregation)",
+          "href": "#system-design-053",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Transactional Outbox Pattern & Change Data Capture (CDC)",
+          "href": "#system-design-051",
+          "relation": "Related"
+        },
+        {
+          "label": "Write-Ahead Log (WAL) & Crash Recovery Mechanics",
+          "href": "#system-design-061",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 55,
+      "id": "system-design-055",
+      "term": "Observability Pillars: Structured Logs, Cardinality-Safe Metrics & OpenTelemetry Tracing",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Monitoring tells you whether a known failure happened; observability lets you ask arbitrary questions about unknown failures in production by correlating three unified telemetry signals. Metrics tell you that p99 latency spiked, distributed traces show which downstream span caused the delay, and structured logs attached to the same trace_id explain the exact error context.",
+      "underTheHood": "Metrics (Prometheus/OTLP counters, gauges, histograms) aggregate cheaply in memory only when label sets remain low-cardinality (e.g., route template /orders/:id, status class 5xx); putting unbounded values like user_id or request_id into metric labels explodes time-series storage and crashes TSDBs. OpenTelemetry standardizes distributed tracing by injecting W3C traceparent headers (trace_id, span_id, trace_flags) across HTTP/gRPC/Kafka hops, collecting parent-child spans via an OTel Collector, and applying tail-based sampling to keep 100% of errors and slow traces while sampling healthy traffic down to 1-5%. Structured JSON logs inject trace_id and span_id automatically so engineers jump straight from a slow span to its exact log lines.",
+      "exampleLabel": "Config",
+      "example": "# OpenTelemetry Collector pipeline: tail-sampling + RED metrics\nprocessors:\n  tail_sampling:\n    decision_wait: 10s\n    policies:\n      - name: keep-errors,   type: status_code, status_code: { status_codes: [ERROR] }\n      - name: keep-slow-p99, type: latency,     latency: { threshold_ms: 500 }\n      - name: sample-ok,     type: probabilistic, probabilistic: { sampling_percentage: 2 }\n# W3C Trace Context header propagated across every HTTP/gRPC/Kafka hop:\n# traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\n# Metric label rule: USE route=\"/orders/:id\" (low), NEVER user_id=\"u_98123\" (high)",
+      "productionUseCase": "When checkout p99 latency jumps from 180 ms to 2.4 s, a Prometheus RED alert fires on the /v1/checkout route histogram. Clicking an exemplar opens a Jaeger/Tempo trace showing a 2.1 s span inside the tax-calculation service, and filtering structured logs by that trace_id immediately reveals connection-pool exhaustion against a regional tax API.",
+      "pitfalls": [
+        "Attaching high-cardinality labels (user IDs, raw URLs with UUIDs, IP addresses) to Prometheus metrics creates millions of time series that OOM-kill the metrics server and blow up observability bills.",
+        "Using head-based 1% random sampling drops 99% of rare production errors and tail-latency outliers before you know a request failed; use tail-based sampling in the OTel Collector for critical services.",
+        "Emitting unstructured multi-line plain-text logs without trace_id or correlation IDs forces engineers to grep across dozens of pods by approximate timestamp during high-stress incidents."
+      ],
+      "whenToUse": "Instrument every production service from day one with RED metrics (Rate, Errors, Duration histograms), JSON structured logs, and OpenTelemetry W3C trace propagation.",
+      "whenNotToUse": "Do not enable 100% unsampled verbose debug tracing and full payload logging on high-throughput hot paths in production, as serialization CPU, network egress, and PII exposure quickly become major liabilities.",
+      "relatedTerms": [
+        {
+          "label": "SLIs, SLOs, SLAs & Error Budgets",
+          "href": "#system-design-006",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "OpenTelemetry Distributed Tracing & Context Propagation",
+          "href": "golang.html#golang-089",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "OpenTelemetry Auto-Instrumentation & Distributed Trace Propagation",
+          "href": "nodejs-patterns.html#nodejs-patterns-099",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 56,
+      "id": "system-design-056",
+      "term": "Liveness, Readiness & Startup Health Probes",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Orchestrators and load balancers need to know three distinct facts about a running instance: has it finished booting (startup), should it receive live user traffic right now (readiness), and is its process wedged beyond self-recovery so it must be restarted (liveness). Conflating these probes—especially putting external database checks inside a liveness probe—turns a brief downstream hiccup into a catastrophic fleet-wide restart loop.",
+      "underTheHood": "A Startup probe runs first during cold boot (for example, loading ML weights or warming caches) and suppresses liveness/readiness checks until it succeeds or exhausts failureThreshold, preventing premature kills of slow-starting apps. A Readiness probe (/readyz) gates load-balancer endpoint membership: failing readiness immediately removes the pod's IP from service endpoints without restarting the container, allowing it to shed traffic while overloaded or draining. A Liveness probe (/healthz) checks strictly local process health (event-loop responsiveness, deadlock watchdog); consecutive failures trigger SIGTERM/SIGKILL and a container restart.",
+      "exampleLabel": "Config",
+      "example": "# Kubernetes probe configuration separating boot, traffic, and restart\nstartupProbe:\n  httpGet: { path: /startupz, port: 8080 }\n  failureThreshold: 30          # Up to 150s for cold cache/JVM warmup\n  periodSeconds: 5\nreadinessProbe:\n  httpGet: { path: /readyz, port: 8080 } # Checks local readiness + critical DB\n  periodSeconds: 5\n  failureThreshold: 2           # Pull from load balancer quickly\nlivenessProbe:\n  httpGet: { path: /healthz, port: 8080 } # STRICTLY local process health only!\n  periodSeconds: 10\n  failureThreshold: 3           # Restart only if process is genuinely wedged",
+      "productionUseCase": "A payment API previously ran SELECT 1 against PostgreSQL inside its /healthz liveness probe. During a 12-second primary failover, Kubernetes killed and restarted all 40 API pods simultaneously, creating a cold-start connection storm that extended a 12-second failover into a 6-minute outage until engineers moved the DB check to /readyz and kept /healthz purely in-process.",
+      "pitfalls": [
+        "Checking external dependencies (databases, Redis, upstream APIs) inside a liveness probe causes cascading self-inflicted restart storms whenever a shared dependency blips.",
+        "Returning HTTP 200 blindly from /readyz during startup or after SIGTERM routes live customer requests to pods that have not initialized connection pools or are actively shutting down.",
+        "Running expensive queries inside frequent readiness probes (e.g., every 2 seconds across 200 pods = 100 QPS of probe load) can itself overload a struggling database."
+      ],
+      "whenToUse": "Expose separate /healthz (local liveness), /readyz (traffic readiness), and optional /startupz endpoints on every containerized HTTP/gRPC service behind a load balancer or orchestrator.",
+      "whenNotToUse": "Do not add complex liveness probes to short-lived batch jobs or cron workers that run to completion and exit; use job exit codes and deadline timeouts instead.",
+      "relatedTerms": [
+        {
+          "label": "Graceful Shutdown, Load-Balancer Deregistration & Connection Draining",
+          "href": "#system-design-057",
+          "relation": "Next"
+        },
+        {
+          "label": "Liveness vs. Readiness vs. Startup Probes in Orchestrated Clusters",
+          "href": "docker.html#docker-095",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Liveness, Readiness & Startup Health Check Endpoints",
+          "href": "nodejs-patterns.html#nodejs-patterns-098",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 57,
+      "id": "system-design-057",
+      "term": "Graceful Shutdown, Load-Balancer Deregistration & Connection Draining",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Stopping a server process abruptly drops in-flight HTTP requests, corrupts half-finished background jobs, and triggers HTTP 502 errors during every routine deploy or autoscaling scale-down. Graceful shutdown coordinates load-balancer deregistration with in-process draining so the instance stops accepting new work, waits for active requests to finish, flushes telemetry and database pools, and exits cleanly before the orchestrator sends SIGKILL.",
+      "underTheHood": "In distributed orchestrators like Kubernetes, sending SIGTERM to a container and removing its IP from kube-proxy/Ingress endpoints happen asynchronously in parallel. If the app closes its listening socket the instant SIGTERM arrives, in-flight requests routed by stale iptables rules or Envoy clusters hit ECONNREFUSED for 1-5 seconds. A zero-drop shutdown sequence immediately flips /readyz to 503, waits a brief preStop/propagation delay (5-10 seconds) while still serving already-routed requests, then calls server.Shutdown() (sending HTTP/2 GOAWAY or Connection: close), drains active handlers within terminationGracePeriodSeconds, closes DB/Kafka clients, and exits with status 0.",
+      "exampleLabel": "Architecture",
+      "example": "# Zero-502 Graceful Shutdown Timeline (terminationGracePeriodSeconds: 45)\nt=0s  : Orchestrator removes pod from Endpoints + invokes preStop / SIGTERM\nt=0s  : App flips /readyz -> 503 (keeps listening for in-flight LB packets)\nt=5s  : Propagation delay ends (iptables / ALB / Envoy updated everywhere)\nt=5s  : App calls httpServer.Shutdown() -> stops accept(), sends GOAWAY\nt=5-30s: In-flight requests & Kafka batch finish; commit offsets & flush OTel\nt=31s : Close DB/Redis pools -> process exits cleanly (exit code 0)\nt=45s : Hard SIGKILL deadline (never reached under normal drain)",
+      "productionUseCase": "During peak traffic, rolling deploys of a checkout service previously generated 200-400 HTTP 502 Bad Gateway errors per release. Adding a 5-second preStop propagation sleep, flipping /readyz to 503 on SIGTERM, and calling Go's http.Server.Shutdown() with a 30-second drain window brought deploy-induced 502 errors to zero.",
+      "pitfalls": [
+        "Closing the HTTP listener immediately on SIGTERM without waiting for load-balancer endpoint propagation causes a burst of ECONNREFUSED/502 errors on every rolling deploy.",
+        "Setting the application drain timeout longer than the orchestrator's terminationGracePeriodSeconds (default 30 s) results in a hard SIGKILL mid-transaction and unclosed Kafka consumer sessions.",
+        "Running a service via shell-form CMD in Docker spawns /bin/sh as PID 1, which swallows SIGTERM instead of forwarding it to the application process."
+      ],
+      "whenToUse": "Implement coordinated readiness-flip, propagation delay, and connection-draining shutdown on every long-running API server, gRPC service, and queue consumer.",
+      "whenNotToUse": "Do not wait indefinitely for long-lived WebSocket or SSE streams to close naturally during shutdown; send an explicit reconnect/GOAWAY signal and bound the drain deadline so deploys cannot stall.",
+      "relatedTerms": [
+        {
+          "label": "Liveness, Readiness & Startup Health Probes",
+          "href": "#system-design-056",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Zero-Downtime Deployments (Rolling, Blue/Green, Canary & Feature Flags)",
+          "href": "#system-design-060",
+          "relation": "Next"
+        },
+        {
+          "label": "PID 1 Signal Handling, SIGTERM Traps & Graceful Shutdown",
+          "href": "docker.html#docker-048",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 58,
+      "id": "system-design-058",
+      "term": "API Security: OAuth 2.0 / OIDC, JWT Trade-offs, RBAC & DDoS Mitigation",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Production API security separates authentication (proving who you are via OIDC/OAuth 2.0), authorization (checking what you may do via RBAC/ABAC), and availability protection (stopping volumetric and application-layer DDoS at the edge). Stateless JWTs eliminate per-request auth-database lookups at scale, but that same statelessness means you cannot trivially revoke a compromised token before it expires unless you design short lifetimes and refresh rotation.",
+      "underTheHood": "OAuth 2.0 delegates authorization using Authorization Code + PKCE for browser/mobile clients and Client Credentials for machine-to-machine APIs, while OpenID Connect (OIDC) layers a signed ID Token on top for identity. Services validate asymmetric RS256/EdDSA JWTs locally against cached JWKS public keys, strictly pinning allowed alg headers, iss, aud, and exp claims. Because JWTs cannot be unilaterally invalidated without state, production systems keep access tokens short-lived (5-15 minutes), store revocable refresh tokens server-side with reuse detection, enforce fine-grained RBAC/resource-ownership checks in domain handlers, and terminate L3/L4 SYN floods and L7 bot bursts at an edge WAF/CDN before traffic reaches origin compute.",
+      "exampleLabel": "HTTP",
+      "example": "# Edge WAF + API Gateway + Service AuthZ Defense-in-Depth\nPOST /v1/orgs/org_42/invoices HTTP/2\nAuthorization: Bearer <short-lived-EdDSA-JWT>   # exp: 10m, aud: api.example.com\n\n# 1. Edge CDN/WAF : L3/L4 SYN flood scrub + L7 IP/ASN rate limit\n# 2. API Gateway  : Verify JWT signature via cached JWKS + iss/aud/exp\n# 3. Domain Svc   : Enforce RBAC + Tenant Isolation (cannot trust URL alone)\n#    assert(jwt.org_id == \"org_42\" && jwt.roles.includes(\"billing:write\"))\n# 4. Refresh Flow : Opaque server-side refresh token rotated on every use",
+      "productionUseCase": "A multi-tenant B2B SaaS platform authenticates users via OIDC with 10-minute RS256 access tokens and HttpOnly, Secure, SameSite=Lax refresh cookies rotated in Redis. Every microservice validates the JWT signature locally without hitting the auth database, enforces tenant_id scoping against the token's org claim to block IDOR attacks, and sits behind Cloudflare WAF rate-limiting rules.",
+      "pitfalls": [
+        "Issuing long-lived 30-day JWT access tokens without a revocation strategy makes it impossible to immediately lock out a stolen credential or terminated employee.",
+        "Checking only that a user is authenticated (valid JWT) without verifying resource ownership (tenant_id / user_id) creates Broken Object Level Authorization (BOLA/IDOR) vulnerabilities.",
+        "Storing JWTs in browser localStorage exposes them to theft via any XSS vulnerability, whereas HttpOnly Secure cookies (with CSRF protection) keep tokens inaccessible to JavaScript."
+      ],
+      "whenToUse": "Use OAuth 2.0/OIDC with short-lived asymmetric JWTs, server-side refresh rotation, explicit RBAC/ownership checks, and edge WAF/rate-limiting for public and multi-tenant APIs.",
+      "whenNotToUse": "Do not force stateless JWTs onto server-rendered monoliths where an opaque HttpOnly session ID backed by Redis already provides instant single-click revocation and smaller cookie payloads.",
+      "relatedTerms": [
+        {
+          "label": "API Gateway (Routing, Auth Offload & Protocol Translation)",
+          "href": "#system-design-016",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "TLS Handshake, Termination & Mutual TLS (mTLS)",
+          "href": "#system-design-011",
+          "relation": "Related"
+        },
+        {
+          "label": "Rate Limiting Algorithms (Token Bucket, Leaky Bucket, Fixed & Sliding Window)",
+          "href": "#system-design-027",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 59,
+      "id": "system-design-059",
+      "term": "Service Discovery & Service Mesh (Sidecar Proxies vs. Proxyless)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "In dynamic cloud clusters where containers scale up, crash, and change IP addresses every minute, hardcoded hostnames break immediately; service discovery maintains a live registry of healthy endpoints. A service mesh builds on discovery by offloading cross-cutting networking concerns—mutual TLS, retries, timeouts, traffic splitting, and telemetry—out of application code into a centrally managed data plane.",
+      "underTheHood": "Service discovery operates in two modes: client-side discovery (the caller queries a registry like Consul, etcd, or xDS and load-balances locally) and server-side discovery (a cluster DNS VIP or load balancer routes to healthy pods). Traditional service meshes (Istio/Envoy, Linkerd) inject an L7 sidecar proxy container into every pod, intercepting traffic via iptables/eBPF to enforce SPIFFE-based mTLS rotation and L7 policies. Newer architectures reduce per-pod memory and hop overhead using node-level ambient/eBPF proxies (Cilium, Istio Ambient) or proxyless gRPC, where the gRPC library consumes the Envoy xDS control plane directly.",
+      "exampleLabel": "Architecture",
+      "example": "# Sidecar Service Mesh (Control Plane -> Data Plane xDS)\n          [ Control Plane: Istio / Linkerd (xDS + SPIFFE CA) ]\n                     / (push routes, certs, policies) \\\n                    v                                  v\n+-------------------------+            +-------------------------+\n| Pod A: [App] <-> [Envoy]| ===mTLS==> | [Envoy] <-> [App] :Pod B|\n+-------------------------+            +-------------------------+\n\n# Proxyless gRPC / Ambient alternative:\n# App (gRPC xDS client) ===mTLS directly==> Target Pod (no per-pod sidecar)",
+      "productionUseCase": "A fintech organization with 60 polyglot microservices (Go, Node.js, Python) adopted a service mesh to enforce zero-trust mTLS with 24-hour automated certificate rotation and uniform golden-signal telemetry across every service without maintaining four separate language SDKs.",
+      "pitfalls": [
+        "Adopting a full sidecar service mesh for a 5-service team adds significant CPU/memory overhead (tens of megabytes per pod), extra tail-latency hops, and complex networking debugging for minimal gain.",
+        "Configuring automatic retries in both the application SDK and the Envoy sidecar silently multiplies retry counts (e.g., 3 x 3 = 9x) and triggers cascading retry storms.",
+        "Misconfiguring sidecar startup ordering causes application containers to fail initial database or secret-manager calls before the Envoy proxy finishes initializing iptables rules."
+      ],
+      "whenToUse": "Adopt a service mesh when operating dozens of polyglot microservices that require uniform zero-trust mTLS, automated traffic shifting (canary/mirroring), and consistent L7 observability.",
+      "whenNotToUse": "Avoid a full sidecar mesh for small homogeneous fleets or monolithic architectures where native Kubernetes DNS/Services, an API gateway, and a single shared RPC library are far simpler to operate.",
+      "relatedTerms": [
+        {
+          "label": "TLS Handshake, Termination & Mutual TLS (mTLS)",
+          "href": "#system-design-011",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Layer 4 (Transport) vs. Layer 7 (Application) Load Balancing",
+          "href": "#system-design-021",
+          "relation": "Related"
+        },
+        {
+          "label": "Cluster Service Discovery, Virtual IPs & Ingress Reverse-Proxy Routing",
+          "href": "docker.html#docker-093",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 60,
+      "id": "system-design-060",
+      "term": "Zero-Downtime Deployments (Rolling, Blue/Green, Canary & Feature Flags)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Shipping code to production should never require a maintenance window or risk breaking 100% of users simultaneously. Modern release engineering decouples deployment (putting new binaries onto servers via Rolling, Blue/Green, or Canary rollouts) from release (exposing new behavior incrementally via feature flags) while ensuring database migrations stay backward-compatible across overlapping versions.",
+      "underTheHood": "Rolling updates replace instances in small batches (maxSurge/maxUnavailable) gated by readiness probes, requiring N and N+1 code versions to coexist cleanly. Blue/Green runs a full parallel Green fleet and flips load-balancer routing atomically for instant rollback at the cost of 2x temporary compute. Canary releases route a small slice (1% -> 5% -> 25% -> 100%) to the new version while an automated controller (Argo Rollouts/Flagger) compares error rates and p99 latency against the baseline, halting and reverting automatically on regression. Database schema changes use the Expand-and-Contract pattern: deploy additive nullable columns first, backfill and dual-write, switch reads, and drop legacy columns only in a later release.",
+      "exampleLabel": "Config",
+      "example": "# Progressive Canary Rollout with Automated SLO Rollback Gate\nstrategy:\n  canary:\n    steps:\n      - setWeight: 5               # Expose 5% of live traffic to v2\n      - pause: { duration: 5m }\n      - analysis:                  # Auto-abort & revert if SLO degrades\n          metrics: [http_5xx_rate < 0.005, p99_latency_ms < 250]\n      - setWeight: 25\n      - pause: { duration: 10m }\n      - setWeight: 100             # Promote v2 after clean analysis",
+      "productionUseCase": "A SaaS billing team ships a rewritten tax-calculation engine behind a percentage feature flag using a canary deployment. At 5% canary traffic, automated analysis detects a 0.8% spike in rounding mismatches for EU VAT invoices and automatically rolls back the canary in 90 seconds without impacting the other 95% of customers.",
+      "pitfalls": [
+        "Running destructive database migrations (DROP COLUMN, RENAME COLUMN, or table-locking ALTER) during a rolling deploy immediately crashes still-running v1 instances that query the old schema.",
+        "Performing a Blue/Green switchback after Green has already written incompatible schema formats or cache payloads corrupts Blue reads unless state remains backward-compatible.",
+        "Leaving hundreds of stale, uncleaned feature flags in code creates an untestable combinatorial explosion of dead branches and surprise production regressions."
+      ],
+      "whenToUse": "Use rolling updates with readiness probes as the baseline for all stateless services, add automated canary analysis for high-risk revenue paths, and wrap major behavior changes in temporary feature flags.",
+      "whenNotToUse": "Avoid full Blue/Green duplication for massive stateful clusters or multi-terabyte databases where 2x infrastructure cost and dual-write state synchronization are impractical; use rolling/canary with expand-and-contract migrations instead.",
+      "relatedTerms": [
+        {
+          "label": "Graceful Shutdown, Load-Balancer Deregistration & Connection Draining",
+          "href": "#system-design-057",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Declarative Reconciliation Loops, Rolling Updates & Automated Rollbacks",
+          "href": "docker.html#docker-094",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Branching Workflows Compared: Trunk-Based vs. GitHub Flow vs. GitFlow",
+          "href": "git.html#git-055",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
