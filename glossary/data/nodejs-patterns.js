@@ -3302,6 +3302,366 @@ window.GLOSSARY_TRACKS["nodejs-patterns"] = {
           "relation": "Next"
         }
       ]
+    },
+    {
+      "index": 91,
+      "id": "nodejs-patterns-091",
+      "term": "Rate Limiting in Node.js (Token Bucket & Redis Sliding Window Lua)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Rate limiting enforces a fair request quota per API key, IP, or tenant so abusive bots, buggy retry loops, or sudden tenant spikes cannot exhaust backend capacity. Across multiple Node.js replicas, local in-memory counters fail to coordinate global quotas, so production rate limiters execute atomic Token Bucket or Sliding Window algorithms directly inside Redis via Lua scripts.",
+      "underTheHood": "Naive read-increment-expire rate limiting in Redis suffers from race conditions between GET and INCR across concurrent Node.js pods, and fixed-window counters allow 2x traffic bursts right across minute boundaries. Executing a Lua script via EVALSHA runs atomically on Redis's single-threaded command loop in one network round-trip. A Token Bucket Lua script stores the current token count and last_refill_ms in a Redis hash, computes elapsed tokens using Redis's server TIME (avoiding Node.js clock skew), deducts 1 token if available, and sets a key TTL equal to full refill time. Responses return standard RateLimit-Remaining and Retry-After headers alongside HTTP 429 Too Many Requests.",
+      "exampleLabel": "Node.js",
+      "example": "import Redis from 'ioredis';\n\nconst redis = new Redis(process.env.REDIS_URL);\n// Atomic Token Bucket Lua script executed in one Redis round-trip\nredis.defineCommand('tokenBucket', {\n  numberOfKeys: 1,\n  lua: `\n    local now = tonumber(ARGV[1]) local rate = tonumber(ARGV[2]) local cap = tonumber(ARGV[3])\n    local data = redis.call('HMGET', KEYS[1], 'tokens', 'ts')\n    local tokens = tonumber(data[1]) or cap\n    local ts = tonumber(data[2]) or now\n    tokens = math.min(cap, tokens + ((now - ts) / 1000) * rate)\n    if tokens < 1 then return {0, math.floor(tokens)} end\n    redis.call('HMSET', KEYS[1], 'tokens', tokens - 1, 'ts', now)\n    redis.call('PEXPIRE', KEYS[1], math.ceil((cap / rate) * 1000) * 2)\n    return {1, math.floor(tokens - 1)}`\n});\n\nexport async function allowRequest(tenantId, ratePerSec = 50, burst = 100) {\n  const [allowed, remaining] = await redis.tokenBucket(`rl:${tenantId}`, Date.now(), ratePerSec, burst);\n  return { allowed: allowed === 1, remaining };\n}",
+      "productionUseCase": "A public developer API experienced periodic database saturation whenever customer CI pipelines spun up 200 parallel build jobs hitting the same token. Deploying a Redis Lua Token Bucket middleware in Fastify with per-plan burst quotas, fail-open fallback on Redis timeout, and RateLimit-Reset headers stabilized database CPU under 45% and cut abusive 5xx errors to zero.",
+      "pitfalls": [
+        "Choosing fail-closed behavior without a strict 50 ms Redis timeout causes a brief Redis hiccup to reject 100% of legitimate API traffic with 500s; decide explicitly between fail-open (availability) and fail-closed (security/billing).",
+        "Rate limiting solely by req.ip behind a CDN or corporate NAT without trusting X-Forwarded-For accurately either blocks thousands of users behind one office IP or lets attackers spoof arbitrary IPs.",
+        "Using Redis Sorted Set (ZADD/ZREMRANGEBYSCORE) sliding logs for high-throughput keys (10,000 req/s) consumes massive Redis memory compared to O(1)-memory Token Bucket or Sliding Window Counter."
+      ],
+      "whenToUse": "Apply at the API gateway or Node.js edge middleware for public APIs, authentication endpoints (brute-force defense), expensive LLM/AI inference routes, and multi-tenant SaaS tier enforcement.",
+      "whenNotToUse": "Avoid layering redundant Redis rate-limit round-trips on every internal microservice hop when edge gateways (Envoy, Cloudflare, Kong) already enforce tenant quotas; use local load shedding internally instead.",
+      "relatedTerms": [
+        {
+          "label": "Rate Limiting Algorithms (Token Bucket & Sliding Window)",
+          "href": "system-design.html#system-design-027",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Load Shedding & Adaptive Admission Control",
+          "href": "#nodejs-patterns-092",
+          "relation": "Next"
+        },
+        {
+          "label": "Bulkhead Isolation Pattern",
+          "href": "#nodejs-patterns-090",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 92,
+      "id": "nodejs-patterns-092",
+      "term": "Load Shedding & Adaptive Admission Control Under Event-Loop Lag",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Rate limiting protects against individual noisy callers, but load shedding protects the Node.js process itself when aggregate legitimate traffic exceeds what the event loop can process. Instead of accepting every request until event-loop lag climbs to 5 seconds and every user times out, load shedding rejects excess low-priority requests immediately with 503 Service Unavailable so the remaining accepted requests finish within SLO.",
+      "underTheHood": "Node.js exposes perf_hooks.monitorEventLoopDelay({ resolution: 20 }) and performance.eventLoopUtilization() to measure scheduling lag in nanoseconds with negligible overhead. When event-loop delay (e.g., p99 lag > 70 ms), active heap ratio, or in-flight concurrency crosses a configured threshold, an early HTTP middleware sheds incoming requests before JSON body parsing, auth crypto, or DB queries execute. Advanced admission controllers implement priority-based shedding (dropping background sync or analytics requests first while admitting checkout and health checks) and Little's Law / AIMD (Additive Increase, Multiplicative Decrease) concurrency limits that dynamically shrink max in-flight work as service latency rises.",
+      "exampleLabel": "Node.js",
+      "example": "import { monitorEventLoopDelay } from 'node:perf_hooks';\n\nconst eld = monitorEventLoopDelay({ resolution: 20 });\neld.enable();\n\n// Reject excess traffic early before body parsing or DB work when loop lags\nexport function loadShedMiddleware(maxLagMs = 70) {\n  return (req, res, next) => {\n    if (req.url === '/healthz' || req.url === '/readyz') return next();\n    const lagMs = eld.percentile(99) / 1e6;\n    if (lagMs > maxLagMs) {\n      res.setHeader('Retry-After', '1');\n      res.statusCode = 503;\n      return res.end(JSON.stringify({ error: 'Server overloaded, retry shortly' }));\n    }\n    return next();\n  };\n}",
+      "productionUseCase": "During a flash sale, a ticketing API built on Fastify received 6x normal traffic before Kubernetes HPA could finish provisioning new pods. Previously, the event loop froze under 4,000 queued requests, causing liveness probes to fail and triggering a rolling crash loop. Adding monitorEventLoopDelay-based load shedding at 75 ms (while exempting /healthz and /checkout/complete) preserved 99.8% checkout success and let HPA scale cleanly.",
+      "pitfalls": [
+        "Shedding Kubernetes /healthz or /livez probe endpoints during high load causes the orchestrator to kill and restart healthy-but-busy pods, shrinking fleet capacity right when you need it most.",
+        "Returning 503 without Retry-After or shedding indiscriminately without priority tiers causes critical payment callbacks to be dropped alongside low-value polling traffic.",
+        "Forgetting to periodically call eld.reset() causes the monitorEventLoopDelay histogram to reflect historical spikes from hours ago, keeping the server permanently stuck in shed mode."
+      ],
+      "whenToUse": "Enable on every latency-sensitive Node.js API facing unpredictable traffic bursts, flash sales, or expensive downstream dependencies where graceful degradation beats total collapse.",
+      "whenNotToUse": "Avoid shedding traffic on asynchronous queue workers that already pull work at a strictly bounded concurrency; for workers, simply lower concurrency or pause queue consumption instead.",
+      "relatedTerms": [
+        {
+          "label": "Event Loop Lag & Utilization Monitoring",
+          "href": "#nodejs-patterns-064",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Backpressure, Bounded Queues & Load Shedding",
+          "href": "system-design.html#system-design-046",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Liveness, Readiness & Startup Health Check Endpoints",
+          "href": "#nodejs-patterns-098",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 93,
+      "id": "nodejs-patterns-093",
+      "term": "Transactional Outbox Pattern (Atomic DB Write + Relay Publisher)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Writing to PostgreSQL and publishing an event to Kafka or BullMQ are two separate network systems that cannot share a single commit—if the Node.js process crashes between them, you get either a committed order with no event or a phantom event for a rolled-back order. The Transactional Outbox Pattern solves this dual-write problem by inserting the event into an outbox table inside the exact same local database transaction, then relaying committed rows asynchronously to the broker.",
+      "underTheHood": "Inside a single SQL transaction, the service executes both its domain mutation (e.g., INSERT INTO orders) and an INSERT INTO outbox_events (id, aggregate_id, event_type, payload, created_at). Because both writes commit atomically via the database WAL, an event exists if and only if the domain state change committed. A separate relay process either polls unpublished rows using SELECT ... FOR UPDATE SKIP LOCKED (allowing multiple concurrent relay workers without contention) or streams the PostgreSQL WAL via Debezium CDC into Kafka. Because the relay guarantees at-least-once delivery—if the relay crashes after publishing to the broker but before marking published_at, it will republish—downstream consumers must be idempotent using the outbox event's UUID.",
+      "exampleLabel": "Node.js",
+      "example": "// 1. Atomic domain write + outbox record in one PostgreSQL transaction\nexport async function createOrderWithOutbox(pool, order) {\n  const client = await pool.connect();\n  try {\n    await client.query('BEGIN');\n    await client.query('INSERT INTO orders (id, total_cents) VALUES ($1, $2)', [order.id, order.totalCents]);\n    await client.query(\n      'INSERT INTO outbox_events (id, topic, payload) VALUES ($1, $2, $3)',\n      [order.eventId, 'orders.created', JSON.stringify(order)]\n    );\n    await client.query('COMMIT');\n  } catch (err) { await client.query('ROLLBACK'); throw err; }\n  finally { client.release(); }\n}\n\n// 2. Concurrent-safe relay worker using SKIP LOCKED\nexport async function relayOutboxBatch(pool, publishFn) {\n  const { rows } = await pool.query(\n    `SELECT id, topic, payload FROM outbox_events WHERE published_at IS NULL\n     ORDER BY created_at ASC LIMIT 50 FOR UPDATE SKIP LOCKED`\n  );\n  for (const row of rows) {\n    await publishFn(row.topic, row.id, row.payload);\n    await pool.query('UPDATE outbox_events SET published_at = NOW() WHERE id = $1', [row.id]);\n  }\n}",
+      "productionUseCase": "An e-commerce fulfillment pipeline previously published RabbitMQ events immediately after Sequelize commits; roughly 0.03% of orders vanished from warehouse shipping whenever pods received SIGTERM or RabbitMQ blipped mid-request. Introducing a PostgreSQL outbox_events table relayed via Debezium CDC into Kafka eliminated lost fulfillment events completely while decoupling API latency from broker availability.",
+      "pitfalls": [
+        "Polling the outbox table without FOR UPDATE SKIP LOCKED across multiple relay replicas causes duplicate publishing races and severe row-lock contention under load.",
+        "Holding the PostgreSQL transaction open while awaiting the network call to Kafka/Redis inside relayOutboxBatch exhausts DB connections if the broker slows down; keep DB transactions short or use CDC.",
+        "Forgetting to partition or prune published outbox rows turns outbox_events into a multi-hundred-gigabyte table that degrades sequential scans and autovacuum performance."
+      ],
+      "whenToUse": "Use whenever a Node.js service must atomically update a relational or document database and reliably notify downstream services, queues, or search indexes without losing events.",
+      "whenNotToUse": "Skip the outbox pattern for best-effort analytics, clickstream telemetry, or cache invalidations where occasional message loss on crash is acceptable and zero-latency simplicity matters more.",
+      "relatedTerms": [
+        {
+          "label": "Transactional Outbox Pattern & Change Data Capture",
+          "href": "system-design.html#system-design-051",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Idempotent API & Consumer Pattern",
+          "href": "#nodejs-patterns-087",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Saga Pattern (Orchestration vs. Choreography)",
+          "href": "#nodejs-patterns-094",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 94,
+      "id": "nodejs-patterns-094",
+      "term": "Saga Pattern (Orchestration vs. Choreography & Compensating Actions)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "When a business workflow spans multiple independent microservices and databases (such as reserving inventory, charging a card, and booking a courier), distributed two-phase commit locks do not scale. A Saga breaks the workflow into a sequence of local ACID transactions where every forward step has a matching compensating action (like releasing stock or refunding the card) that semantically undoes prior work if a later step fails.",
+      "underTheHood": "Sagas follow two coordination topologies: Choreography, where each service reacts to domain events and emits the next event (simple for 2-3 steps, but opaque and hard to trace at 6+ steps), and Orchestration, where a central durable state machine (a BullMQ Flow, Temporal workflow, or persisted Postgres state machine) commands each participant and tracks step transitions. Every step and compensation must be idempotent and retryable because the orchestrator itself can crash mid-compensation. Sagas provide eventual consistency without ACID isolation (ACD without I), meaning intermediate states like ORDER_PENDING are visible to other transactions—requiring semantic locks (e.g., pending holds) to prevent dirty reads or double-spending.",
+      "exampleLabel": "Node.js",
+      "example": "export async function executeCheckoutSaga(orderId, steps) {\n  const completed = [];\n  try {\n    for (const step of steps) {\n      // Each forward action must persist state idempotently using orderId\n      await step.execute(orderId);\n      completed.push(step);\n    }\n    return { status: 'COMPLETED', orderId };\n  } catch (err) {\n    // Run compensating actions in reverse LIFO order; retry until durable\n    for (const step of completed.reverse()) {\n      try { await step.compensate(orderId); }\n      catch (compErr) {\n        await enqueueCompensationDLQ(orderId, step.name, compErr);\n      }\n    }\n    return { status: 'COMPENSATED', orderId, reason: err.message };\n  }\n}",
+      "productionUseCase": "A travel booking platform coordinated flight holds, hotel reservations, and payment capture across three separate Node.js services. Early event-choreographed Sagas created cyclic event bugs and orphaned hotel charges whenever airline APIs timed out. Migrating to a persisted Saga orchestrator with explicit PENDING_HOLD states, LIFO compensating refunds, and a durable compensation retry queue cut stuck bookings by 98% and gave support engineers a single timeline view.",
+      "pitfalls": [
+        "Assuming a compensating action can never fail—if a refund or inventory-release call times out, dropping the error leaves the system permanently inconsistent unless compensations are durably retried.",
+        "Designing non-commutative or non-idempotent compensations breaks when network retries deliver a cancel command before or twice after the forward reserve command.",
+        "Ignoring missing isolation (e.g., allowing a user to spend funds that are simultaneously reserved by an in-flight Saga) leads to race conditions unless you model explicit PENDING semantic locks."
+      ],
+      "whenToUse": "Use Orchestrated Sagas for multi-service workflows with 3+ steps, strict auditability requirements, and clear rollback semantics (payments, travel bookings, order fulfillment, provisioning).",
+      "whenNotToUse": "Do not build a distributed Saga if all participating tables live in the same database—a single local ACID SQL transaction is orders of magnitude simpler, faster, and strictly isolated.",
+      "relatedTerms": [
+        {
+          "label": "Transactional Outbox Pattern",
+          "href": "#nodejs-patterns-093",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Saga Pattern (Orchestration vs. Choreography)",
+          "href": "system-design.html#system-design-052",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Distributed Locks, Redlock Trade-offs & Fencing Tokens",
+          "href": "#nodejs-patterns-095",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 95,
+      "id": "nodejs-patterns-095",
+      "term": "Distributed Locks, Redlock Trade-offs & Fencing Tokens",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "A distributed lock coordinates mutually exclusive access to a shared resource across separate Node.js processes—preventing two workers from simultaneously running the same billing sweep or mutating the same external file. However, a lease-based lock alone cannot guarantee strict correctness under V8 GC pauses or network delays unless the downstream storage system validates a monotonically increasing fencing token.",
+      "underTheHood": "A single-instance Redis lock acquires ownership atomically with SET lock:key uniqueToken NX PX ttlMs and releases it via a Lua script that checks GET lock:key == uniqueToken before calling DEL (preventing a slow worker from accidentally deleting another worker's newer lock). Redlock attempts quorum acquisition across N=5 independent Redis masters, but as Martin Kleppmann demonstrated, wall-clock drift and process pauses (such as a 15-second V8 Mark-Sweep-Compact pause or OS swap) can expire a lock while the paused Node.js worker still believes it holds it. For true safety, a consensus store like etcd, ZooKeeper, or PostgreSQL advisory/sequence locks issues a monotonic fencing token with every lease; the storage server rejects any write carrying a token lower than the highest token already seen.",
+      "exampleLabel": "Node.js",
+      "example": "import crypto from 'node:crypto';\nimport Redis from 'ioredis';\n\nconst redis = new Redis(process.env.REDIS_URL);\n// Atomic compare-and-delete Lua script prevents releasing someone else's lock\nconst UNLOCK_LUA = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end`;\n\nexport async function withRedisLock(key, ttlMs, fn) {\n  const token = crypto.randomUUID();\n  const ok = await redis.set(key, token, 'PX', ttlMs, 'NX');\n  if (ok !== 'OK') return { acquired: false };\n  try {\n    return { acquired: true, result: await fn(token) };\n  } finally {\n    await redis.eval(UNLOCK_LUA, 1, key, token);\n  }\n}",
+      "productionUseCase": "A SaaS billing worker used a plain Redis SET NX lock with a 10-second TTL to guard nightly Stripe invoice finalization. When a worker hit a 12-second event-loop stall during heavy JSON serialization, its lock expired, a second worker acquired the lock, and both workers finalized overlapping invoices. Moving lock ownership to PostgreSQL transactional leases with a monotonic fencing version column rejected stale writes deterministically.",
+      "pitfalls": [
+        "Releasing a Redis lock with a plain DEL command without verifying the owner token lets a stalled worker delete the active lock held by a healthy peer, causing mutual exclusion collapse.",
+        "Relying on Redis async replication (primary-replica failover) for correctness locks allows two clients to acquire the same lock simultaneously if the primary crashes before replicating the SET NX key.",
+        "Treating Redlock as a silver bullet for financial safety without downstream fencing-token validation still fails whenever a V8 GC pause or network partition outlasts the lock TTL."
+      ],
+      "whenToUse": "Use single-instance Redis SET NX locks strictly for efficiency (avoiding duplicate cache rebuilds or redundant cron work). Use consensus leases (etcd/PostgreSQL) plus fencing tokens whenever mutual exclusion is required for data correctness.",
+      "whenNotToUse": "Do not introduce distributed locks when database row-level optimistic concurrency (WHERE version = $1), UNIQUE constraints, or partitioned Kafka consumer groups already serialize access cleanly.",
+      "relatedTerms": [
+        {
+          "label": "Distributed Locks & Fencing Token Verification",
+          "href": "system-design.html#system-design-086",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Cache-Aside, Read-Through & Stampede Locking",
+          "href": "#nodejs-patterns-096",
+          "relation": "Next"
+        },
+        {
+          "label": "Idempotent API & Consumer Pattern",
+          "href": "#nodejs-patterns-087",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 96,
+      "id": "nodejs-patterns-096",
+      "term": "Cache-Aside, Read-Through & Stampede Locking in Node.js",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Caching cuts database read load and latency dramatically, but when a hot key expires under high concurrency, hundreds of Node.js pods simultaneously miss the cache and slam the database with identical queries—a Cache Stampede (thundering herd). Combining Cache-Aside with in-process single-flight coalescing, distributed rebuild locks, and TTL jitter keeps database load flat even during peak expiry events.",
+      "underTheHood": "In Cache-Aside, application code checks Redis first, falls back to the database on a miss, and populates Redis with a base TTL plus random jitter (e.g., ttl + Math.random() * 60s) so keys provisioned together do not expire simultaneously (preventing Cache Avalanche). Inside each Node.js process, an in-flight Promise Map coalesces concurrent misses for the same key into one outbound DB call. Across pods, a short-lived Redis SET NX rebuild lock or Probabilistic Early Recomputation (PER / XFetch) elects one pod to refresh the key while peers either serve slightly stale cached data (stale-while-revalidate) or wait briefly and re-read Redis. Negative caching (storing a short-TTL sentinel for missing IDs) protects the database against Cache Penetration attacks.",
+      "exampleLabel": "Node.js",
+      "example": "const inflight = new Map(); // Per-process single-flight deduplication\n\nexport async function getCachedProduct(redis, db, productId) {\n  const key = `prod:${productId}`;\n  const cached = await redis.get(key);\n  if (cached !== null) return JSON.parse(cached);\n\n  if (inflight.has(key)) return inflight.get(key);\n\n  const loader = (async () => {\n    const row = await db.findProduct(productId);\n    // Add 0-60s jitter to prevent synchronized expiration avalanches\n    const ttlSec = 300 + Math.floor(Math.random() * 60);\n    // Cache null sentinel briefly (30s) to block cache-penetration scans\n    await redis.set(key, JSON.stringify(row ?? null), 'EX', row ? ttlSec : 30);\n    return row;\n  })().finally(() => inflight.delete(key));\n\n  inflight.set(key, loader);\n  return loader;\n}",
+      "productionUseCase": "A media streaming homepage cached its trending catalog JSON in Redis with a strict 5-minute TTL. Every 5 minutes on the dot, 800 concurrent requests missed simultaneously, spiking PostgreSQL CPU to 100% and causing 6-second page loads. Adding per-process single-flight Promise coalescing, stale-while-revalidate background refresh, and 20% TTL jitter flattened PostgreSQL read QPS by 94% and eliminated the 5-minute latency sawtooth.",
+      "pitfalls": [
+        "Failing to delete the key from the in-flight Promise Map inside a .finally() block permanently caches a rejected Promise in memory whenever a transient DB error occurs.",
+        "Using uniform TTLs on batch-warmed keys creates synchronized Cache Avalanches where thousands of keys expire at the exact same second and overwhelm the primary database.",
+        "Caching mutable user-specific data without an invalidation strategy or short TTL causes stale-read bugs where users update their profile and immediately see old values on refresh."
+      ],
+      "whenToUse": "Use Cache-Aside with TTL jitter and single-flight coalescing for read-heavy, hot-key workloads (catalogs, feature flags, public profiles, permissions) where database read throughput is the bottleneck.",
+      "whenNotToUse": "Avoid caching highly unique, write-heavy, or strictly linearizable data (such as real-time account balances or one-time tokens) where cache hit rates are low and staleness causes correctness bugs.",
+      "relatedTerms": [
+        {
+          "label": "In-Flight Request Coalescing (Single-Flight)",
+          "href": "#nodejs-patterns-059",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Cache Stampede, Request Coalescing & Early Refresh",
+          "href": "system-design.html#system-design-038",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Caching Topologies: Cache-Aside & Read-Through",
+          "href": "system-design.html#system-design-036",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 97,
+      "id": "nodejs-patterns-097",
+      "term": "Request-Reply Correlation Over Asynchronous Message Brokers",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Sometimes a Node.js API must trigger work over an asynchronous message broker (like RabbitMQ, NATS, or Redis) and wait for a correlated response from a remote worker before replying to the caller. Request-Reply Correlation pairs a unique correlationId with a replyTo address so a single shared reply queue can multiplex thousands of concurrent in-flight RPCs without creating a temporary queue per request.",
+      "underTheHood": "The requester generates a random correlationId (UUIDv4), registers a pending Promise resolver and timeout timer in a local Map<correlationId, { resolve, reject, timer }>, and publishes the command with headers { correlationId, replyTo: instanceReplyQueue }. In RabbitMQ, the Direct Reply-To pseudo-queue (amq.rabbitmq.reply-to) avoids broker queue-declaration churn entirely; in NATS, inbox subjects achieve sub-millisecond multiplexing. When the remote worker finishes, it publishes the result to replyTo with the identical correlationId. The requester's reply listener looks up the Map entry, clears the timeout timer, deletes the entry, and resolves the awaiting Promise. Strict timeout cleanup is mandatory so orphaned entries never leak V8 heap memory.",
+      "exampleLabel": "Node.js",
+      "example": "import crypto from 'node:crypto';\n\nexport class BrokerRpcClient {\n  constructor(publishFn, replyQueue) {\n    this.publishFn = publishFn;\n    this.replyQueue = replyQueue;\n    this.pending = new Map();\n  }\n  onReply({ correlationId, payload, error }) {\n    const entry = this.pending.get(correlationId);\n    if (!entry) return; // Late reply after timeout: safely discard\n    clearTimeout(entry.timer);\n    this.pending.delete(correlationId);\n    error ? entry.reject(new Error(error)) : entry.resolve(payload);\n  }\n  request(topic, data, timeoutMs = 5000) {\n    const correlationId = crypto.randomUUID();\n    return new Promise((resolve, reject) => {\n      const timer = setTimeout(() => {\n        this.pending.delete(correlationId);\n        reject(new Error(`RPC timeout after ${timeoutMs}ms`));\n      }, timeoutMs);\n      this.pending.set(correlationId, { resolve, reject, timer });\n      this.publishFn(topic, { data, correlationId, replyTo: this.replyQueue });\n    });\n  }\n}",
+      "productionUseCase": "A document-signing gateway needed synchronous fraud-scoring results from a Python ML worker fleet running behind RabbitMQ. Initially, creating a brand-new exclusive temporary queue per HTTP request overwhelmed the RabbitMQ Erlang broker at 600 req/s. Switching to one long-lived reply queue per Node.js pod with correlationId Promise multiplexing and 2-second timeouts scaled cleanly to 4,500 req/s with flat broker CPU.",
+      "pitfalls": [
+        "Declaring and deleting a temporary exclusive reply queue for every single RPC request hammers the message broker's metadata store and triggers severe latency spikes under load.",
+        "Omitting a timeout cleanup path leaks unresolved Promise closures in the pending Map whenever a worker crashes or drops a reply, causing a slow, fatal V8 heap memory leak.",
+        "Forgetting that the awaiting Node.js pod can restart mid-flight means the reply arrives at a dead instance; callers must handle timeouts and retries idempotently."
+      ],
+      "whenToUse": "Use when integrating Node.js gateways with broker-attached heterogeneous workers (Python ML, legacy JVM services) where direct HTTP/gRPC connectivity is unavailable or load-leveling through a broker is required.",
+      "whenNotToUse": "Prefer direct HTTP/2 or gRPC with load balancing for standard synchronous service-to-service RPCs; layering synchronous Request-Reply over a message broker adds broker hop latency and operational complexity.",
+      "relatedTerms": [
+        {
+          "label": "Publish/Subscribe Domain Events Across Processes",
+          "href": "#nodejs-patterns-085",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Message Queues vs. Append-Only Event Logs",
+          "href": "system-design.html#system-design-041",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Cooperative Async Cancellation with AbortController",
+          "href": "#nodejs-patterns-015",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 98,
+      "id": "nodejs-patterns-098",
+      "term": "Liveness, Readiness & Startup Health Check Endpoints",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Orchestrators like Kubernetes rely on three distinct health probes to manage Node.js containers without causing outages: Startup asks whether initialization finished, Readiness asks whether the pod can currently serve traffic, and Liveness asks whether the process is deadlocked and must be killed and restarted. Mixing up liveness and readiness is one of the most common causes of self-inflicted fleet-wide outages.",
+      "underTheHood": "A Liveness endpoint (/livez) must stay strictly local and cheap—verifying only that the Node.js event loop can accept and answer an HTTP request (never querying PostgreSQL, Redis, or upstream APIs). If /livez checks an external database and the database hiccups for 10 seconds, Kubernetes restarts every single API pod simultaneously, turning a brief DB blip into a cold-start thundering herd. A Readiness endpoint (/readyz) checks essential local dependencies (with tight 500 ms timeouts) and immediately returns 503 the instant SIGTERM is received so kube-proxy removes the pod from load-balancer endpoints before existing connections drain. Startup probes (/startupz) protect slow-booting services (warming caches or loading ML weights) from premature liveness kills.",
+      "exampleLabel": "Node.js",
+      "example": "import http from 'node:http';\n\nlet isShuttingDown = false;\nlet isInitialized = false;\n\nexport function createHealthHandler(checkDb) {\n  return async (req, res) => {\n    if (req.url === '/livez') {\n      // Strictly process-local: NEVER check external DBs in liveness probes\n      res.writeHead(200); return res.end('ok');\n    }\n    if (req.url === '/startupz') {\n      res.writeHead(isInitialized ? 200 : 503); return res.end(isInitialized ? 'started' : 'booting');\n    }\n    if (req.url === '/readyz') {\n      if (isShuttingDown || !isInitialized) { res.writeHead(503); return res.end('draining'); }\n      const dbOk = await checkDb().catch(() => false);\n      res.writeHead(dbOk ? 200 : 503); return res.end(dbOk ? 'ready' : 'not-ready');\n    }\n  };\n}\nprocess.on('SIGTERM', () => { isShuttingDown = true; });",
+      "productionUseCase": "A SaaS platform's /healthz endpoint ran SELECT 1 against PostgreSQL and was wired to both Kubernetes livenessProbe and readinessProbe. During a 15-second primary database failover, all 40 Node.js pods failed liveness simultaneously, entered CrashLoopBackOff, and hammered the newly promoted primary with 40x connection storms on boot. Splitting /livez (process-only) from /readyz (DB + SIGTERM drain) turned subsequent failovers into brief 503 blips with zero pod restarts.",
+      "pitfalls": [
+        "Checking downstream databases or third-party APIs inside a liveness probe causes Kubernetes to restart your entire fleet whenever an external dependency experiences transient latency.",
+        "Returning 200 on /readyz after receiving SIGTERM allows the load balancer to keep routing new HTTP requests to a terminating pod, causing 502 Bad Gateway errors during rolling deploys.",
+        "Failing to set tight timeouts (e.g., 500 ms) on /readyz dependency checks lets hanging sockets pile up every probe interval until the health endpoint itself exhausts file descriptors."
+      ],
+      "whenToUse": "Implement distinct /livez, /readyz, and (when boot exceeds 5 seconds) /startupz endpoints on every containerized Node.js HTTP service and worker with an admin health port.",
+      "whenNotToUse": "Do not expose unauthenticated deep dependency diagnostics (DB hostnames, Redis versions, internal error messages) on public internet-facing ingress routes; keep health endpoints internal or minimal.",
+      "relatedTerms": [
+        {
+          "label": "Graceful Shutdown Pattern",
+          "href": "#nodejs-patterns-058",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Liveness, Readiness & Startup Health Probes",
+          "href": "system-design.html#system-design-056",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Liveness vs. Readiness vs. Startup Probes in Clusters",
+          "href": "docker.html#docker-095",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 99,
+      "id": "nodejs-patterns-099",
+      "term": "OpenTelemetry Auto-Instrumentation & Distributed Trace Propagation",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "When a single user click fans out across an API gateway, three Node.js microservices, Redis, PostgreSQL, and a BullMQ worker, isolated log files cannot tell you which hop burned 900 ms. OpenTelemetry (OTel) automatically creates spans for every inbound/outbound call and propagates a W3C traceparent header across HTTP and message queues so every log line and timing breakdown stitches into one end-to-end distributed trace.",
+      "underTheHood": "In Node.js, the OpenTelemetry SDK must be loaded before application modules (via node --import ./tracing.mjs app.mjs) so its ESM loader hooks and CommonJS require-in-the-middle patches can instrument http, undici, pg, ioredis, and BullMQ before they are imported. Active span context flows transparently across async/await boundaries using AsyncLocalStorage (AsyncLocalStorageContextManager). For outbound HTTP calls, the W3C TraceContext propagator injects traceparent: 00-<traceId>-<spanId>-<flags> headers; for async queues, producers inject the active context into job metadata and consumers extract it to link producer and consumer spans. Spans are buffered in a BatchSpanProcessor and exported asynchronously over OTLP/HTTP or OTLP/gRPC to an OpenTelemetry Collector with head or tail sampling.",
+      "exampleLabel": "Node.js",
+      "example": "// Load BEFORE app startup: node --import ./tracing.mjs server.mjs\nimport { NodeSDK } from '@opentelemetry/sdk-node';\nimport { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';\nimport { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';\nimport { resourceFromAttributes } from '@opentelemetry/resources';\n\nconst sdk = new NodeSDK({\n  resource: resourceFromAttributes({ 'service.name': process.env.SERVICE_NAME || 'orders-api' }),\n  traceExporter: new OTLPTraceExporter({ url: process.env.OTEL_EXPORTER_OTLP_ENDPOINT }),\n  instrumentations: [getNodeAutoInstrumentations({\n    '@opentelemetry/instrumentation-fs': { enabled: false } // Avoid noisy fs span overhead\n  })]\n});\n\nsdk.start();\nprocess.on('SIGTERM', () => sdk.shutdown().finally(() => process.exit(0)));",
+      "productionUseCase": "A fintech checkout flow suffered intermittent 3-second p99 spikes that neither CPU graphs nor PostgreSQL slow-query logs could explain. Enabling OpenTelemetry auto-instrumentation with W3C traceparent propagation into BullMQ and injecting traceId into Pino JSON logs revealed within an hour that an uncached DNS lookup inside a fraud-check HTTP client was stalling 4% of requests on musl/Alpine containers.",
+      "pitfalls": [
+        "Importing the OTel SDK inside server.mjs after importing Express, Fastify, or pg breaks auto-instrumentation silently because module hooks miss already-loaded dependencies.",
+        "Leaving @opentelemetry/instrumentation-fs enabled in production generates tens of thousands of noisy filesystem spans per second, inflating CPU usage and collector ingestion bills.",
+        "Exporting 100% of traces at high QPS without head or tail-based sampling overwhelms the Node.js BatchSpanProcessor queue and causes unexpected memory growth or dropped spans."
+      ],
+      "whenToUse": "Enable on every production multi-service or queue-driven Node.js backend, correlating active trace_id and span_id into structured Pino/Winston logs for instant log-to-trace pivoting.",
+      "whenNotToUse": "Avoid shipping raw, unsampled high-cardinality attributes (like full SQL literals or raw user emails) onto spans, and skip heavy SDK overhead in ultra-short-lived CLI scripts where startup latency dominates.",
+      "relatedTerms": [
+        {
+          "label": "Implicit Context Propagation with AsyncLocalStorage",
+          "href": "#nodejs-patterns-069",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Observability Pillars & OpenTelemetry Tracing",
+          "href": "system-design.html#system-design-055",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "OpenTelemetry Distributed Tracing in Go",
+          "href": "golang.html#golang-089",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 100,
+      "id": "nodejs-patterns-100",
+      "term": "Staff-Level Node.js Production Readiness Checklist & War Stories",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Shipping a Node.js service that passes unit tests is easy; operating one that survives flash sales, container OOM limits, rolling deploys, and partial dependency outages requires disciplined runtime engineering. Staff-level production readiness synthesizes event-loop protection, bounded memory/pools, fail-fast resilience, graceful draining, and high-signal telemetry into a repeatable pre-launch gate.",
+      "underTheHood": "A production-hardened Node.js container aligns every layer with the host runtime: V8's --max-old-space-size is explicitly capped at ~70-75% of the cgroup v2 memory limit (leaving room for off-heap Buffers, native addons, and code space); HTTP servers configure keepAliveTimeout higher than the upstream load balancer's idle timeout (preventing 502 ECONNRESET races) alongside strict headersTimeout and requestTimeout; SIGTERM flips /readyz to 503, waits for load-balancer endpoint propagation, drains in-flight requests, and closes DB/Redis/BullMQ clients cleanly; and continuous metrics track event-loop p99 lag, active handles, GC pause duration, and heap space utilization. Every external boundary enforces timeouts, idempotency keys, circuit breakers, and bounded concurrency.",
+      "exampleLabel": "Node.js",
+      "example": "import http from 'node:http';\nimport { monitorEventLoopDelay } from 'node:perf_hooks';\n\nconst server = http.createServer(app);\n// Keep-alive timeout > ALB/Nginx default (60s) prevents intermittent 502 resets\nserver.keepAliveTimeout = 65_000;\nserver.headersTimeout = 66_000;\nserver.requestTimeout = 30_000;\n\nconst eld = monitorEventLoopDelay({ resolution: 20 });\neld.enable();\n\nasync function shutdown(signal) {\n  console.log({ signal }, 'SIGTERM received: failing readiness & draining');\n  markNotReady(); // /readyz -> 503 immediately\n  setTimeout(() => {\n    server.close(async () => { await closePools(); process.exit(0); });\n  }, 5000); // Grace window for kube-proxy / ALB deregistration\n}\nprocess.on('SIGTERM', () => shutdown('SIGTERM'));",
+      "productionUseCase": "A high-traffic fintech API suffered mysterious 502 Bad Gateway spikes during every routine deploy and minor traffic surge. A staff-level production readiness audit uncovered three compounding defects: Node.js's default 5-second keepAliveTimeout raced with AWS ALB's 60-second idle timeout; missing --max-old-space-size caused silent Exit 137 OOM kills; and SIGTERM closed the server immediately without a 5-second readiness-drain delay. Fixing all three eliminated deploy-time 502s entirely and raised monthly availability from 99.82% to 99.995%.",
+      "pitfalls": [
+        "Leaving Node.js's default 5-second server.keepAliveTimeout behind a 60-second AWS ALB or Nginx proxy causes intermittent 502 Bad Gateway errors when the proxy reuses a socket Node.js just closed.",
+        "Setting --max-old-space-size equal to 100% of the container memory limit guarantees Linux OOMKilled (Exit 137) because V8 new-space, native C++ Buffers, and libuv stacks consume memory outside old-space.",
+        "Treating unhandledRejection or uncaughtException by logging and continuing leaves the Node.js process in a half-corrupted state with leaked locks and sockets; log, flush telemetry, drain briefly, and crash-restart cleanly."
+      ],
+      "whenToUse": "Run this production readiness checklist before launching any new Tier-1 Node.js service, migrating to containers, or conducting a post-incident architecture review.",
+      "whenNotToUse": "Do not block early internal prototypes or hackathons on full multi-region chaos testing, but always include baseline timeouts, graceful SIGTERM handling, and structured logging from day one.",
+      "relatedTerms": [
+        {
+          "label": "V8 Heap Sizing Inside Containers",
+          "href": "#nodejs-patterns-075",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Staff-Level Container Hardening & War Stories",
+          "href": "docker.html#docker-100",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Staff-Level Go Service Architecture & War Stories",
+          "href": "golang.html#golang-100",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
