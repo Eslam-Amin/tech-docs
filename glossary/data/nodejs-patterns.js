@@ -1502,6 +1502,366 @@ window.GLOSSARY_TRACKS["nodejs-patterns"] = {
           "relation": "Related"
         }
       ]
+    },
+    {
+      "index": 41,
+      "id": "nodejs-patterns-041",
+      "term": "Strategy Pattern (Pluggable Algorithms: Auth, Pricing, Compression)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Think of the Strategy pattern as a power outlet with interchangeable plugs: the host service defines a stable contract (inputs, outputs, and error semantics), while the specific algorithm plugged into it can change at startup or per request. Instead of growing a tangled switch statement every time a new authentication provider, pricing tier, or compression codec arrives, you isolate each algorithm behind a uniform function or object interface. The calling context stays completely agnostic to how the work is performed, making each strategy independently testable and swappable.",
+      "underTheHood": "In JavaScript and Node.js, functions are first-class values, so a Strategy is frequently a plain function or a small object literal conforming to a shared signature rather than a heavyweight class hierarchy. A context module receives a strategy map or factory registry (often a frozen Map or plain object keyed by strategy name) and dispatches dynamically via lookup, keeping V8 call sites clean when strategy shapes remain consistent. Because each strategy encapsulates its own configuration closure or stateless execution function, adding a new variant requires zero edits to existing callers, adhering strictly to the Open/Closed Principle. At runtime, async strategies return Promises with normalized domain results and standardized error types so upstream orchestration never branches on vendor-specific exceptions.",
+      "exampleLabel": "Node.js",
+      "example": "// Pluggable pricing strategies sharing an identical contract\nconst pricingStrategies = new Map([\n  ['standard', ({ subtotal }) => subtotal],\n  ['vip', ({ subtotal }) => Math.round(subtotal * 0.85)],\n  ['bulk', ({ subtotal, qty }) => (qty >= 10 ? Math.round(subtotal * 0.8) : subtotal)],\n]);\n\nexport function createCheckoutCalculator(strategies = pricingStrategies) {\n  return function calculateTotal(tier, cart) {\n    const strategy = strategies.get(tier);\n    if (!strategy) {\n      // Fail fast on unknown strategy keys instead of silent fallback\n      throw new RangeError(`Unsupported pricing strategy: ${tier}`);\n    }\n    return strategy(cart);\n  };\n}",
+      "productionUseCase": "Production Node.js backends rely on Strategy for multi-tenant authentication (JWT, API key, OAuth2, mTLS), regional shipping and tax calculators, storage backends (S3 vs. GCS vs. local disk), and content negotiation (gzip vs. brotli vs. zstd). Payment gateways routinely dispatch to Stripe, Adyen, or Braintree strategies selected by merchant region or failover state without touching checkout orchestration code.",
+      "pitfalls": [
+        "Passing a bloated God-context object into every strategy leaks internal state and tightly couples strategies to unrelated parts of the application, defeating isolation.",
+        "Allowing strategies to throw raw third-party SDK errors forces the caller to write provider-specific catch blocks; every strategy must translate failures into a common domain error contract.",
+        "Using unvalidated user input directly as a plain-object property key (strategies[userTier]) opens prototype-pollution or inherited-property bugs like '__proto__' or 'toString'; always use Map or Object.hasOwn."
+      ],
+      "whenToUse": "Use Strategy when a single business operation has two or more interchangeable algorithms that vary by tenant, runtime configuration, feature flag, or request header, and you expect more variants to be added over time.",
+      "whenNotToUse": "Do not introduce a strategy registry or interface abstraction for a single fixed algorithm or a simple two-branch boolean check that is unlikely to expand; premature indirection obscures control flow.",
+      "relatedTerms": [
+        {
+          "label": "Factory Function Pattern",
+          "href": "#nodejs-patterns-022",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "State Pattern",
+          "href": "#nodejs-patterns-042",
+          "relation": "Next"
+        },
+        {
+          "label": "Adapter Pattern",
+          "href": "#nodejs-patterns-026",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 42,
+      "id": "nodejs-patterns-042",
+      "term": "State Pattern (Explicit Lifecycle & Connection State Machines)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Think of a traffic light or an order lifecycle where valid actions depend strictly on the current phase: you can refund a paid order, but you cannot ship a cancelled one. Without the State pattern, code accumulates boolean flags like isConnecting, isAuthenticated, and isDraining that can drift into impossible combinations. By representing each lifecycle phase as an explicit state object with its own permitted transitions and handlers, illegal operations become structurally impossible and state changes become auditable.",
+      "underTheHood": "The State pattern delegates behavioral methods from a context object (such as a WebSocket client, circuit breaker, or payment workflow) to a current state instance or transition table entry. Each state implements the same event interface (for example, connect, send, close, timeout) and decides both what side effects to run and which next state to transition into via a single guarded setState() method on the context. In async Node.js services, transitions must guard against stale callbacks and out-of-order Promise resolutions by checking a monotonic transition epoch or verifying the current state before mutating. Explicit transition tables also make it trivial to emit structured telemetry or audit logs on every state edge.",
+      "exampleLabel": "Node.js",
+      "example": "// Explicit connection state machine preventing illegal transitions\nconst TRANSITIONS = {\n  DISCONNECTED: { connect: 'CONNECTING' },\n  CONNECTING: { ready: 'CONNECTED', fail: 'DISCONNECTED' },\n  CONNECTED: { send: 'CONNECTED', drain: 'DRAINING', fail: 'DISCONNECTED' },\n  DRAINING: { close: 'DISCONNECTED' },\n};\n\nexport class ConnectionMachine {\n  constructor() { this.state = 'DISCONNECTED'; }\n\n  transition(event) {\n    const next = TRANSITIONS[this.state]?.[event];\n    if (!next) {\n      // Reject impossible lifecycle edges loudly in production\n      throw new Error(`Invalid transition: ${this.state} -> ${event}`);\n    }\n    this.state = next;\n    return this.state;\n  }\n}",
+      "productionUseCase": "Engineering teams use explicit state machines for database and message-broker connection managers, circuit breakers (Closed, Open, Half-Open), multi-step order fulfillment (Pending, Authorized, Captured, Shipped, Refunded), and graceful server shutdown lifecycles. Persisting the current state column alongside transition rules prevents double-charging or duplicate webhook processing under concurrent retries.",
+      "pitfalls": [
+        "Firing async I/O inside a transition without guarding against re-entrancy allows a second concurrent event to read the old state and trigger duplicate side effects; transition to an intermediate state like CONNECTING synchronously before awaiting.",
+        "Silently ignoring invalid transitions instead of throwing or logging metrics hides protocol bugs and race conditions until data corruption surfaces downstream.",
+        "Splitting state logic partially inside state handlers and partially inside external if-checks on context.state breaks encapsulation and reintroduces flag spaghetti."
+      ],
+      "whenToUse": "Use the State pattern whenever an entity or resource has three or more lifecycle phases with strict rules about which events are legal in each phase and how behavior changes across phases.",
+      "whenNotToUse": "Avoid building a full state-machine object graph for simple two-state toggles (enabled/disabled) or pure data-transformation pipelines where behavior never varies by historical phase.",
+      "relatedTerms": [
+        {
+          "label": "Strategy Pattern",
+          "href": "#nodejs-patterns-041",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Async Initialization Queue",
+          "href": "#nodejs-patterns-040",
+          "relation": "Related"
+        },
+        {
+          "label": "Circuit Breaker Pattern",
+          "href": "#nodejs-patterns-089",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 43,
+      "id": "nodejs-patterns-043",
+      "term": "Command Pattern (Serializable Actions, Audit Logs & Undo/Queueing)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Think of a restaurant order slip written by a waiter and clipped to the kitchen rail: instead of shouting instructions directly to a chef in real time, the request is captured as a self-contained record that can be queued, logged, retried, or cancelled. The Command pattern turns an operation and its parameters into a first-class data object or executable descriptor decoupled from the invoker. This separation lets you persist actions for audit trails, ship them across Redis queues, or pair them with compensating undo logic.",
+      "underTheHood": "In Node.js, the Command pattern takes two complementary forms: executable command closures that bundle an execute() and optional undo() method with captured dependencies, and serializable command envelopes ({ type, payload, metadata, idempotencyKey }) dispatched to registered handler functions. Because closures cannot be JSON-serialized across processes or restarts, production backends separate the pure data command envelope from its stateless handler registry. An invoker middleware wraps handler execution to record immutable audit entries, enforce idempotency, measure latency, and route failures to retry or dead-letter queues without the domain handler knowing anything about queueing or persistence.",
+      "exampleLabel": "Node.js",
+      "example": "// Decoupled serializable command envelope and audited invoker\nexport function createCommandBus(handlers, auditLog) {\n  return async function dispatch(command) {\n    const handler = handlers.get(command.type);\n    if (!handler) throw new Error(`Unknown command: ${command.type}`);\n\n    const startedAt = Date.now();\n    try {\n      const result = await handler(command.payload, command.meta);\n      await auditLog.append({ ...command, status: 'OK', ms: Date.now() - startedAt });\n      return result;\n    } catch (err) {\n      await auditLog.append({ ...command, status: 'ERR', error: err.message });\n      throw err;\n    }\n  };\n}",
+      "productionUseCase": "Teams apply the Command pattern in financial ledgers, administrative control planes, collaborative editors, and asynchronous job workers where every state-mutating intent must be authorized, audited, and replayable. It also underpins CQRS write pipelines and BullMQ job payloads where HTTP handlers enqueue serializable commands for background execution.",
+      "pitfalls": [
+        "Embedding live objects like database connections, Express req/res instances, or class prototypes inside command payloads breaks JSON serialization and prevents offloading commands to durable queues.",
+        "Implementing undo() as naive state overwriting fails in concurrent multi-user systems where another command modified the same record in between; production systems prefer explicit compensating commands.",
+        "Creating hundreds of tiny single-line command classes for trivial read queries adds boilerplate without delivering queueing, auditability, or undo benefits."
+      ],
+      "whenToUse": "Use Command when operations must be logged for compliance audits, queued for asynchronous or delayed execution, retried safely, batch-executed, or paired with compensating undo actions.",
+      "whenNotToUse": "Do not wrap simple synchronous helper calls or read-only lookups in command buses and handler registries when direct function invocation is clearer and requires no auditing or queueing.",
+      "relatedTerms": [
+        {
+          "label": "Chain of Responsibility Pattern",
+          "href": "#nodejs-patterns-044",
+          "relation": "Next"
+        },
+        {
+          "label": "Background Job Queues (BullMQ)",
+          "href": "#nodejs-patterns-083",
+          "relation": "Related"
+        },
+        {
+          "label": "CQRS Architecture",
+          "href": "system-design.html#system-design-053",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 44,
+      "id": "nodejs-patterns-044",
+      "term": "Chain of Responsibility Pattern (Decoupled Handler Pipelines)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Picture an airport security checkpoint or a support escalation desk: each station inspects a passenger or ticket, handles it if it falls within its authority, or passes it along to the next station in line. Chain of Responsibility decouples the sender of a request from the specific receiver by linking independent handler units into an ordered sequence. Each handler can short-circuit the chain with a final result, enrich the context and pass forward, or reject the request early.",
+      "underTheHood": "In Node.js, a Chain of Responsibility is typically implemented as an ordered array of async handler functions (ctx, next) => Promise<void> or linked handler objects with a handle(req) method rather than deeply nested inheritance trees. A lightweight runner iterates through the chain using an index pointer, invoking each handler only when the previous one calls next() or returns a continuation sentinel. Because handlers are async, the runner must reject duplicate next() invocations to prevent subtle double-execution bugs and must propagate rejected Promises back to the caller so centralized error boundaries can catch them.",
+      "exampleLabel": "Node.js",
+      "example": "// Async Chain of Responsibility for webhook fraud & schema screening\nexport function createPipeline(handlers) {\n  return async function execute(context) {\n    for (const handle of handlers) {\n      const outcome = await handle(context);\n      // Any handler may short-circuit with a terminal decision\n      if (outcome?.done) return outcome.result;\n    }\n    return { accepted: true, context };\n  };\n}\n\nconst screenWebhook = createPipeline([\n  async (ctx) => (!ctx.signatureValid ? { done: true, result: { accepted: false, reason: 'bad_sig' } } : null),\n  async (ctx) => (ctx.isDuplicate ? { done: true, result: { accepted: true, deduped: true } } : null),\n  async (ctx) => { ctx.normalized = true; },\n]);",
+      "productionUseCase": "Node.js services use Chain of Responsibility for multi-stage fraud screening, support-ticket routing, webhook ingestion filters, rule-based authorization checks, and multi-tier cache/storage fallbacks (L1 memory -> L2 Redis -> L3 Postgres). It enables teams to insert, reorder, or feature-flag individual checks without editing adjacent handlers.",
+      "pitfalls": [
+        "Failing to define a guaranteed terminal fallback at the end of the chain causes unhandled requests to fall off the pipeline silently with undefined results.",
+        "Allowing implicit ordering dependencies between handlers (for example, handler C quietly assumes handler A mutated ctx.user) makes reordering fragile unless context contracts are explicitly typed or validated.",
+        "Mutating shared nested objects inside context before a downstream handler rejects can leave partial side effects if handlers perform database writes instead of pure evaluation."
+      ],
+      "whenToUse": "Use Chain of Responsibility when multiple independent processors may handle, enrich, or short-circuit a request in a configurable sequence and the sender should not be coupled to which handler wins.",
+      "whenNotToUse": "Skip this pattern when every request always executes a fixed, unconditional sequence of two or three steps that never short-circuit or reorder; plain sequential await statements are far easier to trace.",
+      "relatedTerms": [
+        {
+          "label": "Middleware Pipeline Pattern",
+          "href": "#nodejs-patterns-045",
+          "relation": "Next"
+        },
+        {
+          "label": "Command Pattern",
+          "href": "#nodejs-patterns-043",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Composite Pattern",
+          "href": "#nodejs-patterns-030",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 45,
+      "id": "nodejs-patterns-045",
+      "term": "Middleware Pipeline Pattern (Express/Fastify/Koa Onion Model)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Think of the Middleware Pipeline as layers of an onion surrounding your core route handler: an incoming request travels inward through logging, authentication, and validation layers, hits the business endpoint at the center, and then travels back outward through response compression, header injection, and timing metrics. Unlike a one-way chain, the Koa-style async onion model lets each layer run code both before and after downstream handlers complete. Express uses a linear callback next(err) chain, while Fastify optimizes the same concept into explicit lifecycle hooks.",
+      "underTheHood": "In the Koa onion model, a compose() helper recursively wraps middleware functions so calling await next() invokes dispatch(i + 1) and suspends the outer frame on the microtask queue until all inner middleware Promises settle. A guard variable tracks the highest dispatched index to throw immediately if a middleware accidentally calls next() twice. Express 4 instead advances an internal router stack via synchronous next() callbacks and only traps errors passed to next(err) (Express 5 adds automatic rejected-Promise forwarding). Fastify avoids generic middleware wrapping overhead by compiling typed lifecycle hook arrays (onRequest, preParsing, preValidation, preHandler, onSend, onResponse) per route for predictable V8 inlining and lower per-request allocation.",
+      "exampleLabel": "Node.js",
+      "example": "// Minimal Koa-style async onion middleware composer\nexport function compose(middlewares) {\n  return function run(ctx) {\n    let lastIndex = -1;\n    function dispatch(i) {\n      if (i <= lastIndex) return Promise.reject(new Error('next() called multiple times'));\n      lastIndex = i;\n      const fn = middlewares[i];\n      if (!fn) return Promise.resolve();\n      return Promise.resolve(fn(ctx, () => dispatch(i + 1)));\n    }\n    return dispatch(0);\n  };\n}\n\nconst timing = async (ctx, next) => {\n  const start = performance.now();\n  await next(); // Execute inner layers and route handler\n  ctx.headers['x-response-time'] = `${(performance.now() - start).toFixed(1)}ms`;\n};",
+      "productionUseCase": "Nearly every HTTP and gRPC Node.js API uses middleware pipelines to separate cross-cutting infrastructure concerns—request IDs, structured access logging, CORS, rate limiting, JWT verification, body parsing, and error serialization—from route-specific business logic. Centralizing these layers guarantees consistent security headers and telemetry across hundreds of endpoints.",
+      "pitfalls": [
+        "Forgetting to return or await next() causes the outer middleware to finish early, logging premature response times or missing downstream async errors completely.",
+        "Writing to the HTTP response after calling next() or sending headers in two different middlewares triggers ERR_HTTP_HEADERS_SENT crashes in production.",
+        "Registering heavy global middleware (such as full JSON body parsing or session DB lookups) above health-check and static routes wastes CPU and DB connections on every probe."
+      ],
+      "whenToUse": "Use a Middleware Pipeline for cross-cutting transport concerns (auth, logging, metrics, rate limiting, error formatting) that apply uniformly across groups of HTTP, WebSocket, or RPC endpoints.",
+      "whenNotToUse": "Do not embed complex domain business rules or multi-table transaction orchestration inside HTTP middleware; keep business workflows in a transport-agnostic Service Layer so CLI jobs and queue workers can reuse them.",
+      "relatedTerms": [
+        {
+          "label": "Chain of Responsibility Pattern",
+          "href": "#nodejs-patterns-044",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Plugin Architecture (Fastify Model)",
+          "href": "#nodejs-patterns-056",
+          "relation": "Next"
+        },
+        {
+          "label": "HTTP Middleware Chains in Go",
+          "href": "golang.html#golang-048",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 46,
+      "id": "nodejs-patterns-046",
+      "term": "Iterator & Async Generator Pagination Pattern",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Imagine reading a million-row ledger one page at a time instead of photocopying the entire archive onto your desk before reading the first line. The Async Generator Pagination pattern hides cursor tokens, page-size math, and retry loops behind a standard JavaScript async iterable so callers simply write a clean for await...of loop. Memory usage stays flat at one page regardless of total dataset size, and the caller controls pacing naturally through pull-based consumption.",
+      "underTheHood": "An async generator function (async function*) returns an AsyncGenerator object implementing both Symbol.asyncIterator and the iterator protocol ({ next(), return(), throw() }). Each yield suspends the generator's execution frame on the heap without blocking the libuv event loop and resumes only when the consumer requests the next item, providing built-in pull-based backpressure. If the consumer exits early with break or throws an exception inside for await...of, JavaScript automatically invokes the generator's return() method, triggering any finally block to release database cursors or abort in-flight HTTP fetches via AbortSignal.",
+      "exampleLabel": "Node.js",
+      "example": "// Pull-based keyset pagination using an async generator\nexport async function* paginateEvents(client, { limit = 100, signal } = {}) {\n  let cursor = null;\n  while (true) {\n    if (signal?.aborted) throw signal.reason;\n    // Fetch one page using a stable keyset cursor, never OFFSET\n    const { items, nextCursor } = await client.listEvents({ cursor, limit, signal });\n    for (const item of items) {\n      yield item;\n    }\n    if (!nextCursor || items.length === 0) return;\n    cursor = nextCursor;\n  }\n}\n\n// Consumer processes arbitrarily large datasets with O(1) memory\n// for await (const evt of paginateEvents(apiClient)) { await process(evt); }",
+      "productionUseCase": "Backend teams use async generator pagination for bulk data exports, nightly billing sweeps, S3/Stripe/GitHub API crawlers, and database backfill scripts that traverse millions of records inside memory-constrained containers. Wrapping third-party paginated SDKs in async generators also eliminates duplicated cursor-loop boilerplate across services.",
+      "pitfalls": [
+        "Using OFFSET/LIMIT pagination under the hood on live mutable tables causes skipped or duplicated records when rows are inserted or deleted mid-scan, and degrades linearly to O(N) scan cost; use keyset/cursor pagination.",
+        "Accumulating yielded records into an in-memory array (const all = []; for await (const x of gen) all.push(x)) defeats streaming backpressure and triggers V8 out-of-memory crashes.",
+        "Failing to clean up underlying database cursors or HTTP streams inside a finally block leaks connections when a consumer breaks out of the loop early."
+      ],
+      "whenToUse": "Use async generator pagination whenever a service consumes paginated HTTP APIs, database cursors, or object-store listings whose total result set may be unbounded or larger than safe memory budgets.",
+      "whenNotToUse": "Do not wrap a single-page bounded query (such as fetching a user's top 10 notifications) in an async generator; returning a plain Promise<Array> is simpler and avoids iterator state-machine overhead.",
+      "relatedTerms": [
+        {
+          "label": "Async Iterators & Generators Over Streams",
+          "href": "#nodejs-patterns-038",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "API Pagination (Cursor vs. Offset)",
+          "href": "system-design.html#system-design-025",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Cooperative Async Cancellation",
+          "href": "#nodejs-patterns-015",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 47,
+      "id": "nodejs-patterns-047",
+      "term": "Template Method & Hook Lifecycle Pattern",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Think of a factory assembly line with fixed safety gates—intake inspection, core assembly, quality sign-off, and packaging—where each product model only customizes the core assembly station. The Template Method pattern locks the invariant skeleton of an algorithm in one place while delegating variable steps to subclasses or, more idiomatically in Node.js, to injected lifecycle hooks. This guarantees that critical invariants like validation, metrics, and cleanup always run in the exact right order.",
+      "underTheHood": "Classic OOP implements Template Method via an abstract base class whose final orchestration method invokes overridable protected methods. In idiomatic Node.js, inheritance hierarchies are fragile and hard to compose, so engineers favor a functional Hook Lifecycle pattern: a higher-order orchestrator accepts a configuration object containing optional async hooks (beforeRun, execute, onError, afterRun) and runs them inside a try/finally skeleton. This preserves V8 hidden-class predictability, avoids prototype-chain coupling, and mirrors how frameworks like Fastify, Vitest, and BullMQ expose deterministic lifecycle phases.",
+      "exampleLabel": "Node.js",
+      "example": "// Idiomatic Node.js hook-based Template Method for batch jobs\nexport function createJobRunner({ name, validate, execute, onSuccess, onError, cleanup }) {\n  return async function runJob(payload, logger) {\n    const started = performance.now();\n    try {\n      if (validate) await validate(payload); // Optional pre-flight hook\n      const result = await execute(payload); // Required variable step\n      if (onSuccess) await onSuccess(result);\n      logger.info({ job: name, ms: performance.now() - started }, 'job_succeeded');\n      return result;\n    } catch (err) {\n      if (onError) await onError(err, payload);\n      logger.error({ job: name, err }, 'job_failed');\n      throw err;\n    } finally {\n      if (cleanup) await cleanup(payload); // Invariant resource release\n    }\n  };\n}",
+      "productionUseCase": "Teams use Template Method and lifecycle hooks to standardize ETL pipelines, webhook processors, scheduled cron jobs, and test harnesses so every worker automatically enforces schema validation, distributed tracing spans, structured timing logs, and lock release without duplicating boilerplate.",
+      "pitfalls": [
+        "Building deep multi-level class inheritance trees for Template Method leads to the fragile base class problem, where changing a parent hook ordering silently breaks distant subclasses.",
+        "Allowing an error thrown inside an onError or cleanup hook to mask the original domain exception obscures root-cause diagnostics; wrap secondary hook errors or log them separately.",
+        "Exposing too many granular hooks (beforeA, afterA, beforeB, afterB) leaks internal execution details and makes refactoring the skeleton impossible without breaking callers."
+      ],
+      "whenToUse": "Use Template Method or lifecycle hooks when multiple workflows share an identical invariant execution skeleton (auth, locking, telemetry, cleanup) and differ only in well-defined domain steps.",
+      "whenNotToUse": "Avoid forcing loosely related workflows into a shared template skeleton with numerous conditional flags; prefer explicit composition of small helper functions when flows diverge significantly.",
+      "relatedTerms": [
+        {
+          "label": "Decorator Pattern",
+          "href": "#nodejs-patterns-027",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Plugin Architecture (Fastify Model)",
+          "href": "#nodejs-patterns-056",
+          "relation": "Related"
+        },
+        {
+          "label": "Dependency Injection",
+          "href": "#nodejs-patterns-048",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 48,
+      "id": "nodejs-patterns-048",
+      "term": "Dependency Injection (Explicit Constructor/Factory Wiring)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Imagine a coffee machine that takes any compatible water filter and bean hopper handed to it rather than welding a specific brand permanently inside its chassis. Dependency Injection (DI) means a module never hard-imports concrete stateful singletons like a live database pool, Stripe client, or system clock; instead, it receives those collaborators as explicit parameters to its constructor or factory function. All concrete wiring happens once at the application's entry point (the Composition Root), making every unit trivially testable with plain in-memory fakes.",
+      "underTheHood": "In Node.js, static ES module imports are resolved and cached at load time, which makes mocking module-level database singletons brittle and reliant on monkey-patching loaders. Explicit DI bypasses module-cache coupling by exporting pure factory functions (for example, createOrderService({ orderRepo, paymentGateway, clock })) or classes with constructor arguments. At process startup, a single composition root (src/container.js or src/app.js) instantiates infrastructure clients in dependency order, wires repositories and services together, and registers shutdown hooks in reverse order. Because dependencies are plain object references in closures or instance fields, there is zero runtime reflection overhead and full compatibility with strict TypeScript or JSDoc contracts.",
+      "exampleLabel": "Node.js",
+      "example": "// Explicit factory-based Dependency Injection (zero module-mocking needed)\nexport function createInvoiceService({ invoiceRepo, mailer, clock = Date }) {\n  if (!invoiceRepo || !mailer) {\n    throw new TypeError('invoiceRepo and mailer dependencies are required');\n  }\n  return {\n    async issueInvoice(customerId, amountCents) {\n      const invoice = {\n        id: crypto.randomUUID(),\n        customerId,\n        amountCents,\n        issuedAt: new Date(clock.now()).toISOString(),\n      };\n      await invoiceRepo.save(invoice);\n      await mailer.sendInvoice(customerId, invoice);\n      return invoice;\n    },\n  };\n}",
+      "productionUseCase": "Production Node.js services use explicit DI to decouple domain logic from PostgreSQL pools, Redis clients, third-party HTTP APIs, and wall-clock time. This lets CI pipelines run thousands of deterministic unit tests in milliseconds with in-memory stubs while swapping real cloud adapters in staging and production from a single bootstrap file.",
+      "pitfalls": [
+        "Injecting 10 or more dependencies into a single constructor is a structural smell indicating the module violates the Single Responsibility Principle and is becoming a God Service.",
+        "Passing a mutable global config or full container object instead of the narrow collaborators a module actually needs hides true coupling and makes unit tests painful to construct.",
+        "Defaulting factory parameters to live production singletons (mailer = defaultSmtpClient) causes accidental network calls in tests whenever a caller forgets to pass a fake."
+      ],
+      "whenToUse": "Use explicit constructor or factory DI for all stateful infrastructure collaborators (databases, queues, HTTP clients, loggers, clocks, and feature flags) across your application layers.",
+      "whenNotToUse": "Do not inject pure stateless utility functions or language built-ins (such as Math, URL parsing, or pure formatting helpers); importing pure functions directly keeps signatures clean.",
+      "relatedTerms": [
+        {
+          "label": "Factory Function Pattern",
+          "href": "#nodejs-patterns-022",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "IoC Containers vs. Service Locator",
+          "href": "#nodejs-patterns-049",
+          "relation": "Next"
+        },
+        {
+          "label": "Singleton Pattern & Module-Cache Caveats",
+          "href": "#nodejs-patterns-021",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 49,
+      "id": "nodejs-patterns-049",
+      "term": "Inversion of Control (IoC) Containers vs. Service Locator Anti-Pattern",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Think of an IoC container as a stage manager who hands every actor their props before the curtain rises, whereas a Service Locator is a giant backstage warehouse that every actor runs into mid-scene to grab whatever they want. Both centralize dependency registration, but with an IoC container (like Awilix or NestJS DI), modules still declare their needs explicitly at the boundary and never know the container exists. With a Service Locator, business modules import the global registry and pull dependencies dynamically, hiding coupling and turning missing dependencies into runtime surprises.",
+      "underTheHood": "An IoC container maintains a directed acyclic graph (DAG) of dependency registrations with explicit lifetimes—SINGLETON (one instance per process), SCOPED (one instance per HTTP request, often backed by a child container), and TRANSIENT (fresh instance per resolution). At resolution time, the container topologically resolves constructor or factory parameters (via proxy parameter inspection in Awilix or decorator metadata in NestJS/Inversify) and detects circular dependencies immediately. By contrast, a Service Locator exposes a static get('userRepo') lookup inside domain code, defeating static analysis, hiding what a module requires to run, and forcing tests to bootstrap and reset global container state between runs.",
+      "exampleLabel": "Node.js",
+      "example": "// Lightweight explicit IoC container with singleton & per-request scope\nexport function createContainer() {\n  const factories = new Map();\n  const singletons = new Map();\n  return {\n    register(name, factory, { singleton = true } = {}) {\n      factories.set(name, { factory, singleton });\n    },\n    resolve(name, scope = new Map()) {\n      const entry = factories.get(name);\n      if (!entry) throw new Error(`Unregistered dependency: ${name}`);\n      const cache = entry.singleton ? singletons : scope;\n      if (!cache.has(name)) cache.set(name, entry.factory(this, scope));\n      return cache.get(name);\n    },\n  };\n}",
+      "productionUseCase": "Large multi-team Node.js platforms (NestJS, Fastify + Awilix) adopt IoC containers to manage request-scoped dependencies—such as per-request correlation loggers, tenant-scoped database sessions, and unit-of-work transaction handles—while keeping domain services completely decoupled from the container API.",
+      "pitfalls": [
+        "Passing the container itself into services and calling container.resolve('paymentRepo') inside business methods degenerates an IoC container into the Service Locator anti-pattern.",
+        "Injecting a request-scoped dependency (like a per-request transaction or user context) into a process-wide singleton creates a captive dependency bug that leaks one user's data into another user's request.",
+        "Relying on string-token registration without startup graph validation delays wiring typos until an obscure production code path executes at runtime."
+      ],
+      "whenToUse": "Use an IoC container when your service has dozens of modules with mixed singleton and per-request lifetimes where manual composition-root wiring has become repetitive and error-prone.",
+      "whenNotToUse": "Avoid heavyweight decorator-based IoC frameworks for small-to-medium microservices where a 40-line explicit composition root file wires all dependencies transparently with zero magic.",
+      "relatedTerms": [
+        {
+          "label": "Dependency Injection",
+          "href": "#nodejs-patterns-048",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Plugin Architecture (Fastify Model)",
+          "href": "#nodejs-patterns-056",
+          "relation": "Related"
+        },
+        {
+          "label": "Implicit Context with AsyncLocalStorage",
+          "href": "#nodejs-patterns-069",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 50,
+      "id": "nodejs-patterns-050",
+      "term": "Service Layer Pattern (Domain Orchestration vs. Transport Layer)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Think of an HTTP route handler as a receptionist who translates incoming phone calls into clear work orders, while the Service Layer is the operations team that actually executes the business workflow. The transport layer knows about HTTP status codes, cookies, headers, and JSON serialization, whereas the Service Layer knows about business invariants, authorization rules, transactions, and domain events. Keeping these two worlds strictly separated ensures that an HTTP endpoint, a GraphQL resolver, a CLI script, and a BullMQ worker can all invoke the exact same business logic.",
+      "underTheHood": "A Service Layer exposes coarse-grained use-case methods (such as transferFunds, cancelSubscription, or publishArticle) that accept validated plain-object inputs and return domain results or typed domain errors—never Express req/res objects or HTTP status codes. Internally, a service method coordinates repositories, domain entities, external adapters, and Unit of Work transactions, enforcing authorization and idempotency invariants before emitting domain events. Transport controllers stay thin (typically 10–20 lines): they parse and validate the incoming DTO, call one service method, and map the returned value or domain error to an HTTP response or gRPC status code.",
+      "exampleLabel": "Node.js",
+      "example": "// Transport-agnostic Service Layer coordinating domain rules and persistence\nexport function createTransferService({ accountRepo, uow, eventBus }) {\n  return {\n    async transfer({ fromId, toId, amountCents, actorId }) {\n      if (amountCents <= 0) throw new DomainError('INVALID_AMOUNT');\n      return uow.run(async (tx) => {\n        const source = await accountRepo.findById(fromId, tx);\n        if (!source || source.ownerId !== actorId) throw new DomainError('FORBIDDEN');\n        if (source.balanceCents < amountCents) throw new DomainError('INSUFFICIENT_FUNDS');\n\n        await accountRepo.debit(fromId, amountCents, tx);\n        await accountRepo.credit(toId, amountCents, tx);\n        await eventBus.publish('funds.transferred', { fromId, toId, amountCents });\n        return { status: 'COMPLETED', amountCents };\n      });\n    },\n  };\n}",
+      "productionUseCase": "Engineering organizations enforce a clean Service Layer in every production API so business workflows remain reusable across REST endpoints, webhook consumers, admin CLIs, and background workers. It also enables testing complex business rules directly in memory without spinning up HTTP servers or supertest harnesses.",
+      "pitfalls": [
+        "Passing req, res, or HTTP headers into service methods couples domain logic to Express/Fastify and makes invoking that service from background job queues awkward.",
+        "Returning HTTP status codes like { statusCode: 404 } from services leaks transport concerns inward; throw semantic domain errors and translate them centrally in the transport error handler.",
+        "Turning the Service Layer into a thin passthrough that merely forwards every CRUD call verbatim to a repository adds ceremony without encapsulating any real business invariants."
+      ],
+      "whenToUse": "Use a dedicated Service Layer whenever a backend performs non-trivial business validation, authorization, multi-repository transactions, or workflows shared across multiple entry points.",
+      "whenNotToUse": "For trivial read-only reporting endpoints or pure static-content proxies with zero business rules, a direct query handler in the route module avoids pointless passthrough boilerplate.",
+      "relatedTerms": [
+        {
+          "label": "Dependency Injection",
+          "href": "#nodejs-patterns-048",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "God Service & Anemic Domain Anti-Patterns",
+          "href": "#nodejs-patterns-051",
+          "relation": "Next"
+        },
+        {
+          "label": "DTO & Boundary Validation Pattern",
+          "href": "#nodejs-patterns-052",
+          "relation": "Related"
+        }
+      ]
     }
   ]
 };
