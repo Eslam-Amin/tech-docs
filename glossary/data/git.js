@@ -1852,6 +1852,356 @@ window.GLOSSARY_TRACKS["git"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 51,
+      "id": "git-051",
+      "term": "Pickaxe History Archaeology (git log -S, -G & -L Line Evolution)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "When a function, feature flag, or error message vanished months ago, `git blame` cannot help because the lines are gone. Git's pickaxe flags let you search across the entire historical diff stream: `-S` finds commits that changed the occurrence count of an exact string (introductions and deletions), `-G` finds any commit whose diff patch matches a regex, and `-L` traces the complete life story of a single function or line range over time.",
+      "underTheHood": "`git log -S <string>` counts how many times `<string>` appears in each file's pre-image blob versus post-image blob for every commit and emits the commit only when those counts differ—making it fast and laser-focused on when a symbol was added or removed, while ignoring commits that merely moved the string within the same file. By contrast, `git log -G <regex>` generates the textual diff for every touched file and matches `<regex>` against added or removed diff lines, catching modifications where the count stayed constant. `git log -L :<funcname>:<file>` uses Git's language-aware hunk-header drivers (configured via `.gitattributes` `diff=<lang>`) to locate the function boundaries and walk backward through every patch that intersected that range.",
+      "exampleLabel": "Git CLI",
+      "example": "# Find commits that added or removed the exact feature flag string\ngit log -S \"ENABLE_STRICT_WEBHOOK_HMAC\" --oneline -p\n\n# Find any commit whose diff lines touched a regex pattern (including edits)\ngit log -G \"maxOpenConns\\s*[:=]\" --stat -- internal/db/\n\n# Trace the complete evolution of a single function across all historical commits\ngit log -L :VerifySignature:internal/webhook/hmac.go\n\n# Trace a specific line range (lines 45-70) in a config file\ngit log -L 45,70:deploy/production.yaml",
+      "productionUseCase": "During a postmortem on a silent rate-limit bypass, an engineer needs to know when the `X-Forwarded-For` trust check disappeared from the gateway. Running `git log -S \"trustedProxyCIDRs\" -p` immediately surfaces the exact commit from five months ago that accidentally dropped the check during a middleware refactor.",
+      "pitfalls": [
+        "Using `-S` when searching for a line that was merely refactored (e.g., changing `timeout = 5` to `timeout = 30`) misses the commit because the occurrence count of `timeout` did not change; use `-G` for value edits.",
+        "Running `-G` across a 200,000-commit monorepo without scoping to a pathspec (`-- services/billing/`) or date window (`--since=\"1 year ago\"`) forces Git to compute diffs for every commit and can take minutes."
+      ],
+      "whenToUse": "Use `-S` to find when a symbol, config key, or error string was introduced or deleted; use `-G` to find any diff modifying a pattern; and use `-L :func:file` to audit the full evolution of a critical function.",
+      "whenNotToUse": "Do not use pickaxe flags to search the *current* working tree (use `git grep` instead, which is orders of magnitude faster) or to find which commit broke a test when you don't know which symbol changed (use `git bisect`).",
+      "relatedTerms": [
+        {
+          "label": "Code Forensics: git blame",
+          "href": "#git-050",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Automated Bug Hunting (git bisect)",
+          "href": "#git-049",
+          "relation": "Related"
+        },
+        {
+          "label": "Pathspecs & Glob Magic Signatures",
+          "href": "#git-076",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 52,
+      "id": "git-052",
+      "term": "Parallel Checkouts Without Cloning Twice (git worktree)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "`git worktree` lets you check out multiple branches simultaneously in separate sibling directories while sharing a single `.git` object database. Instead of stashing half-finished work, breaking IDE caches, or rebuilding `node_modules` and Go build caches just to review a colleague's PR or ship an urgent production hotfix, you spin up an isolated worktree in seconds and delete it when done.",
+      "underTheHood": "The primary repository holds the shared object store (`.git/objects`), refs (`.git/refs`), and config, while each linked worktree directory contains a tiny plain-text `.git` file containing `gitdir: /path/to/main-repo/.git/worktrees/<name>`. Inside `.git/worktrees/<name>/`, Git maintains a completely independent `HEAD`, staging `index`, `MERGE_HEAD`/`REBASE_HEAD` state, and optional worktree-specific config (`extensions.worktreeConfig`). To prevent two directories from corrupting the same branch pointer concurrently, Git enforces an invariant that a given local branch can only be checked out in one worktree at a time (though detached `HEAD` checkouts are allowed anywhere).",
+      "exampleLabel": "Git CLI",
+      "example": "# While deep in a refactor on feat/v2-api, create a sibling worktree for a hotfix\ngit worktree add ../api-hotfix -b hotfix/null-header origin/main\n\n# Spin up a detached worktree to run benchmarks or review a PR commit\ngit worktree add --detach ../api-pr-review origin/feat/new-cache\n\n# List all active worktrees, their checked-out branches, and HEAD SHAs\ngit worktree list\n\n# Remove the hotfix directory cleanly once merged and pushed\ngit worktree remove ../api-hotfix\n\n# Prune stale metadata if a worktree folder was manually deleted\ngit worktree prune",
+      "productionUseCase": "An engineer running a 15-minute Docker integration test suite on a large feature branch gets paged for a P1 hotfix. Rather than killing the test run and stashing 25 dirty files, they run `git worktree add ../svc-hotfix -b hotfix/timeout origin/main`, fix and ship the hotfix from the sibling folder, and return to their original terminal with zero lost state.",
+      "pitfalls": [
+        "Creating a linked worktree *inside* the main repository directory without ignoring it causes `git status` in the main repo to treat the nested worktree as a massive untracked directory; always place worktrees in a sibling folder (`../repo-wt`).",
+        "Deleting a worktree directory with `rm -rf` instead of `git worktree remove` leaves stale lock metadata under `.git/worktrees/`, blocking you from checking out that branch elsewhere until you run `git worktree prune`."
+      ],
+      "whenToUse": "Use `git worktree` whenever you need to handle urgent hotfixes, review PRs locally, run side-by-side benchmarks of two branches, or keep a long-running build/test loop undisturbed.",
+      "whenNotToUse": "Avoid `git worktree` when a repository relies heavily on nested Git submodules (where submodule worktree support has historical edge cases) or when a simple `git stash` suffices for a two-minute check.",
+      "relatedTerms": [
+        {
+          "label": "Shelving Work with git stash",
+          "href": "#git-016",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Git Configuration Scopes",
+          "href": "#git-018",
+          "relation": "Related"
+        },
+        {
+          "label": "Modular Monolith Architecture (Node.js)",
+          "href": "nodejs-patterns.html#nodejs-patterns-060",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 53,
+      "id": "git-053",
+      "term": "Client-Side Git Hooks (pre-commit, commit-msg, pre-push)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Client-side Git hooks are executable scripts triggered automatically by local Git lifecycle events—such as formatting staged files before a commit (`pre-commit`), validating Conventional Commit syntax (`commit-msg`), or running fast unit tests before pushing (`pre-push`). They shorten developer feedback loops from minutes in CI to milliseconds on the laptop, though they are strictly advisory because any user can bypass them with `--no-verify`.",
+      "underTheHood": "By default, Git looks for executable files matching fixed hook names inside `.git/hooks/` (which is not version-controlled and not copied on `git clone`). When a hook exits with a non-zero status code, Git aborts the triggering operation (`commit`, `push`, `merge`, etc.). Because `.git/hooks/` cannot be committed directly, production teams either version a `.githooks/` directory and configure `git config core.hooksPath .githooks` or manage hooks declaratively via tools like `pre-commit` (Python/polyglot) or `husky` + `lint-staged` (Node.js), which inspect only staged blobs (`git diff --cached --name-only`) so unstaged working-tree edits do not pollute checks.",
+      "exampleLabel": "Git CLI",
+      "example": "# Point Git to a version-controlled hooks directory in the repository\ngit config core.hooksPath .githooks\n\n# Example .githooks/pre-commit: lint only staged Go files and block secrets\ncat << 'EOF' > .githooks/pre-commit\n#!/usr/bin/env sh\nset -e\nSTAGED_GO=$(git diff --cached --name-only --diff-filter=ACM -- '*.go')\n[ -n \"$STAGED_GO\" ] && gofmt -l $STAGED_GO | grep . && echo \"Run gofmt\" && exit 1\ngitleaks protect --staged --no-banner\nEOF\nchmod +x .githooks/pre-commit\n\n# Emergency bypass when intentionally committing WIP to a local branch\ngit commit --no-verify -m \"wip: checkpoint before rebase\"",
+      "productionUseCase": "A 60-engineer monorepo runs `gitleaks protect --staged`, `commitlint`, and staged-file formatters in `.githooks/` via `pre-commit`, catching 95% of accidental AWS keys, lint failures, and malformed commit messages locally before they ever burn CI runner minutes or leak credentials to a remote.",
+      "pitfalls": [
+        "Running a 4-minute full test suite inside `pre-commit` trains developers to reflexively pass `--no-verify` on every commit, defeating the entire hook suite; keep `pre-commit` under 3 seconds and defer heavy checks to `pre-push` or CI.",
+        "Treating client-side hooks as a security boundary is a critical mistake: any developer or compromised script can bypass them with `--no-verify` or unset `core.hooksPath`, so every security policy must be re-enforced in CI or server-side hooks."
+      ],
+      "whenToUse": "Use client-side hooks for fast, deterministic local guardrails—formatting, linting staged files, secret scanning, and commit-message format validation—to speed up the developer inner loop.",
+      "whenNotToUse": "Never rely on client-side hooks alone for compliance, security gates, or slow integration tests; enforce mandatory policies in server-side `pre-receive` hooks and protected-branch CI checks.",
+      "relatedTerms": [
+        {
+          "label": "Conventional Commits & SemVer",
+          "href": "#git-054",
+          "relation": "Next"
+        },
+        {
+          "label": "Server-Side Hooks & Policy Gates",
+          "href": "#git-092",
+          "relation": "Next"
+        },
+        {
+          "label": "Production Dockerfile Linting (Docker)",
+          "href": "docker.html#docker-060",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 54,
+      "id": "git-054",
+      "term": "Conventional Commits & Automated Changelog / SemVer Tooling",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Conventional Commits is a lightweight machine-readable specification (`<type>(<scope>)!: <description>`) layered on top of Git commit messages so both humans and CI pipelines can infer the exact semantic impact of every change. By mapping `fix:` to PATCH, `feat:` to MINOR, and `BREAKING CHANGE:` (or `!`) to MAJOR, teams eliminate manual version bumping and generate accurate `CHANGELOG.md` release notes automatically.",
+      "underTheHood": "Release automation tools (`semantic-release`, `release-please`, `changesets`, or `git-cliff`) inspect the commit range `<last-semver-tag>..HEAD` using Git's commit message parser and trailer rules (`git interpret-trailers`). Each commit header is parsed against the grammar `<type>[optional (scope)][optional !]: <description>`, while footer tokens such as `BREAKING CHANGE:`, `Refs:`, or `Reviewed-by:` are extracted as structured metadata. The highest-precedence bump across the unreleased commit range determines the next SemVer version (`MAJOR.MINOR.PATCH`), after which CI creates an annotated Git tag, updates package manifests, publishes artifacts/Docker images, and generates categorized release notes.",
+      "exampleLabel": "Git CLI",
+      "example": "# PATCH bump (1.4.2 -> 1.4.3): bug fix scoped to auth\ngit commit -m \"fix(auth): reject expired JWTs with clock skew > 30s\"\n\n# MINOR bump (1.4.3 -> 1.5.0): backward-compatible feature\ngit commit -m \"feat(webhooks): add HMAC-SHA256 signature verification\"\n\n# MAJOR bump (1.5.0 -> 2.0.0): breaking change using '!' and footer trailer\ngit commit -m \"feat(api)!: remove legacy v1 XML billing endpoints\" \\\n  -m \"BREAKING CHANGE: Clients must migrate to /v2/billing JSON endpoints.\"\n\n# Preview unreleased commits since the last SemVer tag\ngit log \"$(git describe --tags --abbrev=0)\"..HEAD --oneline",
+      "productionUseCase": "An internal SDK team publishing Go and Node.js packages uses `release-please` triggered by Conventional Commits on `main`. Every merged PR automatically updates a rolling release PR with the computed SemVer bump and categorized changelog; merging that release PR cuts the annotated Git tag and publishes versioned npm/Go packages and matching Docker images with zero manual release toil.",
+      "pitfalls": [
+        "Squash-merging a pull request with a sloppy GitHub PR title like \"Address comments\" wipes out the carefully formatted Conventional Commits inside the branch and causes release automation to skip the change entirely.",
+        "Using `feat!:` casually for internal refactors that do not break public consumers triggers unnecessary MAJOR version churn and forces downstream teams through painful dependency upgrades."
+      ],
+      "whenToUse": "Use Conventional Commits on shared libraries, APIs, CLI tools, and services where automated SemVer calculation, structured changelogs, and scannable release histories reduce release friction.",
+      "whenNotToUse": "Avoid strict Conventional Commit enforcement on every intermediate WIP commit in solo branches if your team squash-merges PRs—instead, validate only the PR title (which becomes the squash commit subject on `main`).",
+      "relatedTerms": [
+        {
+          "label": "High-Signal Commit Messages",
+          "href": "#git-008",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Client-Side Git Hooks",
+          "href": "#git-053",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "API Versioning & Compatibility (Systems)",
+          "href": "system-design.html#system-design-026",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 55,
+      "id": "git-055",
+      "term": "Branching Workflows Compared: Trunk-Based vs. GitHub Flow vs. GitFlow",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "A branching strategy defines how long code lives outside the shared integration line and how releases are promoted to production. Trunk-Based Development merges tiny, short-lived branches (< 1–2 days) directly into `main` behind feature flags for continuous delivery; GitHub Flow pairs `main` with PR-reviewed feature branches deployed continuously; GitFlow introduces long-lived `develop`, `release/*`, and `hotfix/*` branches suited only for scheduled, multi-version boxed software.",
+      "underTheHood": "From a DAG perspective, integration risk grows super-linearly with branch lifetime and active branch count: long-lived branches like GitFlow's `develop` accumulate semantic drift, causing large merge commits that break `git bisect` and hide merge-interaction bugs until release week. Trunk-Based Development minimizes divergence by keeping `main` continuously green via fast CI, short-lived branches (or stacked PRs), and runtime feature flags that decouple *code deployment* from *feature release*. When supporting multiple deployed customer versions (such as mobile apps or on-prem appliances), teams pair Trunk-Based `main` with thin, short-lived `release/X.Y` branches that receive cherry-picked fixes from `main` rather than maintaining a permanent `develop` branch.",
+      "exampleLabel": "Git CLI",
+      "example": "# Trunk-Based Development (short-lived branch + feature flag, merged same day)\ngit fetch origin\ngit switch -c feat/checkout-v2-flag origin/main\n# ... implement small slice behind flag, run tests, commit ...\ngit push -u origin feat/checkout-v2-flag\n\n# GitHub Flow: deploy from main (or preview env) immediately after PR approval\ngit switch main && git pull --ff-only origin main\n\n# Release-from-Trunk (only when supporting pinned versions): cut release branch\ngit switch -c release/2.5 origin/main\ngit tag -a v2.5.0 -m \"Release v2.5.0\"\ngit push origin release/2.5 v2.5.0",
+      "productionUseCase": "A SaaS platform team migrating off GitFlow eliminates its permanent `develop` branch—which regularly caused two-day merge freezes before releases—and adopts Trunk-Based Development with feature flags and canary rollouts. Deployment frequency rises from bi-weekly to 15 times per day, and mean time to recovery drops because every production deploy contains only a few small commits.",
+      "pitfalls": [
+        "Adopting GitFlow for a continuously deployed SaaS web service creates artificial merge bottlenecks, duplicate `develop`/`main` drift, and painful back-merges with zero benefit over Trunk-Based Development.",
+        "Attempting Trunk-Based Development without automated CI tests, fast PR reviews, and feature flags leads to broken `main` builds and half-finished features leaking into production."
+      ],
+      "whenToUse": "Default to Trunk-Based Development (or GitHub Flow) for SaaS APIs, web apps, and microservices; add thin release branches cut from `main` only when you must support multiple concurrent versions in the field.",
+      "whenNotToUse": "Do not use classic GitFlow (with a permanent `develop` branch) for continuously deployed cloud services; reserve multi-branch release workflows strictly for regulated or shrink-wrapped software with formal versioned release trains.",
+      "relatedTerms": [
+        {
+          "label": "Zero-Downtime Deployments (Systems)",
+          "href": "system-design.html#system-design-060",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Merge Queues at Team Scale",
+          "href": "#git-058",
+          "relation": "Next"
+        },
+        {
+          "label": "Release Branching & Tag Hygiene",
+          "href": "#git-060",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 56,
+      "id": "git-056",
+      "term": "Stacked Pull Requests / Stacked Branches Workflow",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Stacked Pull Requests break a large feature into a chain of small, dependent branches (`main <- pr-1-schema <- pr-2-repo <- pr-3-api`) where each PR targets the previous branch in the stack. Instead of stalling while waiting for a 1,500-line monolith PR to be reviewed, you keep shipping forward on `pr-2` and `pr-3` while teammates review `pr-1` in 10 minutes—maximizing review quality and engineering velocity.",
+      "underTheHood": "Each branch in a stack is simply a Git ref pointing to a progressively deeper commit along a shared linear lineage, with the hosting platform's PR base branch set to the parent branch (`pr-2` base = `pr-1`) so the UI renders only the incremental diff `pr-1..pr-2`. When review feedback modifies `pr-1`, every downstream branch (`pr-2`, `pr-3`) must be rebased onto the updated `pr-1` tip—handled natively in Git 2.38+ via `git rebase --update-refs` or via stack CLI tools (Graphite, ghstack, git-branchless, Jujutsu). As `pr-1` merges into `main`, `pr-2`'s PR base retargets to `main` (automatically on GitHub when `pr-1`'s branch is deleted) and the remaining stack rebases cleanly onto `origin/main`.",
+      "exampleLabel": "Git CLI",
+      "example": "# Stack PR 1: database schema migration off main\ngit switch -c stack/1-schema origin/main\ngit commit -m \"feat(db): add invoice_events table\"\ngit push -u origin stack/1-schema\n\n# Stack PR 2: repository layer branched off stack/1-schema\ngit switch -c stack/2-repo stack/1-schema\ngit commit -m \"feat(billing): implement InvoiceEventRepository\"\ngit push -u origin stack/2-repo\n\n# Stack PR 3: HTTP handler branched off stack/2-repo\ngit switch -c stack/3-api stack/2-repo\ngit commit -m \"feat(api): expose POST /v2/invoices/events\"\ngit push -u origin stack/3-api",
+      "productionUseCase": "When implementing an end-to-end distributed tracing migration across shared middleware, gRPC interceptors, and 12 service entrypoints, a staff engineer submits four 200-line stacked PRs. Reviewers approve the core library PR in an hour while the engineer finishes the service wiring downstream, cutting total lead time from two weeks to two days.",
+      "pitfalls": [
+        "Accidentally merging `pr-2` into `main` before `pr-1` is approved drags unreviewed `pr-1` commits into production unless PRs are properly base-targeted or gated by stack tooling.",
+        "Squash-merging `pr-1` into `main` changes its commit SHA, so rebasing `pr-2` naively without `--onto` or `--update-refs` replays `pr-1`'s old commits and causes spurious conflicts."
+      ],
+      "whenToUse": "Use stacked PRs whenever a cohesive feature exceeds ~300–400 lines of diff or naturally decomposes into sequential layers (schema -> domain logic -> API -> UI) so you stay unblocked during code review.",
+      "whenNotToUse": "Avoid stacking for tiny standalone changes that fit cleanly in a single PR, or on teams whose CI/merge policies prohibit force-pushing updated branches during review.",
+      "relatedTerms": [
+        {
+          "label": "Branching Workflows Compared",
+          "href": "#git-055",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Stacked Conflict Rebasing (--update-refs)",
+          "href": "#git-059",
+          "relation": "Next"
+        },
+        {
+          "label": "Surgical Transplanting (rebase --onto)",
+          "href": "#git-045",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 57,
+      "id": "git-057",
+      "term": "Email & Offline Patch Workflows (git format-patch & git am)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Before web-based pull requests existed, Git was built for decentralized patch exchange over email—and that workflow remains essential for open-source infrastructure (Linux kernel, Git itself) and air-gapped enterprise environments. `git format-patch` serializes a range of commits into numbered `.patch` files preserving full author metadata and commit messages, and `git am` (apply mailbox) replays those patches cleanly into another repository as real commits.",
+      "underTheHood": "Unlike `git diff > fix.patch` + `git apply`, which only transfers raw unified diffs and strips authorship, dates, and commit messages, `git format-patch` emits RFC 2822 Unix mbox files containing `From:`, `Date:`, `Subject:`, the full commit message body, a `---` diffstat separator, and the exact unified diff (including binary deltas with `--binary`). When the recipient runs `git am`, Git parses each mbox message, applies the patch to the index and working tree, and creates a commit preserving original author identity. Passing `-3` (`--3way`) tells `git am` to fall back to a three-way merge using the blob object IDs recorded in each patch's `index <old>..<new>` header when context lines have drifted.",
+      "exampleLabel": "Git CLI",
+      "example": "# Export the last 3 commits as numbered patch files plus a cover letter\ngit format-patch -3 --cover-letter -o ./patches/ origin/main\n\n# Generate a single combined mbox file for offline transfer (USB / air-gap)\ngit format-patch --stdout origin/main..HEAD > release-hotfix.mbox\n\n# On the target repository, apply patches with 3-way fallback enabled\ngit am -3 ./patches/*.patch\n\n# If a patch conflicts, resolve files, stage them, and continue applying\ngit add internal/net/tls.go\ngit am --continue\n\n# Or abort cleanly and restore the branch to its pre-am state\ngit am --abort",
+      "productionUseCase": "A defense-sector engineering team deploying into an air-gapped classified network without Git server connectivity exports audited security hotfixes with `git format-patch --stdout`, transfers the signed text file across the security boundary for inspection, and applies it cleanly on the isolated repository with `git am -3` while preserving full commit authorship.",
+      "pitfalls": [
+        "Sending patch files through email clients or chat tools that wrap lines at 72 characters or convert tabs to spaces corrupts diff hunks and causes `git am` to reject the patch with `corrupt patch` errors; use `git send-email` or attach raw files.",
+        "Forgetting `--3way` (`-3`) causes `git am` to fail immediately on minor context drift instead of giving you standard three-way conflict markers you can resolve cleanly."
+      ],
+      "whenToUse": "Use `git format-patch` and `git am -3` when contributing to mailing-list-driven open-source projects, transferring audited diffs across air-gapped networks, or sharing commits without a shared remote.",
+      "whenNotToUse": "Do not use patch files when both repositories can exchange full Git object graphs directly via a shared remote or when transferring large binary histories offline (use `git bundle` instead).",
+      "relatedTerms": [
+        {
+          "label": "Offline Transport with git bundle",
+          "href": "#git-079",
+          "relation": "Next"
+        },
+        {
+          "label": "Selective Commit Porting (cherry-pick)",
+          "href": "#git-046",
+          "relation": "Related"
+        },
+        {
+          "label": "Air-Gapped Image Tarballs (Docker)",
+          "href": "docker.html#docker-038",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 58,
+      "id": "git-058",
+      "term": "Merge Queues & Keeping Main Always Green at Team Scale",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "At 20+ engineers merging into `main`, two PRs that each pass CI independently against an older `main` can silently break production when combined (a semantic merge conflict). A Merge Queue serializes approved PRs into temporary speculative merge commits atop the latest `main`, runs required CI checks on that exact combined state, and fast-forwards `main` only after the queued commit passes—guaranteeing `main` never breaks.",
+      "underTheHood": "When an engineer clicks \"Merge when ready\", the merge queue (GitHub Merge Queue, GitLab Merge Trains, or Mergify) does not merge directly into `main`. Instead, it creates an ephemeral queue branch (e.g., `gh-readonly-queue/main/pr-412-<sha>`) merging `PR-A` atop current `main`, and speculatively chains `PR-B` atop `PR-A` so CI runs in parallel across a batch or train. If `PR-A` passes, `main` advances to `PR-A` and `PR-B` is already tested against it; if `PR-A` fails, the queue evicts `PR-A`, rebuilds `PR-B` directly on `main`, and re-runs CI automatically without blocking the rest of the organization.",
+      "exampleLabel": "Git CLI",
+      "example": "# Local pre-queue verification: ensure your PR branch passes atop latest main\ngit fetch origin\ngit rebase origin/main\ngo test -race ./... && git push --force-with-lease\n\n# Enqueue an approved PR via GitHub CLI instead of bypassing checks\ngh pr merge 412 --auto --squash\n\n# Inspect merge-queue status and active required checks\ngh pr checks 412 --watch\n\n# Pull the verified, always-green main branch after the queue lands your PR\ngit switch main && git pull --ff-only origin main",
+      "productionUseCase": "In a 120-developer monorepo where PR #1 renamed a shared TypeScript DTO field and PR #2 added a new consumer referencing the old field name, both PRs had green branch CI against yesterday's `main`. The Merge Queue caught the compile failure on the combined speculative commit before either broke `main`, preventing 40 downstream builds and the continuous-deployment pipeline from halting.",
+      "pitfalls": [
+        "Allowing flaky integration tests in the merge-queue required checks causes innocent PRs to be repeatedly evicted from the train, creating hour-long merge backlogs; quarantine flaky tests aggressively.",
+        "Setting huge batch sizes (e.g., 20 PRs per speculative build) when CI failure rates are non-trivial forces the queue to bisect failing batches repeatedly; tune batch size and concurrency to match CI duration and pass rate."
+      ],
+      "whenToUse": "Enable a Merge Queue once a repository sees high daily merge frequency (roughly 10+ merges/day) or serves as a shared monorepo where semantic conflicts between concurrent PRs frequently break `main`.",
+      "whenNotToUse": "Avoid adding a Merge Queue to small low-traffic repos with slow 30-minute CI suites where serializing merges adds unnecessary latency for rare concurrent PRs.",
+      "relatedTerms": [
+        {
+          "label": "Branching Workflows Compared",
+          "href": "#git-055",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Branch Protection & Required Checks",
+          "href": "#git-094",
+          "relation": "Next"
+        },
+        {
+          "label": "CI Container Builds (Docker)",
+          "href": "docker.html#docker-088",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 59,
+      "id": "git-059",
+      "term": "Stacked Conflict Rebasing & git rebase --update-refs",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Historically, rebasing a 4-branch stacked PR onto `origin/main` was miserable: rebasing the top branch moved only that branch pointer, leaving the three lower branches pointing at orphaned old commits and forcing four separate manual rebases. Introduced in Git 2.38, `git rebase --update-refs` automatically tracks every intermediate local branch pointer along your stack and moves all of them in lockstep during a single rebase.",
+      "underTheHood": "When you run `git rebase --update-refs origin/main` from the tip of your top stacked branch (`stack/3-api`), Git scans `refs/heads/*` for any local branch pointing to a commit inside the `origin/main..HEAD` range. In the interactive rebase todo list, Git injects `update-ref refs/heads/stack/1-schema` and `update-ref refs/heads/stack/2-repo` directives immediately after their corresponding commits. As the sequencer replays commits (and even if you resolve conflicts or insert fixups mid-stack), it records the new SHA for each `update-ref` directive and updates all affected branch refs atomically in a single ref transaction only after the entire rebase succeeds—leaving all branches untouched if you run `git rebase --abort`.",
+      "exampleLabel": "Git CLI",
+      "example": "# Permanently enable --update-refs so stacked branches always move together\ngit config --global rebase.updateRefs true\n\n# Check out the TOP branch of your 3-PR stack and rebase once onto origin/main\ngit fetch origin\ngit switch stack/3-api\ngit rebase --update-refs origin/main\n\n# Notice Git's output confirming all intermediate refs updated atomically:\n# Successfully rebased and updated refs/heads/stack/3-api.\n# Updated the following refs with --update-refs:\n#   refs/heads/stack/1-schema\n#   refs/heads/stack/2-repo\n\n# Push all updated stack branches safely in a single command\ngit push --force-with-lease origin stack/1-schema stack/2-repo stack/3-api",
+      "productionUseCase": "After a reviewer requests a method rename in PR #1 of a four-PR stack, the engineer amends PR #1 via an interactive rebase from the top branch `stack/4-tests` with `rebase.updateRefs = true` and `rerere.enabled = true`. All four local branches realign in one pass, and a single `--force-with-lease` push updates all four open PRs simultaneously.",
+      "pitfalls": [
+        "Forgetting that `git rebase --update-refs` only updates *local* branch pointers—not remote tracking branches—can leave open PRs out of sync on GitHub until you push every updated branch in the stack.",
+        "Having an unrelated local backup branch (like `backup/before-refactor`) pointing to a commit inside the rebased range causes `--update-refs` to move your backup branch forward too; use a tag or delete the temporary ref if you want it pinned."
+      ],
+      "whenToUse": "Enable `rebase.updateRefs = true` globally whenever you work with stacked PRs or dependent feature branches so a single rebase keeps every intermediate branch synchronized.",
+      "whenNotToUse": "Disable `--update-refs` (pass `--no-update-refs`) when you intentionally keep a local pointer pinned to an older commit as a snapshot benchmark while experimenting on a descendant branch.",
+      "relatedTerms": [
+        {
+          "label": "Stacked Pull Requests Workflow",
+          "href": "#git-056",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Automating Conflicts with git rerere",
+          "href": "#git-047",
+          "relation": "Related"
+        },
+        {
+          "label": "Surgical Transplanting (rebase --onto)",
+          "href": "#git-045",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 60,
+      "id": "git-060",
+      "term": "Release Branching, Hotfix Backporting & Tag Immutability Hygiene",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Production release hygiene ensures that any version running in production can be traced to one exact, immutable commit and patched safely without dragging unreleased work along. The universal rule is \"fix forward on `main` first, then cherry-pick to `release/X.Y`\"—never fixing only on a release branch—and treating published SemVer tags (`v2.4.1`) as strictly immutable artifacts that are never deleted or re-pointed.",
+      "underTheHood": "An annotated tag (`git tag -a v2.4.1`) creates a first-class tag object in `.git/objects/` containing the target commit SHA, tagger identity, timestamp, message, and optional cryptographic signature (`-s`). Downstream package ecosystems (Go module proxy `sum.golang.org`, Docker registry build provenance, and SBOM scanners) cache and cryptographically pin commit hashes against tag names. If an engineer force-moves an already-published tag (`git push -f origin v2.4.1`), Go's checksum database permanently rejects the tampered tag with a `SECURITY ERROR`, local clones fail to refresh moved tags by default on `git fetch`, and audit logs lose reproducibility. Instead, any post-tag fix must always increment the patch number (`v2.4.2`).",
+      "exampleLabel": "Git CLI",
+      "example": "# 1. Fix the bug on main FIRST so the regression never returns in v2.5.0\ngit switch main && git pull --ff-only origin main\n# (Assume fix commit 7e3a91c just merged into main)\n\n# 2. Switch to the live release branch and backport with -x provenance\ngit switch release/2.4\ngit pull --ff-only origin release/2.4\ngit cherry-pick -x 7e3a91c\n\n# 3. Cut a NEW immutable annotated (or signed -s) patch tag; NEVER reuse v2.4.0\ngit tag -a v2.4.1 -m \"Release v2.4.1: fix connection pool leak (7e3a91c)\"\n\n# 4. Push the release branch and new tag atomically\ngit push --atomic origin release/2.4 v2.4.1",
+      "productionUseCase": "When a critical TLS handshake bug hits customers on `v3.8.0`, the on-call engineer merges the fix into `main` first, cherry-picks it onto `release/3.8` with `-x`, and pushes a brand-new signed tag `v3.8.1`. CI builds and signs the corresponding `v3.8.1` container image with SLSA provenance tied to that exact commit SHA, while `v3.8.0` remains untouched for instant rollback.",
+      "pitfalls": [
+        "Deleting and re-pushing a published tag (`git tag -f v2.4.0 && git push -f`) breaks Go's `sum.golang.org` verification, causes silent cache mismatches across developer clones, and invalidates compliance audit trails.",
+        "Committing a hotfix directly to `release/2.4` without landing it on `main` first almost inevitably re-introduces the exact same outage weeks later when `v2.5.0` is cut from `main`."
+      ],
+      "whenToUse": "Use release branches + fix-on-main + cherry-pick + immutable SemVer tags whenever you ship versioned software, libraries, or staged production releases that require patch maintenance and strict auditability.",
+      "whenNotToUse": "If you operate a single continuously deployed SaaS service where every green commit on `main` deploys automatically to production, skip release branches altogether and tag or deploy immutable Git commit SHAs directly from `main`.",
+      "relatedTerms": [
+        {
+          "label": "Lightweight vs. Annotated Tags",
+          "href": "#git-033",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Cryptographic Commit & Tag Signing",
+          "href": "#git-090",
+          "relation": "Next"
+        },
+        {
+          "label": "Immutable Release Tagging (Docker)",
+          "href": "docker.html#docker-090",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
