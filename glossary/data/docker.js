@@ -3282,6 +3282,366 @@ window.GLOSSARY_TRACKS["docker"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 91,
+      "id": "docker-091",
+      "term": "From Docker Compose to Production Orchestration (Why Orchestrators Exist)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Docker Compose excels at declaring a multi-container stack on a single host, but it has no concept of what happens when that host dies at 3 AM, runs out of RAM, or needs a zero-downtime rolling deploy across three availability zones. Production orchestrators (Kubernetes, ECS, Nomad) replace single-host imperative commands with a distributed control plane that continuously schedules, heals, scales, and networks containers across a fleet of machines.",
+      "underTheHood": "Docker Compose is a client-side CLI that translates compose.yaml into imperative Docker Engine API calls against one dockerd socket; once compose up finishes, nothing monitors cluster-wide state if the VM crashes. An orchestrator introduces a consensus-backed state store (such as etcd in Kubernetes), a scheduler that bin-packs workloads across nodes based on CPU/memory/affinity constraints, node agents (kubelet) that enforce local container state via CRI/containerd, and distributed controllers that detect node heartbeats timing out and reschedule evicted replicas onto healthy hosts automatically.",
+      "exampleLabel": "Architecture",
+      "example": "# Architectural Evolution: Single-Host Compose vs. Multi-Node Orchestrator\n# -----------------------------------------------------------------------\n# Docker Compose (Single Host)\n#   compose.yaml -> dockerd (1 VM) -> [api, worker, redis]\n#   Failure mode: VM dies = 100% outage; deploy = brief downtime or manual blue/green\n#\n# Production Orchestrator (Kubernetes / ECS / Nomad)\n#   Declarative Spec -> Control Plane (API Server + etcd + Scheduler + Controllers)\n#                         |--> Node A (AZ-1): kubelet -> containerd -> [api-1, worker-1]\n#                         |--> Node B (AZ-2): kubelet -> containerd -> [api-2, worker-2]\n#                         |--> Node C (AZ-3): kubelet -> containerd -> [api-3]\n#   Self-healing: Node A lost -> Controller reschedules api-1 onto Node C automatically",
+      "productionUseCase": "A fast-growing startup ran its core API on a single large EC2 instance with Docker Compose until an AWS hardware retirement rebooted the host during peak traffic, causing a 14-minute outage. Moving to managed ECS/EKS across three availability zones gave them automated node replacement, rolling deployments, and horizontal autoscaling without manual SSH intervention.",
+      "pitfalls": [
+        "Jumping straight to self-managed Kubernetes for a 2-engineer team with three low-traffic services creates massive operational overhead compared to managed ECS Fargate, Cloud Run, or Nomad.",
+        "Attempting to stretch Docker Compose into a multi-host production platform with fragile SSH/Ansible wrapper scripts inevitably re-invents a brittle, poorly tested orchestrator without consensus or automated failover.",
+        "Assuming an orchestrator automatically makes stateful databases highly available: rescheduling a database container onto another node still fails unless storage volumes are replicated or externalized to a managed database."
+      ],
+      "whenToUse": "Adopt a container orchestrator (Kubernetes, AWS ECS, Nomad, or Cloud Run) when you need multi-AZ high availability, zero-downtime rolling deploys, automated failure recovery, or horizontal autoscaling across multiple hosts.",
+      "whenNotToUse": "Stick with Docker Compose (or a single-host systemd + container setup) for local development environments, internal CI test harnesses, or tiny non-critical edge appliances where multi-node HA is unnecessary.",
+      "relatedTerms": [
+        {
+          "label": "Docker Compose Fundamentals (compose.yaml Services, Networks & Volumes)",
+          "href": "#docker-031",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Orchestration Core Model: Pods, Sidecars & Shared Namespace Co-Location",
+          "href": "#docker-092",
+          "relation": "Next"
+        },
+        {
+          "label": "Distributed Coordination Services (etcd / ZooKeeper) & Lease Mechanics",
+          "href": "system-design.html#system-design-085",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 92,
+      "id": "docker-092",
+      "term": "Orchestration Core Model: Pods, Sidecars & Shared Namespace Co-Location",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Rather than cramming an application server, TLS proxy, and log forwarder into a single bloated container managed by supervisord, orchestrators introduce the Pod: a tightly coupled group of containers scheduled onto the same host that share a single network identity and local storage. This lets each container stay focused on one process while communicating with its helper sidecars over 127.0.0.1 with near-zero latency.",
+      "underTheHood": "When kubelet launches a Pod, it first creates a minimal infra container (the pause container) whose sole job is to hold open the Pod's Linux Network (netns), IPC, and UTS namespaces and reap zombies if PID namespace sharing is enabled. Every application and sidecar container in the Pod is then spawned by containerd/runc joining that pause container's network namespace—so they share one IP address, port space, and loopback interface—while keeping separate Mount (mnt) namespaces (rootfs) and separate cgroups for independent CPU/memory limits. Native Sidecar Containers (initContainers with restartPolicy: Always in Kubernetes 1.29+) start before app containers and terminate cleanly after app containers exit.",
+      "exampleLabel": "Config",
+      "example": "# Pod with a Native Sidecar (Envoy mTLS proxy) sharing localhost & volume\napiVersion: v1\nkind: Pod\nmetadata: { name: checkout-api }\nspec:\n  initContainers:\n    - name: envoy-sidecar\n      image: envoyproxy/envoy:v1.31-latest\n      restartPolicy: Always        # Native sidecar: starts first, stops last\n      ports: [{ containerPort: 8443 }]\n      volumeMounts: [{ name: certs, mountPath: /etc/envoy/certs, readOnly: true }]\n  containers:\n    - name: app\n      image: ghcr.io/acme/checkout@sha256:7a9b3c4d...\n      env: [{ name: UPSTREAM_PROXY, value: \"http://127.0.0.1:15001\" }] # Shared netns\n  volumes: [{ name: certs, emptyDir: { medium: Memory } }]",
+      "productionUseCase": "A security team mandates mutual TLS (mTLS) and OpenTelemetry trace forwarding across 80 polyglot services written in Go, Node.js, and Python. Instead of maintaining three language-specific TLS rotation libraries, they inject an Envoy sidecar and OTel collector into every Pod so all services offload mTLS and telemetry over localhost uniformly.",
+      "pitfalls": [
+        "Co-locating two independent services (such as an API server and a Redis cache) in the same Pod prevents them from scaling independently and turns a restart or OOM in one into a disruption for the other.",
+        "Running legacy sidecars as regular containers alongside short-lived batch Jobs leaves the Job stuck in Running forever because the sidecar never exits after the main container completes; use native sidecars (initContainers with restartPolicy: Always).",
+        "Forgetting that containers in a Pod share one port space causes bind-address collisions if two containers both try to listen on port 8080 or expose Prometheus metrics on 9090."
+      ],
+      "whenToUse": "Use multi-container Pods with sidecars for tightly coupled cross-cutting helpers that must share fate, localhost networking, or local volumes with the main app (service mesh proxies, secret-fetching agents, log tailers).",
+      "whenNotToUse": "Do not bundle loosely coupled microservices or stateful datastores into the same Pod when they have different scaling curves, release cadences, or failure domains.",
+      "relatedTerms": [
+        {
+          "label": "PID, Mount (mnt), UTS & IPC Namespaces Deep Dive",
+          "href": "#docker-062",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Cluster Service Discovery, Virtual IPs & Ingress Reverse-Proxy Routing",
+          "href": "#docker-093",
+          "relation": "Next"
+        },
+        {
+          "label": "Service Discovery & Service Mesh (Sidecar Proxies vs. Proxyless)",
+          "href": "system-design.html#system-design-059",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 93,
+      "id": "docker-093",
+      "term": "Cluster Service Discovery, Virtual IPs & Ingress Reverse-Proxy Routing",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Because orchestrated containers are ephemeral and get a brand-new IP every time they restart or reschedule, hardcoding container IPs breaks within minutes. Clusters solve this with two abstraction layers: internal Services give a dynamic set of healthy pods a stable DNS name and Virtual IP (VIP) for east-west traffic, while an Ingress or Gateway reverse proxy terminates TLS and routes external north-south HTTP traffic by hostname and path.",
+      "underTheHood": "When a Service selects pods via label selectors, the control plane continuously maintains EndpointSlices containing only pod IPs whose readiness probes pass. CoreDNS serves A/AAAA and SRV records mapping <service>.<ns>.svc.cluster.local to the Service's stable ClusterIP. On every node, kube-proxy (or eBPF dataplanes like Cilium) programs iptables, IPVS, or eBPF socket-LB maps to DNAT traffic destined for that Virtual IP directly to a healthy backend pod IP. For external traffic, an Ingress Controller (Envoy, NGINX, HAProxy) watches Ingress/HTTPRoute CRDs and EndpointSlices directly, routing L7 HTTP/gRPC requests straight to pod IPs without an extra kube-proxy hop.",
+      "exampleLabel": "Config",
+      "example": "# Stable internal Virtual IP (Service) + external L7 Gateway HTTPRoute\napiVersion: v1\nkind: Service\nmetadata: { name: payments-svc }\nspec:\n  selector: { app: payments }     # Dynamically tracks Ready pods only\n  ports: [{ port: 80, targetPort: 8080 }]\n---\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata: { name: payments-route }\nspec:\n  parentRefs: [{ name: prod-gateway }]\n  hostnames: [\"api.acme.corp\"]\n  rules: [{ matches: [{ path: { type: PathPrefix, value: \"/v1/payments\" } }], backendRefs: [{ name: payments-svc, port: 80 }] }]",
+      "productionUseCase": "During a rolling deployment of a gRPC payments service, standard L4 ClusterIP load balancing pinned all long-lived HTTP/2 connections to old pods until they drained, starving newly scaled pods of traffic. Switching internal service-to-service routing to an L7 Gateway/Envoy proxy (or headless Service with client-side gRPC round-robin) balanced individual RPC streams evenly across all new replicas immediately.",
+      "pitfalls": [
+        "Using L4 Virtual IP load balancing (default ClusterIP) for persistent gRPC or HTTP/2 connections pins all multiplexed requests onto the single pod that accepted the TCP handshake, causing severe load skew during autoscaling.",
+        "Relying on legacy kube-proxy iptables mode in clusters with thousands of Services creates O(N) linear rule-traversal latency on every new packet; migrate to IPVS or eBPF (Cilium) dataplanes at scale.",
+        "Neglecting DNS ndots:5 search-path behavior in Linux /etc/resolv.conf causes every external hostname lookup (like api.stripe.com) to fire up to four wasted internal cluster DNS queries before resolving externally."
+      ],
+      "whenToUse": "Use ClusterIP Services + CoreDNS for standard internal east-west traffic, Headless Services (clusterIP: None) for stateful clusters or client-side gRPC load balancing, and Gateway API / Ingress controllers for L7 TLS termination and path/host routing.",
+      "whenNotToUse": "Do not expose internal microservices directly via public cloud LoadBalancer Services per app—this wastes cloud IPs, fragments TLS/WAF policy, and increases attack surface compared to a shared Ingress/Gateway.",
+      "relatedTerms": [
+        {
+          "label": "Network Namespaces (netns), Virtual Ethernet (veth) Pairs & Linux Bridge",
+          "href": "#docker-063",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Declarative Reconciliation Loops, Rolling Updates & Automated Rollbacks",
+          "href": "#docker-094",
+          "relation": "Next"
+        },
+        {
+          "label": "API Gateway (Routing, Auth Offload & Protocol Translation)",
+          "href": "system-design.html#system-design-016",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 94,
+      "id": "docker-094",
+      "term": "Declarative Reconciliation Loops, Rolling Updates & Automated Rollbacks",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Imperative deployment scripts say 'run step 1, then step 2' and leave your fleet half-broken if step 2 fails midway. Orchestrators operate like a thermostat using a continuous reconciliation loop: you declare the desired state (6 healthy replicas of digest B), and level-triggered controllers constantly observe actual state and converge it step-by-step via rolling updates, halting or rolling back automatically if new replicas fail readiness.",
+      "underTheHood": "Controllers watch the API server via informer caches and enqueue work on any drift between spec (desired state) and status (observed state). During a Deployment rolling update, the Deployment controller creates a new ReplicaSet for the updated Pod template and incrementally scales it up while scaling the old ReplicaSet down, governed strictly by maxSurge (extra pods allowed above desired count) and maxUnavailable (minimum pods kept Ready). If a new pod fails its readinessProbe or enters CrashLoopBackOff, the controller pauses progression at maxUnavailable—preserving the remaining healthy old replicas—until progressDeadlineSeconds expires or a progressive delivery controller (Argo Rollouts/Flagger) triggers an automated rollback based on Prometheus error-rate SLIs.",
+      "exampleLabel": "Config",
+      "example": "# Zero-downtime RollingUpdate Deployment with strict surge/availability bounds\napiVersion: apps/v1\nkind: Deployment\nmetadata: { name: catalog-api }\nspec:\n  replicas: 6\n  revisionHistoryLimit: 5           # Retain last 5 ReplicaSets for instant rollback\n  progressDeadlineSeconds: 300      # Mark rollout Failed if stuck > 5m\n  strategy:\n    type: RollingUpdate\n    rollingUpdate:\n      maxSurge: 25%                 # Bring up 2 new pods before terminating old ones\n      maxUnavailable: 0             # Never drop below 6 Ready pods during deploy\n  template:\n    spec:\n      terminationGracePeriodSeconds: 45 # Match app SIGTERM drain budget",
+      "productionUseCase": "A bad feature flag config pushed to production caused new checkout pods to panic on boot and fail readiness checks. Because the Deployment enforced maxUnavailable: 0 and Argo Rollouts monitored 5xx rates during the 10% canary step, the reconciliation loop halted the rollout immediately and rolled back to the prior ReplicaSet in 25 seconds with zero customer-facing downtime.",
+      "pitfalls": [
+        "Removing a pod from Service endpoints happens asynchronously in parallel with sending SIGTERM; without a short preStop sleep (5-10s), kube-proxy/Ingress still routes in-flight requests to a terminating pod, causing 502 spikes during every rolling deploy.",
+        "Setting maxUnavailable: 0 alongside a PodDisruptionBudget or tight node capacity without cluster autoscaling headroom can deadlock a rollout if the scheduler has no free room to place the surge pod.",
+        "Assuming Kubernetes Deployment controllers automatically roll back on HTTP 500 runtime errors: built-in rolling updates only check pod readiness, so you need progressive delivery (Argo Rollouts/Flagger) or CI smoke checks to roll back on application-level regressions."
+      ],
+      "whenToUse": "Always use declarative rolling updates with maxUnavailable: 0 for stateless APIs, and layer automated canary metric analysis (Argo Rollouts or Flagger) for high-impact revenue-critical services.",
+      "whenNotToUse": "Do not use default rolling updates for breaking database schema changes or single-writer stateful processes that cannot tolerate two incompatible versions running concurrently; use expand-and-contract migrations or Recreate strategy with maintenance windows.",
+      "relatedTerms": [
+        {
+          "label": "PID 1 Signal Handling, SIGTERM Traps & Graceful Shutdown",
+          "href": "#docker-048",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Liveness vs. Readiness vs. Startup Probes in Orchestrated Clusters",
+          "href": "#docker-095",
+          "relation": "Next"
+        },
+        {
+          "label": "Graceful Shutdown, Load-Balancer Deregistration & Connection Draining",
+          "href": "system-design.html#system-design-057",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 95,
+      "id": "docker-095",
+      "term": "Liveness vs. Readiness vs. Startup Probes in Orchestrated Clusters",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "A running process is not necessarily a healthy one, and a temporarily overloaded process should not always be killed. Orchestrators split health into three distinct questions: Startup asks 'have you finished slow initialization yet?', Readiness asks 'can you safely receive user traffic right now?', and Liveness asks 'are you permanently deadlocked and in need of a hard restart?'",
+      "underTheHood": "The node agent (kubelet) executes probes locally on configured periodSeconds via HTTP GET, TCP socket connect, gRPC health check, or exec command. While a startupProbe is configured, kubelet disables both liveness and readiness checks until startup succeeds—preventing slow JVM or cache-warming boots from being killed prematurely. Once started, a failing readinessProbe removes the pod's IP from Service EndpointSlices (halting new traffic without killing the process), whereas a failing livenessProbe exceeding failureThreshold triggers kubelet to send SIGTERM and restart the container (incrementing CrashLoopBackOff delays).",
+      "exampleLabel": "Config",
+      "example": "# Production probe trio separating slow boot, traffic gating, and deadlock recovery\nstartupProbe:\n  httpGet: { path: /healthz/startup, port: 8080 }\n  failureThreshold: 30        # Allow up to 30 * 5s = 150s for slow warm-up\n  periodSeconds: 5\nreadinessProbe:\n  httpGet: { path: /healthz/ready, port: 8080 }\n  periodSeconds: 5\n  failureThreshold: 2         # Pull out of load balancer after 10s of failure\n  timeoutSeconds: 2\nlivenessProbe:\n  httpGet: { path: /healthz/live, port: 8080 }\n  periodSeconds: 10\n  failureThreshold: 3         # Restart only if process event-loop/threads deadlock\n  timeoutSeconds: 2",
+      "productionUseCase": "An e-commerce API suffered a cascading outage when a 20-second primary database failover caused every pod's livenessProbe (which ran SELECT 1 against Postgres) to fail simultaneously. Every pod restarted in unison, triggering a massive cold-start storm when Postgres recovered; moving the DB check strictly to readinessProbe and keeping livenessProbe purely process-local prevented future cascades.",
+      "pitfalls": [
+        "Checking external dependencies (databases, Redis, downstream APIs) inside a livenessProbe turns a brief downstream hiccup into a self-inflicted fleet-wide restart storm.",
+        "Using exec probes (e.g., shelling out to curl or python) every few seconds creates heavy fork/exec CPU spikes and can leave zombie processes or fail silently under memory pressure; prefer lightweight HTTP or gRPC probes.",
+        "Setting livenessProbe initialDelaySeconds too tight without a startupProbe causes slow-starting services to enter an infinite kill loop during traffic spikes when CPU contention slows boot time."
+      ],
+      "whenToUse": "Always define a readinessProbe for every networked service to guarantee zero-downtime deploys, add a startupProbe for workloads taking >10 seconds to initialize, and keep livenessProbe strictly scoped to unrecoverable internal deadlocks.",
+      "whenNotToUse": "Do not configure a livenessProbe if your process already crashes cleanly on fatal errors and has no deadlock failure mode, or if restarting the pod causes expensive state rebuilds that make transient stalls worse.",
+      "relatedTerms": [
+        {
+          "label": "Container HEALTHCHECK Directives & Failure Threshold Tuning",
+          "href": "#docker-047",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Liveness, Readiness & Startup Health Probes",
+          "href": "system-design.html#system-design-056",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Liveness, Readiness & Startup Health Check Endpoints",
+          "href": "nodejs-patterns.html#nodejs-patterns-098",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 96,
+      "id": "docker-096",
+      "term": "Resource Requests vs. Limits, QoS Classes & Right-Sizing Workloads",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Resource requests are what the scheduler reserves to guarantee your container a seat on a node; resource limits are the hard cgroup ceiling enforced by the Linux kernel at runtime. Because CPU is compressible (exceeding it causes throttling) while memory is incompressible (exceeding it triggers an instant OOM Kill), setting requests and limits poorly causes either severe p99 latency spikes or surprise pod evictions.",
+      "underTheHood": "The scheduler sums container requests (never limits) to decide whether a pod fits on a node. At runtime, containerd translates CPU requests into cgroups v2 cpu.weight (proportional shares under contention) and CPU limits into cpu.max (CFS quota/period, e.g., 100ms per 100ms), while memory limits map to memory.max (triggering OOM Kill Exit 137). Kubernetes assigns each Pod a Quality of Service (QoS) class that sets its Linux oom_score_adj: Guaranteed (requests == limits for all containers, lowest kill priority), Burstable (requests < limits), and BestEffort (no requests or limits set, first to be evicted under node memory pressure).",
+      "exampleLabel": "Config",
+      "example": "# Production sizing: Memory Guaranteed (request == limit), CPU unthrottled or generous\nresources:\n  requests:\n    cpu: \"500m\"          # Guarantees 0.5 vCPU share for scheduling & HPA baseline\n    memory: \"512Mi\"      # Scheduler reserves 512Mi; avoids memory overcommit\n  limits:\n    memory: \"512Mi\"      # Equal to request -> prevents surprise node OOM evictions\n    # Note: Many staff teams omit CPU limits on latency-sensitive Go/Node APIs\n    # to prevent Linux CFS 100ms quota throttling on short bursty traffic\n    # while keeping CPU requests accurate for fair cgroup cpu.weight sharing.",
+      "productionUseCase": "A Go microservice fleet experienced mysterious 150ms p99 latency spikes despite average CPU utilization sitting at 18%. Profiling revealed cgroup nr_throttled counters spiking every 100ms CFS period because a tight 200m CPU limit starved brief GC and JSON-parsing bursts; removing the arbitrary CPU limit while setting accurate CPU requests and matching memory requests to limits cut p99 latency by 65%.",
+      "pitfalls": [
+        "Setting low CPU limits on multi-threaded runtimes (Go, JVM, Node.js worker threads) causes premature Linux CFS throttling when all threads consume the 100ms quota in the first 15ms and stall for the remaining 85ms.",
+        "Overcommitting memory (memory request << memory limit) lets the scheduler pack too many Burstable pods onto a node; when several burst simultaneously, the node kernel OOM-kills healthy containers even below their own limits.",
+        "Forgetting to align runtime memory budgets (Go GOMEMLIMIT, Node.js --max-old-space-size, JVM -XX:MaxRAMPercentage) to ~80% of the cgroup memory limit causes the runtime GC to wait too long and get killed with Exit 137."
+      ],
+      "whenToUse": "Always set memory requests equal to memory limits for predictable production workloads, set realistic CPU requests based on p95 steady-state load (using VPA recommendations), and use Guaranteed QoS for stateful or critical control-plane pods.",
+      "whenNotToUse": "Avoid tight CPU limits on latency-sensitive services running on dedicated or trusted nodes where spare node CPU can safely absorb short bursts; only enforce strict CPU limits on untrusted multi-tenant workloads or noisy batch jobs.",
+      "relatedTerms": [
+        {
+          "label": "Control Groups (cgroups v2): Memory, CPU, I/O & PIDs Controllers",
+          "href": "#docker-066",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Container-Aware GOMAXPROCS & Linux CFS CPU Throttling",
+          "href": "golang.html#golang-081",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "V8 Heap Sizing (--max-old-space-size) Inside Containers",
+          "href": "nodejs-patterns.html#nodejs-patterns-075",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 97,
+      "id": "docker-097",
+      "term": "Horizontal Pod/Container Autoscaling & Cold-Start Image Pull Bottlenecks",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Horizontal autoscaling promises elastic capacity, but adding replicas is never instantaneous—it is a serial chain of metric lag, node provisioning, container image pulling, and application warm-up. If a 2 GB image takes 90 seconds to pull onto a fresh node during a flash-sale spike, your existing pods will melt from overload long before the new replicas ever become Ready.",
+      "underTheHood": "The Horizontal Pod Autoscaler (HPA) control loop queries metrics-server or custom Prometheus/KEDA adapters every 15 seconds and computes desiredReplicas = ceil(currentReplicas * (currentMetric / targetMetric)). When desiredReplicas exceeds cluster capacity, pending pods trigger a node provisioner (Karpenter or Cluster Autoscaler) to launch a fresh VM, boot kubelet, pull the container image over the network, decompress layers onto overlay2, and wait for startupProbe/readinessProbe. Stabilization windows (stabilizationWindowSeconds) prevent flapping by dampening scale-down decisions after transient dips.",
+      "exampleLabel": "Config",
+      "example": "# HPA v2 with aggressive scale-up and conservative scale-down stabilization\napiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: { name: storefront-api-hpa }\nspec:\n  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: storefront-api }\n  minReplicas: 4\n  maxReplicas: 40\n  metrics:\n    - type: Resource\n      resource: { name: cpu, target: { type: Utilization, averageUtilization: 60 } }\n  behavior:\n    scaleUp:\n      stabilizationWindowSeconds: 0       # React immediately to traffic surges\n      policies: [{ type: Percent, value: 100, periodSeconds: 30 }]\n    scaleDown: { stabilizationWindowSeconds: 300 } # Wait 5m before removing pods",
+      "productionUseCase": "A ticketing platform faced 503 errors at the start of every concert drop because HPA scaled on CPU at 80% utilization while 1.4 GB Node.js images took 70 seconds to pull onto newly provisioned nodes. Trimming the image to 140 MB via multi-stage builds, lowering the HPA target to 55%, pre-warming nodes with low-priority pause-pod headroom, and switching to Karpenter dropped total scale-out latency from 2.5 minutes to 18 seconds.",
+      "pitfalls": [
+        "Scaling strictly on CPU utilization for I/O-bound services (like API gateways or queue consumers) fails to trigger scale-out when connection pools or event loops saturate at only 25% CPU; scale on request concurrency, queue depth (KEDA), or event-loop lag instead.",
+        "Setting an HPA target too high (85-90% CPU) leaves zero headroom to absorb traffic during the 60-120 second node-provision and image-pull window.",
+        "Using imagePullPolicy: Always on large images forces a registry manifest round-trip (and risks failure during registry outages) on every scale-out event even when the immutable digest is already cached on the node."
+      ],
+      "whenToUse": "Use HPA (or KEDA for event/queue-driven workloads) paired with lean distroless images, regional pull-through caches, and Karpenter/over-provisioned headroom pods for bursty stateless workloads.",
+      "whenNotToUse": "Do not rely purely on reactive autoscaling for predictable, instantaneous 10x traffic cliffs (like scheduled marketing pushes or market opens); pre-scale via scheduled scaling or maintain warm buffer capacity.",
+      "relatedTerms": [
+        {
+          "label": "Lazy Image Pulling & Startup Acceleration (eStargz & AWS SOCI)",
+          "href": "#docker-089",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Resource Requests vs. Limits, QoS Classes & Right-Sizing Workloads",
+          "href": "#docker-096",
+          "relation": "Related"
+        },
+        {
+          "label": "Capacity Planning, Auto-Scaling Lag & Cost-Performance Architecture",
+          "href": "system-design.html#system-design-100",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 98,
+      "id": "docker-098",
+      "term": "Ephemeral Disk Exhaustion, EmptyDir Evictions & Node Pressure",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Every container shares its host node's root disk for writable overlay2 layers, container stdout/stderr JSON logs, and EmptyDir scratch volumes. When a single misbehaving container writes gigabytes of temporary files or runaway debug logs without an ephemeral-storage limit, it fills the host disk, triggers DiskPressure, and causes kubelet to evict innocent neighbor pods across the entire node.",
+      "underTheHood": "Unlike memory, Linux cgroups do not strictly hard-cap overlay2 writable layer usage on every filesystem without project quotas (xfs pquota). Instead, kubelet periodically polls disk usage across container writable layers, /var/log/pods logs, and EmptyDir volumes. If a pod exceeds its declared resources.limits.ephemeral-storage (or an EmptyDir sizeLimit), kubelet evicts that specific pod immediately. If no limits are set and node available disk drops below evictionHard (typically nodefs.available < 10% or imagefs.available < 15%), kubelet taints the node with DiskPressure, runs image/container garbage collection, and evicts pods to reclaim disk.",
+      "exampleLabel": "Config",
+      "example": "# Protect nodes from noisy-neighbor disk exhaustion with explicit caps\nspec:\n  containers:\n    - name: media-transcoder\n      image: ghcr.io/acme/transcoder@sha256:3c9a1f...\n      resources:\n        requests: { ephemeral-storage: \"1Gi\" }\n        limits: { ephemeral-storage: \"2Gi\" } # Kubelet evicts ONLY this pod if exceeded\n      volumeMounts:\n        - { name: scratch, mountPath: /tmp }\n  volumes:\n    - name: scratch\n      emptyDir:\n        sizeLimit: 1Gi                       # Hard cap on scratch volume usage\n        # Use medium: Memory only if RAM budget accounts for tmpfs files",
+      "productionUseCase": "A PDF-rendering microservice leaked temporary files into /tmp on every failed render. Because the pod lacked readOnlyRootFilesystem and ephemeral-storage limits, three worker nodes hit 95% disk utilization simultaneously, triggering DiskPressure evictions that knocked co-located payment APIs offline until the platform team enforced Kyverno policies requiring ephemeral-storage limits and EmptyDir sizeLimits cluster-wide.",
+      "pitfalls": [
+        "Mounting emptyDir with medium: Memory (tmpfs) counts every written byte directly against the container's cgroup memory.max limit, causing sudden OOM Kill (Exit 137) crashes when temporary files grow.",
+        "Disabling container log rotation (containerLogMaxSize / containerLogMaxFiles in kubelet or max-size/max-file in dockerd) allows a chatty crash-looping app to fill /var/log and crash the entire host node.",
+        "Assuming ephemeral-storage limits stop a runaway write instantaneously: because kubelet polls disk usage asynchronously (every 10-60 seconds), a fast dd or dump loop can still exhaust a small node disk between polling intervals unless backed by filesystem quotas."
+      ],
+      "whenToUse": "Always combine readOnlyRootFilesystem: true with explicit emptyDir sizeLimits and resources.limits.ephemeral-storage on every workload that writes scratch files, caches, or media buffers.",
+      "whenNotToUse": "Do not store durable state, database files, or upload queues in EmptyDir or the container writable layer; use PersistentVolumeClaims (block/network storage) or object storage (S3/GCS) instead.",
+      "relatedTerms": [
+        {
+          "label": "Logging Drivers (json-file, local, fluentd) & Log Rotation Prevention",
+          "href": "#docker-055",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Immutable Runtime Hardening (--read-only Root Filesystem + tmpfs)",
+          "href": "#docker-044",
+          "relation": "Related"
+        },
+        {
+          "label": "OverlayFS / overlay2 Internals (lowerdir, upperdir, workdir & merged)",
+          "href": "#docker-067",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 99,
+      "id": "docker-099",
+      "term": "Admission Controllers & Policy-as-Code Gates (OPA Gatekeeper / Kyverno)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Security guidelines written in a wiki are broken the first time an engineer rushes a hotfix at midnight. Admission controllers act as automated bouncers inside the orchestrator's API server: every single Pod or Deployment request is intercepted before it is persisted to etcd, and policy-as-code engines like OPA Gatekeeper or Kyverno automatically mutate defaults or reject non-compliant manifests.",
+      "underTheHood": "When a client submits a manifest to kube-apiserver, it passes through authentication, authorization (RBAC), MutatingAdmissionWebhooks, schema validation, and ValidatingAdmissionWebhooks (plus Kubernetes native CEL-based ValidatingAdmissionPolicy) before being written to etcd. OPA Gatekeeper evaluates constraints written in Rego against the incoming JSON AdmissionReview object, while Kyverno uses declarative YAML ClusterPolicy resources that can validate, mutate (e.g., inject labels or default seccompProfile), generate resources, and verify OCI Cosign signatures/SBOM attestations against the registry before allowing a container to schedule.",
+      "exampleLabel": "Config",
+      "example": "# Kyverno ClusterPolicy: Require Cosign-signed images & block :latest tags\napiVersion: kyverno.io/v1\nkind: ClusterPolicy\nmetadata: { name: require-signed-hardened-images }\nspec:\n  validationFailureAction: Enforce         # Roll out in Audit mode first\n  rules:\n    - name: check-cosign-signature\n      match: { any: [{ resources: { kinds: [\"Pod\"] } }] }\n      verifyImages:\n        - imageReferences: [\"ghcr.io/acme/*\"]\n          attestors:\n            - entries: [{ keyless: { issuer: \"https://token.actions.githubusercontent.com\", subject: \"https://github.com/acme/*\" } }]\n    - name: disallow-latest-tag\n      match: { any: [{ resources: { kinds: [\"Pod\"] } }] }\n      validate: { message: \"Pin immutable digests\", pattern: { spec: { containers: [{ image: \"!*:*latest\" }] } } }",
+      "productionUseCase": "A regulated SaaS platform rolls out Kyverno policies in Audit mode for two weeks to surface non-compliant teams, then flips to Enforce mode to block privileged pods, unsigned images, hostPath mounts, and missing memory limits. Combined with identical policy checks in CI via kyverno apply, developers catch policy violations in pull requests rather than during production deploys.",
+      "pitfalls": [
+        "Configuring a ValidatingAdmissionWebhook with failurePolicy: Fail and no namespaceSelector excluding kube-system can deadlock the entire cluster during an outage if the webhook pods themselves crash and cannot be recreated.",
+        "Enabling Enforce mode on a new policy without an Audit burn-in phase immediately breaks existing CronJobs, HPA scale-ups, and automated rollbacks for legacy services that were already running.",
+        "Performing slow external registry lookups inside a synchronous admission webhook without caching or tight timeouts causes kube-apiserver request timeouts and stalls pod scheduling cluster-wide."
+      ],
+      "whenToUse": "Deploy admission policy engines (Kyverno, OPA Gatekeeper, or native CEL ValidatingAdmissionPolicy) on every shared or production cluster to enforce non-root execution, immutable digests, Cosign signatures, and resource limits mechanically.",
+      "whenNotToUse": "Do not put heavy, slow, or non-deterministic external API calls inside synchronous admission webhooks; run expensive vulnerability deep-scans in CI or asynchronously in background policy reports instead.",
+      "relatedTerms": [
+        {
+          "label": "SLSA Build Provenance Attestations & Cryptographic Image Signing (Cosign)",
+          "href": "#docker-086",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Staff-Level Container Hardening & Production Incident War Stories",
+          "href": "#docker-100",
+          "relation": "Next"
+        },
+        {
+          "label": "Server-Side Hooks (pre-receive, update, post-receive) & Push Policy Gates",
+          "href": "git.html#git-092",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 100,
+      "id": "docker-100",
+      "term": "Staff-Level Container Hardening & Production Incident War Stories",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Staff-level container engineering is defense-in-depth combined with operational humility: every layer—from the Dockerfile and CI provenance to Linux kernel capabilities, cgroup limits, probes, and admission gates—assumes the layer above it will eventually fail. Real production mastery comes from recognizing the classic failure patterns before they page you at 3 AM.",
+      "underTheHood": "A production-hardened container enforces layered isolation across build, supply chain, and kernel runtime: multi-stage distroless or minimal base images pinned by @sha256 digest; Cosign keyless signing + SBOM + SLSA provenance verified by admission controllers; non-root UID (>10000), readOnlyRootFilesystem, allowPrivilegeEscalation: false, --cap-drop ALL, RuntimeDefault seccomp, and explicit memory/ephemeral-storage bounds. Operationally, PID 1 handles SIGTERM gracefully after load-balancer drain (preStop sleep), runtime memory/CPU settings match cgroups v2, and DNS/conntrack/MTU defaults are validated under load.",
+      "exampleLabel": "Config",
+      "example": "# Staff-Level Hardened Pod Security & Lifecycle Baseline\nsecurityContext:\n  runAsNonRoot: true\n  runAsUser: 65532                 # Distroless nonroot UID\n  seccompProfile: { type: RuntimeDefault }\ncontainers:\n  - name: service\n    image: ghcr.io/acme/api@sha256:9f4c2a1... # Digest-pinned & Cosign-verified\n    securityContext:\n      allowPrivilegeEscalation: false\n      readOnlyRootFilesystem: true\n      capabilities: { drop: [\"ALL\"] }\n    lifecycle: { preStop: { exec: { command: [\"/bin/sleep\", \"5\"] } } } # Drain LB\n    resources:\n      requests: { cpu: \"500m\", memory: \"512Mi\", ephemeral-storage: \"512Mi\" }\n      limits:   { memory: \"512Mi\", ephemeral-storage: \"1Gi\" }",
+      "productionUseCase": "Three recurring fleet war stories illustrate why every piece matters: (1) A Go API leaked 502 errors on every deploy because PID 1 exited on SIGTERM before kube-proxy updated iptables—fixed by a 5s preStop hook and graceful HTTP drain; (2) A Node.js worker suffered silent OOM Kills because V8 saw host RAM (64 GB) instead of the 1 GB cgroup limit—fixed by --max-old-space-size=768; (3) A DNS outage hit 5-second spikes due to conntrack SNAT races on Alpine musl—fixed by NodeLocal DNSCache and single-request-reopen.",
+      "pitfalls": [
+        "Treating container hardening as a one-time Dockerfile audit rather than a continuous system of admission policies, automated base-image patching, and runtime telemetry.",
+        "Copying a hardened securityContext (like readOnlyRootFilesystem: true) onto legacy apps without verifying where they write temp files, Unix sockets, or OpenSSL caches causes immediate crash loops in production.",
+        "Over-optimizing container image size by stripping CA certificates or timezone data (tzdata) breaks outbound HTTPS calls and cron schedules silently once deployed."
+      ],
+      "whenToUse": "Apply this full staff-level hardening baseline as the default golden template for all internet-facing, multi-tenant, or regulated production container workloads.",
+      "whenNotToUse": "Relax specific controls (such as readOnlyRootFilesystem or strict seccomp) only with documented, scoped exceptions for specialized system daemons (CNI plugins, eBPF observability agents, storage CSI drivers) that legitimately require kernel privileges.",
+      "relatedTerms": [
+        {
+          "label": "Admission Controllers & Policy-as-Code Gates (OPA Gatekeeper / Kyverno)",
+          "href": "#docker-099",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Diagnosing DNS Timeouts, conntrack Races & MTU Packet Drops in Containers",
+          "href": "#docker-080",
+          "relation": "Related"
+        },
+        {
+          "label": "Cell-Based Architecture & Fault-Domain Blast Radius Containment",
+          "href": "system-design.html#system-design-092",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
