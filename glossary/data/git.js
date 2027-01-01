@@ -2922,6 +2922,366 @@ window.GLOSSARY_TRACKS["git"] = {
           "relation": "Next"
         }
       ]
+    },
+    {
+      "index": 81,
+      "id": "git-081",
+      "term": "Git Submodules (Pinned Commit Pointers, sync, update --init --recursive)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "A Git submodule embeds an external repository inside a parent (superproject) repository by recording only an exact commit SHA rather than copying the child's files. Think of it as a version-pinned symlink to another Git repository's history: the parent tracks which commit of the dependency is blessed, while the child keeps its own independent history, branches, and remote.",
+      "underTheHood": "In the parent repository's tree object, a submodule is stored as a special gitlink entry with octal file mode 160000 pointing directly to the child repository's commit SHA rather than a blob or subtree hash. Repository URLs and branch tracking metadata live in the tracked .gitmodules file, which git submodule init copies into .git/config and git submodule sync updates when upstream URLs change. Modern Git stores the submodule's actual .git database inside the parent's .git/modules/<name> directory and places a plain-text .git gitdir pointer file inside the working tree so switching superproject branches does not destroy submodule history.",
+      "exampleLabel": "Git CLI",
+      "example": "# Add a submodule and pin its current HEAD commit into the superproject\ngit submodule add https://github.com/org/proto-schemas.git third_party/protos\ngit commit -m \"chore: pin proto-schemas submodule at initial SHA\"\n\n# Fresh clone with nested submodules initialized and checked out cleanly\ngit clone --recurse-submodules https://github.com/org/platform.git\n\n# Sync changed .gitmodules URLs and update nested submodules to pinned SHAs\ngit submodule sync --recursive\ngit submodule update --init --recursive --jobs 4\n\n# Inspect gitlink 160000 tree entries recorded in HEAD\ngit ls-tree HEAD third_party/protos",
+      "productionUseCase": "Firmware and C++ platform teams use submodules to pin exact upstream vendor SDKs, shared Protocol Buffer schemas, or audited cryptographic libraries where no language-native registry exists. By pinning immutable 40-character commit SHAs in the superproject tree, CI builds remain bit-for-bit reproducible across branches and historical release tags even after upstream moves ahead.",
+      "pitfalls": [
+        "Updating a submodule and committing the new gitlink SHA in the parent without first pushing the child commit to its remote leaves teammates and CI broken with unfetchable commit hashes; enable push.recurseSubmodules=check to prevent this.",
+        "Submodule checkouts default to a detached HEAD state, causing engineers to commit inside the submodule and lose track of their changes when the parent runs git submodule update unless they explicitly create a branch first.",
+        "Running git checkout or git switch in the superproject does not automatically update submodule working trees unless submodule.recurse=true is configured, leaving stale dependency files on disk that silently pollute local builds."
+      ],
+      "whenToUse": "Use Git submodules when you must pin an external Git repository at an exact commit SHA, preserve completely separate commit histories and access controls, and no native artifact registry or package manager can distribute that dependency.",
+      "whenNotToUse": "Avoid submodules for application-level dependencies that already have mature versioned registries (Go modules, npm, Cargo) or for tightly coupled internal libraries that change in lockstep on every PR, where a monorepo or package manager eliminates friction.",
+      "relatedTerms": [
+        {
+          "label": "Git Subtree vs. Submodules vs. Package Managers",
+          "href": "#git-082",
+          "relation": "Next"
+        },
+        {
+          "label": "The Four Git Object Types (blob, tree, commit, tag)",
+          "href": "#git-062",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Go Modules & Dependency Manifests (go.mod & go.sum)",
+          "href": "golang.html#golang-002",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 82,
+      "id": "git-082",
+      "term": "Git Subtree vs. Submodules vs. Package Manager Dependencies",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Teams sharing code across repository boundaries face a three-way architectural trade-off: submodules link by commit pointer, subtrees vendor the external history directly into a subdirectory of the parent repo, and package managers distribute versioned artifacts through a registry. Subtrees optimize for consumer simplicity because anyone cloning the parent repo automatically gets all files with zero extra Git commands, at the cost of heavier history and manual split/push ergonomics.",
+      "underTheHood": "git subtree (a contrib script using the subtree merge strategy) fetches an external repository's commits and grafts its root tree under a specified prefix path inside the parent commit graph, either preserving full upstream commit history or collapsing it via --squash into a single synthetic commit. Extracting local edits back upstream with git subtree split traverses the parent DAG to synthesize a new branch containing only commits touching that prefix, rewriting tree paths back to the repository root. Unlike submodules (160000 gitlinks), subtrees store ordinary blobs and trees directly inside the parent's object database, inflating packfiles and requiring explicit split operations to contribute changes back.",
+      "exampleLabel": "Git CLI",
+      "example": "# Vendor an external repository into libs/shared-ui as a squashed subtree\ngit subtree add --prefix=libs/shared-ui https://github.com/org/shared-ui.git main --squash\n\n# Pull upstream updates into the vendored subdirectory later\ngit subtree pull --prefix=libs/shared-ui https://github.com/org/shared-ui.git main --squash\n\n# Extract local changes under libs/shared-ui into a branch for upstream PRs\ngit subtree split --prefix=libs/shared-ui -b backport-shared-ui\n\n# Push extracted subtree history back to the upstream repository\ngit subtree push --prefix=libs/shared-ui https://github.com/org/shared-ui.git fix/button-a11y",
+      "productionUseCase": "Organizations migrating legacy polyrepos into a unified monorepo frequently use git subtree add (without --squash) to import each service's complete commit history under services/<name> while keeping git log --follow intact. For shared internal libraries with dozens of consumers, however, teams graduate from subtrees to immutable versioned packages published to an internal artifact registry.",
+      "pitfalls": [
+        "Mixing --squash on some subtree pulls and omitting --squash on others corrupts the synthetic merge-base calculation, triggering massive bogus merge conflicts on every subsequent git subtree pull.",
+        "Running git subtree split on a large repository with tens of thousands of commits walks the entire commit graph linearly and can take minutes unless you use --rejoin to record synthetic merge bases.",
+        "Vendoring third-party code via subtrees bypasses automated SCA/SBOM dependency scanners that inspect go.mod or package-lock.json, creating blind spots for CVE remediation."
+      ],
+      "whenToUse": "Use git subtree when merging repositories into a monorepo while preserving history, or when consumers must clone and build a repo with zero submodule initialization steps and upstream contributions are rare.",
+      "whenNotToUse": "Do not use subtrees for frequently updated shared libraries across many teams (use a package manager with semantic versioning and lockfiles) or when upstream requires strict access isolation and independent history pointers (use submodules).",
+      "relatedTerms": [
+        {
+          "label": "Git Submodules (Pinned Commit Pointers)",
+          "href": "#git-081",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Monorepo vs. Polyrepo Architecture",
+          "href": "#git-096",
+          "relation": "Related"
+        },
+        {
+          "label": "Minimal Version Selection & Workspaces (go.work)",
+          "href": "golang.html#golang-059",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 83,
+      "id": "git-083",
+      "term": "Git LFS (Large File Storage Pointer Files, Smudge/Clean Filters & Locking)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Git's packfile delta compression works poorly on large compressed binaries like ML weights, video assets, or compiled archives because every small edit stores another multi-megabyte blob forever. Git LFS keeps the Git repository lean by replacing tracked binary files in commits with tiny 130-byte text pointer files while storing the actual binary payloads on an external HTTP object store.",
+      "underTheHood": "Git LFS hooks into Git's .gitattributes clean and smudge filter protocol (filter=lfs diff=lfs merge=lfs). During git add, the clean filter hashes the binary with SHA-256, writes the payload to .git/lfs/objects/<oid>, and stages a plain-text pointer containing version, oid sha256:<hash>, and byte size. During git push, a pre-push hook uploads missing OIDs via the LFS Batch API over HTTPS; during git checkout, the smudge filter (or batched process filter via filter.lfs.process) swaps pointers back into real binary bytes on disk. For unmergeable assets, git lfs lock acquires a server-side advisory lock and flips local file permissions to read-only until unlocked.",
+      "exampleLabel": "Git CLI",
+      "example": "# Install LFS filter hooks in user config and track binary asset patterns\ngit lfs install\ngit lfs track \"*.onnx\" \"assets/videos/*.mp4\" --lockable\ngit add .gitattributes\n\n# Inspect the actual 130-byte pointer stored in Git instead of the binary\ngit show HEAD:models/classifier.onnx\n\n# Acquire an exclusive advisory lock before editing a binary asset\ngit lfs lock assets/textures/hero.psd\ngit lfs locks\n\n# Migrate already-committed large binaries retroactively into LFS\ngit lfs migrate import --include=\"*.onnx,*.zip\" --everything",
+      "productionUseCase": "Game studios, robotics teams, and ML platform groups use Git LFS to version 3D textures, ROS bag fixtures, and quantized model checkpoints alongside code so every commit references an exact immutable binary SHA-256 without turning every developer's git clone into a 40 GB download.",
+      "pitfalls": [
+        "Committing a 500 MB binary before running git lfs track stores the raw blob in Git history permanently; adding .gitattributes afterward does not shrink the repo until you rewrite history with git lfs migrate import or git-filter-repo.",
+        "CI runners that check out a repo without Git LFS installed or without LFS credentials silently receive 130-byte text pointer files on disk, causing cryptic corrupt-file errors during Docker builds or test runs.",
+        "LFS bandwidth and storage quotas on hosted Git platforms are billed separately from standard Git storage, so uncached CI pipelines pulling gigabytes of LFS objects on every commit can trigger sudden quota lockouts."
+      ],
+      "whenToUse": "Use Git LFS when binary assets (tens of megabytes to a few gigabytes) must be version-locked to exact Git commits and checked out into the working tree alongside source code.",
+      "whenNotToUse": "Do not use Git LFS for multi-terabyte datasets, ML training corpora, or ephemeral build outputs; store those in dedicated object storage (S3/GCS) or artifact registries (OCI/DVC) and reference them by content digest.",
+      "relatedTerms": [
+        {
+          "label": "Cross-Platform Line Endings & .gitattributes",
+          "href": "#git-019",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Purging Secrets & Bloated Files (git-filter-repo)",
+          "href": "#git-084",
+          "relation": "Related"
+        },
+        {
+          "label": "Object Storage (S3) vs. Block Storage vs. NFS",
+          "href": "system-design.html#system-design-020",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 84,
+      "id": "git-084",
+      "term": "Purging Secrets & Bloated Files from History (git-filter-repo)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Running git rm on an accidentally committed API key or 2 GB tarball only removes it from the latest snapshot; the blob remains reachable in older commits forever. git-filter-repo is the official, high-speed surgical tool that rewrites the entire commit DAG from the root forward, excising targeted blobs or paths and regenerating every downstream commit hash cleanly.",
+      "underTheHood": "Unlike the deprecated git filter-branch—which spawned shell subprocesses per commit and took hours—git-filter-repo streams the entire repository through git fast-export into a single Python process, mutates blob/tree/commit streams in memory, and pipes the result straight into git fast-import. Because Git's Merkle DAG hashes every commit over its tree and parent SHAs, removing a single blob in an early commit cascades new SHA-1/SHA-256 hashes to every descendant commit and tag, writes a commit-map in .git/filter-repo/commit-map, and automatically strips the origin remote to prevent accidental pushes before verification. After force-pushing rewritten refs, server-side garbage collection and PR/fork ref cleanup are still required to make purged blobs unreachable.",
+      "exampleLabel": "Git CLI",
+      "example": "# Always operate on a fresh bare mirror clone to avoid corrupting working trees\ngit clone --mirror https://github.com/org/payments-api.git payments-clean.git\ncd payments-clean.git\n\n# Purge a leaked secrets file and any blob exceeding 50 MB across all refs\ngit filter-repo --invert-paths --path config/prod.env --strip-blobs-bigger-than 50M\n\n# Or redact specific secret literals in-place across all historical blobs\ngit filter-repo --replace-text expressions.txt\n\n# Verify zero remaining references, re-add origin, and force-push rewritten refs\ngit log --all --stat -- config/prod.env\ngit remote add origin https://github.com/org/payments-api.git\ngit push --force --all && git push --force --tags",
+      "productionUseCase": "When an engineer accidentally pushes a production database dump or private key to a shared repository, security incident responders immediately rotate the leaked credential first, then run git-filter-repo on a mirror clone to scrub the blob, force-push all branches/tags, and request hosting-provider GC to purge cached pull-request refs.",
+      "pitfalls": [
+        "Assuming git-filter-repo makes a leaked secret safe without rotating it: anyone who cloned, forked, or fetched the repo before the purge—or any cached GitHub PR head ref—already has the raw secret.",
+        "Forgetting to coordinate with the team after a history rewrite allows any developer with the old history to merge and push the purged commits right back into main, resurrecting the bloat or secret.",
+        "Using the legacy git filter-branch or BFG Repo-Cleaner on complex histories with tags, submodules, or renamed paths often misses moved copies or corrupts annotated tag references."
+      ],
+      "whenToUse": "Use git-filter-repo during security incident remediation (after credential rotation), to strip multi-gigabyte accidental commits that break clones, or to split a subdirectory out of a monorepo with full history intact.",
+      "whenNotToUse": "Never use history rewriting as a substitute for rotating exposed credentials, and do not rewrite shared history for trivial typos or small non-sensitive files where a normal revert commit suffices.",
+      "relatedTerms": [
+        {
+          "label": "Secret Scanning & Pre-Receive Push Protection",
+          "href": "#git-093",
+          "relation": "Related"
+        },
+        {
+          "label": "Garbage Collection & Prune Grace Periods (git gc)",
+          "href": "#git-074",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Leak-Free Build Credentials with BuildKit Secrets",
+          "href": "docker.html#docker-052",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 85,
+      "id": "git-085",
+      "term": "Shallow Clones (--depth) & CI Pipeline Fetch Optimization",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "A full git clone downloads every commit, tree, and historical blob ever created in the repository, which is wasted bandwidth and disk I/O for an ephemeral CI runner that only needs to compile and test the latest commit. A shallow clone (--depth=1) truncates history at a fixed number of commits back from the tip, slashing clone time from minutes to seconds.",
+      "underTheHood": "When cloning with --depth=N, --shallow-since, or --shallow-exclude, the client negotiates a shallow boundary over Git Wire Protocol v2 and records the boundary commit SHAs in .git/shallow. Git treats those boundary commits as if they have no parents, so the server skips packing any ancestor commits, trees, or blobs behind the cutoff. However, calculating custom shallow packfiles prevents the server from reusing precomputed reachability bitmaps cleanly for complex boundaries, and operations that walk history (git merge-base, git describe --tags, git blame, or pushing from a shallow clone to a new remote) fail or misbehave until history is deepened via git fetch --deepen or --unshallow.",
+      "exampleLabel": "Git CLI",
+      "example": "# Ultra-fast CI checkout of a single branch tip with zero historical overhead\ngit clone --depth=1 --single-branch --branch main --no-tags https://github.com/org/app.git\n\n# Fetch a specific commit SHA into an empty repo without cloning other branches\ngit init && git remote add origin https://github.com/org/app.git\ngit fetch --depth=1 origin 9f8a2b1c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a\ngit checkout --detach FETCH_HEAD\n\n# Deepen a shallow repo when CI needs merge-base or git describe tag reachability\ngit fetch --deepen=50 origin main\n\n# Convert a shallow clone back into a complete repository locally\ngit fetch --unshallow",
+      "productionUseCase": "High-frequency CI/CD platforms like GitHub Actions default to fetch-depth: 1 so thousands of daily build containers spend 2 seconds fetching code instead of saturating NAT gateways and Git server CPU transferring gigabytes of multi-year commit history.",
+      "pitfalls": [
+        "Tools like SonarQube, semantic-release, git describe --tags, or monorepo affected-target calculators (Nx/Turborepo/Bazel) silently miscalculate diffs or fail entirely on --depth=1 clones because the merge-base commit is missing.",
+        "Running git push from a shallow clone to an unrelated mirror or secondary remote can fail or force expensive server-side object negotiation when common ancestors lie beyond the shallow boundary.",
+        "Using --depth=1 for long-lived developer workstations degrades daily workflows (git log, git blame, git bisect) and often hurts server CPU more than blobless partial clones (--filter=blob:none)."
+      ],
+      "whenToUse": "Use shallow clones (--depth=1 --single-branch) for stateless, short-lived CI build/test jobs and container build stages that only need the exact snapshot at HEAD.",
+      "whenNotToUse": "Do not use shallow clones for interactive developer workstations, release jobs requiring git describe/changelog history, or monorepo affected-file pipelines; prefer partial clones (--filter=blob:none) instead.",
+      "relatedTerms": [
+        {
+          "label": "Partial Clones (--filter=blob:none & Promisor Remotes)",
+          "href": "#git-086",
+          "relation": "Next"
+        },
+        {
+          "label": "Git Transport & Wire Protocol v2",
+          "href": "#git-075",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Distributed CI Build Caching",
+          "href": "docker.html#docker-087",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 86,
+      "id": "git-086",
+      "term": "Partial Clones (--filter=blob:none & --filter=tree:0 Promisor Remotes)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Unlike shallow clones that chop off commit history, a partial clone downloads the complete commit graph (so git log, git merge-base, and git bisect all work) while omitting bulky file contents (blobs) or historical directory trees until you actually check them out or inspect them. It turns your remote into an on-demand object store, giving you fast clones without breaking Git's history model.",
+      "underTheHood": "Cloning with --filter=blob:none (blobless) or --filter=tree:0 (treeless) configures the remote as a promisor remote in .git/config (remote.origin.promisor=true and remote.origin.partialclonefilter=blob:none). Packfiles received from a promisor remote are accompanied by an empty .promisor marker file next to the .pack and .idx files; this tells git fsck and object lookup routines that missing referenced objects are not corruption but lazily fetchable. Whenever a command like git checkout, git diff, or git blame needs a missing blob or tree, Git transparently batches a Wire Protocol v2 fetch for those exact OIDs from the promisor remote and writes them into a new promisor packfile.",
+      "exampleLabel": "Git CLI",
+      "example": "# Blobless clone: full commit + tree history, fetch file blobs only for HEAD\ngit clone --filter=blob:none https://github.com/org/monorepo.git\n\n# Treeless clone: ideal for ephemeral CI jobs needing history but minimal network\ngit clone --filter=tree:0 --no-checkout https://github.com/org/monorepo.git\n\n# Verify promisor remote configuration inside the cloned repository\ngit config --get-regexp \"promisor|partialclonefilter\"\n\n# Size-filtered clone: download small source files, defer blobs larger than 1 MB\ngit clone --filter=blob:limit=1m https://github.com/org/media-repo.git",
+      "productionUseCase": "Engineering organizations with 10+ year monorepos standardize developer onboarding on --filter=blob:none so engineers download 90% less data upfront while retaining full local git log, git branch, and git merge-base capability, reserving --filter=tree:0 for automated CI runners.",
+      "pitfalls": [
+        "Running commands that inspect historical file contents across many commits—such as git log -S (pickaxe) or git grep across old refs—on a blobless clone triggers thousands of lazy promisor fetches, hammering both local latency and the Git server.",
+        "Using --filter=tree:0 on a developer workstation causes sluggish git log -- <path> and git blame operations because every commit traversal must lazily fetch historical tree objects over the network.",
+        "Working completely offline (such as on a flight) fails whenever you switch to an older commit or run git diff against a revision whose blobs were never fetched into the local object store."
+      ],
+      "whenToUse": "Use --filter=blob:none as the default clone strategy for large developer repositories and monorepos; use --filter=tree:0 for automated CI builds that need commit ancestry but never run interactive history forensics.",
+      "whenNotToUse": "Do not use partial clones for air-gapped environments, offline developer workflows, or analytics pipelines that scan full historical file contents (git log -S / secret scanners), where a full clone is faster overall.",
+      "relatedTerms": [
+        {
+          "label": "Shallow Clones (--depth) & CI Optimization",
+          "href": "#git-085",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Sparse-Checkout (Cone Mode) & Sparse Index",
+          "href": "#git-087",
+          "relation": "Next"
+        },
+        {
+          "label": "Lazy Image Pulling (eStargz & AWS SOCI)",
+          "href": "docker.html#docker-089",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 87,
+      "id": "git-087",
+      "term": "Sparse-Checkout (Cone Mode) & Sparse Index for Massive Monorepos",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Partial clones avoid downloading historical blobs you never touch, while sparse-checkout avoids materializing directories at HEAD that belong to other teams. By combining --filter=blob:none with cone-mode sparse-checkout and a sparse index, an engineer in a 500,000-file monorepo only downloads, materializes, and stats the few thousand files inside their own service and shared libraries.",
+      "underTheHood": "In cone mode (--cone), .git/info/sparse-checkout restricts rules to whole directory prefixes rather than arbitrary .gitignore-style wildcards, allowing Git to check path inclusion in O(1) hash-table lookups instead of O(N*M) regex matching against every file in the tree. Enabling --sparse-index upgrades .git/index to store collapsed directory tree entries (sparse directory entries with mode 040000) for out-of-cone directories instead of expanding hundreds of thousands of individual file entries with SKIP_WORKTREE bits set. As a result, git status, git add, and git commit scale linearly with the size of the engineer's cone rather than the entire monorepo.",
+      "exampleLabel": "Git CLI",
+      "example": "# Clone a massive monorepo with no blobs and no working tree populated yet\ngit clone --filter=blob:none --no-checkout https://github.com/org/monorepo.git\ncd monorepo\n\n# Enable cone mode and sparse-index for O(cone) git status performance\ngit sparse-checkout init --cone --sparse-index\n\n# Materialize only the billing service and shared protobuf definitions\ngit sparse-checkout set services/billing libs/proto-common\ngit checkout main\n\n# Add another directory to your active cone later without re-cloning\ngit sparse-checkout add services/ledger\ngit sparse-checkout list",
+      "productionUseCase": "Hyperscale monorepo teams (such as Microsoft, GitHub, and Uber-scale codebases) pair partial clones with cone-mode sparse-checkout and sparse-index so git status drops from 15+ seconds to under 200 milliseconds and developer laptops avoid exhausting SSD space with unrelated teams' code.",
+      "pitfalls": [
+        "Using non-cone mode (--no-cone) with complex glob patterns disables the sparse-index optimization and forces Git to expand the entire repository's index entries, regressing git status latency back to full-repo scale.",
+        "Older third-party Git GUIs, linters, or IDE plugins that read .git/index directly without understanding sparse directory entries can fail or trigger an index expansion unless updated to Git 2.37+.",
+        "Forgetting to include root build manifests or shared internal packages in the cone causes local compilers and test runners to fail with missing-dependency errors until those directories are added via git sparse-checkout add."
+      ],
+      "whenToUse": "Use cone-mode sparse-checkout with --sparse-index in monorepos containing tens of thousands of files where individual engineers only build and edit a bounded subset of top-level services or packages.",
+      "whenNotToUse": "Do not add sparse-checkout complexity to small or medium repositories (<10,000 files) where full checkouts take seconds and global cross-repo refactoring or grep is performed frequently.",
+      "relatedTerms": [
+        {
+          "label": "Partial Clones (--filter=blob:none)",
+          "href": "#git-086",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Filesystem Watchers (builtin FSMonitor)",
+          "href": "#git-088",
+          "relation": "Next"
+        },
+        {
+          "label": "Modular Monolith Architecture in Node.js",
+          "href": "nodejs-patterns.html#nodejs-patterns-060",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 88,
+      "id": "git-088",
+      "term": "Filesystem Watchers (builtin FSMonitor) & Untracked Cache Acceleration",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Every time you run git status or git diff, Git traditionally calls lstat() on every tracked file and scans every directory in your working tree to discover modifications and untracked files. On large repositories—especially on macOS and Windows where filesystem syscalls are expensive—builtin FSMonitor eliminates that full-tree scan by running a lightweight OS watcher daemon that tells Git the exact handful of files touched since the last command.",
+      "underTheHood": "When core.fsmonitor=true is enabled, Git automatically spawns a per-repository background daemon (git fsmonitor--daemon) that subscribes to OS-native filesystem event streams (FSEvents on macOS, ReadDirectoryChangesW on Windows, inotify on Linux) and listens over an IPC socket inside .git. Git records a monotonically advancing FSMonitor token and dirty-path bitmap in the FSMN index extension inside .git/index; on the next git status, Git queries the daemon for paths modified since that token and only stats those specific paths. Pairing FSMonitor with core.untrackedCache=true stores directory mtimes in the UNTR index extension so Git skips readdir() calls on unchanged directories as well.",
+      "exampleLabel": "Git Config",
+      "example": "# Enable Git's built-in cross-platform FSMonitor daemon (Git 2.37+)\ngit config core.fsmonitor true\n\n# Enable untracked cache and test whether the filesystem supports mtime tracking\ngit config core.untrackedCache true\ngit update-index --test-untracked-cache\n\n# Check daemon status and force-start or stop it during diagnostics\ngit fsmonitor--daemon status\ngit fsmonitor--daemon stop\n\n# Benchmark git status latency with trace2 performance telemetry\nGIT_TRACE2_PERF=1 git status --short",
+      "productionUseCase": "Developer productivity teams supporting thousands of macOS and Windows laptops on large monorepos enable core.fsmonitor and core.untrackedCache globally (or via Scalar) to cut git status, git diff, and IDE source-control refresh times from multiple seconds to under 50 milliseconds.",
+      "pitfalls": [
+        "Enabling core.fsmonitor on network-mounted filesystems (NFS, SMB, WSL cross-OS mounts like /mnt/c) fails or misses change events because OS filesystem watchers do not reliably propagate remote filesystem mutations.",
+        "Leaving hundreds of idle repositories with running fsmonitor daemons can consume OS inotify watch limits on Linux (fs.inotify.max_user_watches) or hold open directory handles that block folder deletion on Windows.",
+        "Using core.untrackedCache=true on filesystems with coarse or unreliable directory mtimes can hide newly created untracked files unless validated with git update-index --test-untracked-cache."
+      ],
+      "whenToUse": "Use builtin FSMonitor and untracked cache on local SSD working trees with more than 10,000 files, especially on macOS and Windows workstations where stat() syscalls dominate Git latency.",
+      "whenNotToUse": "Do not enable FSMonitor on network drives (NFS/SMB), ephemeral single-run CI containers (where the daemon has no warm cache to reuse), or small repos where git status already runs in under 20 ms.",
+      "relatedTerms": [
+        {
+          "label": "The Binary Staging Index Format (.git/index)",
+          "href": "#git-067",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Background Maintenance & Scalar CLI",
+          "href": "#git-089",
+          "relation": "Next"
+        },
+        {
+          "label": "Sparse-Checkout & Sparse Index",
+          "href": "#git-087",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 89,
+      "id": "git-089",
+      "term": "Background Maintenance & Scalar CLI for Multi-Gigabyte Repositories",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "In large active repositories, letting loose objects, fragmented packfiles, and stale commit-graphs pile up until an interactive git gc freezes your terminal for three minutes destroys developer flow. git maintenance moves housecleaning into scheduled, non-blocking background jobs, while Scalar (bundled with Git 2.38+) is a batteries-included wrapper that automatically configures partial clones, sparse-checkout, FSMonitor, and background maintenance in one command.",
+      "underTheHood": "git maintenance start registers OS-native scheduled tasks (launchd on macOS, systemd timers/cron on Linux, Task Scheduler on Windows) that run incremental tasks at three cadences: hourly prefetch (fetching remote objects into refs/prefetch/* without disturbing local remote-tracking branches) and commit-graph updates, daily loose-objects cleanup and incremental-repack using Multi-Pack Indexes (MIDX) without rewriting giant base packs, and weekly pack-refs consolidation. scalar clone and scalar register apply a curated set of high-scale config flags (core.fsmonitor, core.untrackedCache, index.sparse, index.threads, fetch.writeCommitGraph, feature.manyFiles) and enroll the repository in background maintenance automatically.",
+      "exampleLabel": "Git CLI",
+      "example": "# Clone a multi-gigabyte monorepo using Scalar with all scale optimizations enabled\nscalar clone https://github.com/org/monorepo.git\n\n# Or enroll an existing local repository into Scalar's config and maintenance schedule\ncd existing-monorepo\nscalar register\n\n# Inspect all repositories registered for scheduled background maintenance\ngit config --global --get-all maintenance.repo\n\n# Manually trigger a single maintenance task and verify Scalar diagnostics\ngit maintenance run --task=commit-graph\ngit maintenance run --task=incremental-repack\nscalar diagnose",
+      "productionUseCase": "Platform engineering teams managing multi-gigabyte monorepos distribute Scalar as the standard onboarding command so developers get instant morning git fetch (via hourly refs/prefetch/* warming) and never experience blocking foreground git gc pauses mid-rebase.",
+      "pitfalls": [
+        "Deleting a repository folder without running scalar unregister or git maintenance unregister leaves dangling paths in ~/.gitconfig maintenance.repo, causing noisy background scheduler failures.",
+        "Background prefetch jobs require non-interactive credentials (SSH agent or credential manager); if a developer's SSO token expires or requires a YubiKey touch, hourly background fetches will either fail silently or spam authentication prompts.",
+        "Running scalar clone defaults to cone-mode sparse-checkout with only top-level root files materialized, which confuses developers who expect their entire repo tree to appear until they run git sparse-checkout set."
+      ],
+      "whenToUse": "Use Scalar and git maintenance start on developer workstations working with multi-gigabyte or high-commit-velocity repositories where foreground gc, slow fetches, and cold commit-graphs hurt productivity.",
+      "whenNotToUse": "Do not register ephemeral CI checkouts or short-lived sandbox clones with git maintenance start, because persistent OS schedulers have no benefit on containers destroyed after a single job.",
+      "relatedTerms": [
+        {
+          "label": "Garbage Collection & Prune Grace Periods (git gc)",
+          "href": "#git-074",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Reachability Graph Acceleration (commit-graph & MIDX)",
+          "href": "#git-070",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Filesystem Watchers (builtin FSMonitor)",
+          "href": "#git-088",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 90,
+      "id": "git-090",
+      "term": "Cryptographic Commit & Tag Signing (SSH Keys, GPG & Sigstore Gitsign)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Git's author and committer name/email fields are completely unverified plain text—anyone can commit as Linus Torvalds with a single flag. Cryptographic signing embeds a verifiable digital signature inside the commit or annotated tag object itself using your SSH key, GPG key, or short-lived OIDC Sigstore certificate (Gitsign), proving that the holder of that identity actually authorized the exact commit tree and ancestry.",
+      "underTheHood": "When signing a commit (git commit -S), Git constructs the raw commit payload (tree SHA, parent SHAs, author, committer, and message), invokes the configured signer (gpg, ssh-keygen -Y sign -n git, or gitsign), and embeds the ASCII-armored signature block inside a gpgsig header directly in the commit object before hashing the final commit SHA. Because the signature covers the tree hash and parent hashes, tampering with any file or rebasing the commit invalidates the signature. SSH signing (Git 2.34+, gpg.format=ssh) reuses Ed25519 or hardware-backed FIDO2/sk-ssh keys without GPG keyring complexity, while Sigstore Gitsign mints ephemeral X.509 certificates via Fulcio OIDC login and logs the signature in the Rekor transparency log for keyless, auditable provenance.",
+      "exampleLabel": "Git Config",
+      "example": "# Configure native SSH commit and tag signing (simplest modern setup)\ngit config --global gpg.format ssh\ngit config --global user.signingkey ~/.ssh/id_ed25519.pub\ngit config --global commit.gpgsign true\ngit config --global tag.gpgsign true\n\n# Create a signed commit and a signed annotated release tag\ngit commit -S -m \"feat(auth): enforce mTLS on internal RPCs\"\ngit tag -s v2.4.0 -m \"Release v2.4.0\"\n\n# Inspect the embedded gpgsig header inside the raw commit object\ngit cat-file -p HEAD",
+      "productionUseCase": "Regulated fintech, defense, and open-source supply-chain teams mandate hardware-backed SSH (YubiKey FIDO2) or Gitsign OIDC commit and release-tag signing to satisfy SOC 2, FedRAMP, and SLSA provenance requirements, ensuring compromised CI runners or spoofed author emails cannot inject unsigned commits into release branches.",
+      "pitfalls": [
+        "Signing commits locally without enabling branch protection to require verified signatures gives only theater: an attacker can still push unsigned commits or spoofed author metadata directly to the remote.",
+        "Rebasing, cherry-picking, or squashing signed commits on a hosting UI strips the original author's cryptographic signature (replacing it with the platform's web-flow key or leaving it unsigned), which can break strict signature-chain audits.",
+        "Losing or revoking a long-lived GPG/SSH signing key without a timestamped revocation or transparency log (like Rekor) makes historical commit verification ambiguous years later."
+      ],
+      "whenToUse": "Use SSH signing (preferably hardware-backed FIDO2/YubiKey) or Sigstore Gitsign for all production repositories, release tags, and infrastructure-as-code repos where commit authorship non-repudiation is required.",
+      "whenNotToUse": "Avoid deploying legacy GPG keyservers and manual web-of-trust management for new engineering teams when native SSH signing or keyless OIDC Gitsign provides stronger usability and lower key-rotation overhead.",
+      "relatedTerms": [
+        {
+          "label": "Verifying Signatures Locally & in CI (allowedSignersFile)",
+          "href": "#git-091",
+          "relation": "Next"
+        },
+        {
+          "label": "Lightweight Tags vs. Annotated Release Tags",
+          "href": "#git-033",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "SLSA Build Provenance & Cosign Image Signing",
+          "href": "docker.html#docker-086",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
