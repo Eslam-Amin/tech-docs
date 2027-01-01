@@ -1502,6 +1502,356 @@ window.GLOSSARY_TRACKS["git"] = {
           "relation": "Next"
         }
       ]
+    },
+    {
+      "index": 41,
+      "id": "git-041",
+      "term": "git rebase Mechanics (Replaying Commits onto a New Base)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Rebasing lifts your branch's unique commits off their original parent and replays them sequentially on top of a new target commit, creating a clean linear history. Unlike a three-way merge that ties two diverging timelines together with a two-parent merge commit, rebase makes it look as if you wrote your feature starting from the latest main commit. Because every replayed commit gets a new parent hash and committer timestamp, rebasing always produces brand-new commit SHAs.",
+      "underTheHood": "When you run `git rebase main` on a feature branch, Git computes the commit list `main..HEAD` (every commit reachable from `HEAD` but not from `main`), detaches `HEAD` onto `main`, and applies each commit in chronological order using the `ort` merge machinery (a three-way merge between each commit's original parent, the commit itself, and the current `HEAD`). Each replayed step writes a new commit object with the original author name, author date, and message, but a new parent pointer, updated committer timestamp, and recalculated tree hash. While in progress, Git tracks the todo list and remaining patches inside `.git/rebase-merge/`; if a conflict halts replay, resolving it and running `git rebase --continue` resumes the sequence, and once complete Git atomically updates the original branch ref to the final new SHA and reattaches `HEAD`.",
+      "exampleLabel": "Git CLI",
+      "example": "# Fetch the latest remote commits without modifying local branches\ngit fetch origin\n\n# Switch to your local feature branch\ngit switch feat/payment-webhooks\n\n# Replay local commits on top of the updated origin/main tip\ngit rebase origin/main\n\n# If a conflict pauses replay, resolve files, stage them, then continue\ngit add internal/webhook/handler.go\ngit rebase --continue\n\n# Safely update your personal PR branch on the remote\ngit push --force-with-lease origin feat/payment-webhooks",
+      "productionUseCase": "During a high-velocity sprint where `main` receives 40 commits per day, rebasing your feature branch onto `origin/main` before opening a pull request ensures your CI test suite runs against the exact production baseline rather than a week-old fork point. It also keeps `git log --first-parent` linear so on-call engineers can scan recent deployments and bisect regressions without wading through tangled foxtrot merge graphs.",
+      "pitfalls": [
+        "Rebasing a long-lived feature branch with 15 commits over a heavily modified file can force you to resolve the same conflict repeatedly commit by commit unless you enable `git rerere` or squash first.",
+        "Running `git pull` with `pull.rebase = true` without inspecting `git fetch` first can silently replay local commits and pause mid-rebase on an unexpected conflict right before a deploy."
+      ],
+      "whenToUse": "Use `git rebase` to catch up a private or single-author feature branch with `origin/main` before code review, and whenever your team enforces a linear commit history for cleaner `git log` and `git bisect` ergonomics.",
+      "whenNotToUse": "Do not rebase commits that have already been merged into shared branches (`main`, `release/*`) or pulled by teammates, and avoid rebasing when compliance policies require preserving exact historical branch topology via `--no-ff` merge commits.",
+      "relatedTerms": [
+        {
+          "label": "Three-Way Merge & Merge Base",
+          "href": "#git-025",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Merge vs. Rebase Golden Rule",
+          "href": "#git-042",
+          "relation": "Next"
+        },
+        {
+          "label": "Force-With-Lease Safe Pushes",
+          "href": "#git-037",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 42,
+      "id": "git-042",
+      "term": "Merge vs. Rebase Golden Rule (Never Rebase Shared Public History)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "The Golden Rule of Rebasing states that you must never rebase commits that exist outside your local repository and that other engineers may have based work on. Because rebasing rewrites commit SHAs, rewriting a shared branch forces every collaborator's local clone to diverge from the remote, turning routine pulls into duplicate-commit messes and broken merges. Rebase locally for clarity; merge or revert publicly for safety.",
+      "underTheHood": "Git identifies commits solely by their cryptographic hash, which commits to the tree hash, parent SHAs, author metadata, and committer metadata. When someone rebases a shared branch `release/2.4` and force-pushes it, the remote ref moves to a new DAG lineage whose commits carry identical patches to the old commits but completely different SHAs. When a teammate subsequently runs `git pull`, Git finds a much older merge-base and performs a three-way merge that re-introduces every rewritten commit as a duplicate alongside the original commits, inflating history and triggering phantom conflicts on lines that were already resolved.",
+      "exampleLabel": "Git CLI",
+      "example": "# SAFE: Rebase your private local commits before sharing or on a solo PR branch\ngit switch feat/idempotency-key\ngit fetch origin\ngit rebase origin/main\ngit push --force-with-lease\n\n# SAFE ON SHARED BRANCHES: Never rewrite main; undo a bad commit with revert\ngit switch main\ngit pull --ff-only origin main\ngit revert a1b2c3d4 --no-edit\ngit push origin main\n\n# Server/repo hygiene: verify branch protection rejects non-fast-forward pushes\ngit config --local branch.main.pushRemote origin",
+      "productionUseCase": "During a coordinated multi-engineer launch on a shared integration branch `epic/v3-billing`, three developers branch off the same tip. Enforcing the Golden Rule—rebasing only personal sub-branches while integrating into `epic/v3-billing` via merge commits or a merge queue—prevents a single force-push from corrupting everyone's open PRs and stalling a release cut.",
+      "pitfalls": [
+        "Assuming a branch is private when a reviewer or CI release job has already checked it out or tagged a commit on it causes broken CI provenance links and diverged local checkouts.",
+        "Using plain `git push --force` after rebasing a collaboratively edited PR branch silently overwrites commits a teammate pushed seconds earlier; always require `--force-with-lease --force-if-includes`."
+      ],
+      "whenToUse": "Apply the Golden Rule universally: use rebase on local unpushed commits and solo PR branches (with `--force-with-lease`), and strictly use fast-forward merges, merge commits, or `git revert` on shared long-lived branches.",
+      "whenNotToUse": "The only controlled exception to rewriting shared history is an emergency secret-purge incident using `git-filter-repo` where every collaborator is explicitly coordinated to re-clone or hard-reset after credentials are rotated.",
+      "relatedTerms": [
+        {
+          "label": "git rebase Mechanics",
+          "href": "#git-041",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Safe Public Undo with git revert",
+          "href": "#git-032",
+          "relation": "Related"
+        },
+        {
+          "label": "Immutable Release Tagging (Docker)",
+          "href": "docker.html#docker-090",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 43,
+      "id": "git-043",
+      "term": "Interactive Rebase (git rebase -i: reword, edit, squash, fixup, drop)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Interactive rebase (`git rebase -i`) opens a text-based instruction sheet of your branch's commits so you can reshape messy work-in-progress snapshots into a clean, reviewable story before opening a PR. You can reorder commits, combine noisy \"fix typo\" commits into their logical parent (`squash` or `fixup`), rewrite unclear commit messages (`reword`), pause to split a bloated commit (`edit`), or delete dead experiments (`drop`).",
+      "underTheHood": "Running `git rebase -i <base>` writes the chronological commit list into `.git/rebase-merge/git-rebase-todo` with default `pick` directives and launches your configured `sequence.editor`. Once you save and close the editor, Git's sequencer executes each instruction sequentially: `pick` cherry-picks the commit, `reword` invokes the commit-message editor, `squash` folds the tree diff into the preceding commit and concatenates both messages, `fixup` folds the diff while discarding the folded commit's message (or `fixup -C` to replace the parent message), `edit` stops immediately after applying the commit so you can run `git reset HEAD~1` and re-stage into multiple atomic commits, and `exec <cmd>` runs a shell command (such as `go test ./...`) after each commit to verify every intermediate snapshot compiles and passes tests.",
+      "exampleLabel": "Git CLI",
+      "example": "# Open interactive rebase for all commits since branching from origin/main\ngit rebase -i --exec \"go test ./...\" origin/main\n\n# Inside the editor, transform raw WIP history into atomic commits:\n# pick   9f2c1a0 feat(auth): add JWT refresh token parser\n# fixup  4d8e3b1 wip fix nil pointer in parser\n# reword 7a1b5c2 refactor middleware\n# drop   2c0e9f8 debug print statements\n\n# If you chose 'edit' to split a commit, unstage it and re-commit in two pieces\ngit reset HEAD~1\ngit add -p internal/auth/jwt.go && git commit -m \"feat(auth): validate leeway\"\ngit add -p internal/auth/jwt_test.go && git commit -m \"test(auth): cover skew\"\ngit rebase --continue",
+      "productionUseCase": "Before requesting a staff review on a 900-line database migration and service refactor, an engineer uses `git rebase -i --exec \"npm test\" origin/main` to separate the mechanical refactor, schema migration, and behavioral change into three self-contained, green commits. Reviewers can then inspect each commit in isolation and later `git revert` only the behavioral change if production latency regresses.",
+      "pitfalls": [
+        "Reordering two commits that touch adjacent lines in the same file frequently triggers unnecessary merge conflicts mid-rebase; inspect `git log --stat` before rearranging commit order.",
+        "Forgetting to run `git rebase --continue` after finishing an `edit` pause leaves the repository in a detached-HEAD rebase state, causing subsequent commands to behave unexpectedly."
+      ],
+      "whenToUse": "Use `git rebase -i` right before opening a pull request or merging a personal branch to turn exploratory WIP commits into atomic, bisectable, test-verified commits.",
+      "whenNotToUse": "Avoid interactive rebasing on shared branches or when your team exclusively squash-merges every PR into a single commit on `main` and reviewers prefer seeing incremental review-response commits during the PR lifecycle.",
+      "relatedTerms": [
+        {
+          "label": "git rebase Mechanics",
+          "href": "#git-041",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Fixup Commits & Autosquash",
+          "href": "#git-044",
+          "relation": "Next"
+        },
+        {
+          "label": "Recovering Bad Rebases with Reflog",
+          "href": "#git-048",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 44,
+      "id": "git-044",
+      "term": "Fixup Commits & Automated History Cleanup (--fixup & --autosquash)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Instead of manually hunting for commit hashes and dragging lines around inside `git rebase -i`, `git commit --fixup=<sha>` tags a small patch with the exact earlier commit it belongs to. Later, running `git rebase -i --autosquash` automatically moves every `fixup!` commit directly beneath its target commit and marks it as `fixup`, collapsing review fixes in one keystroke.",
+      "underTheHood": "When you run `git commit --fixup=<target>`, Git looks up the subject line of `<target>` and writes a normal commit whose subject is prefixed with `fixup! <original-subject>` (or `squash! <original-subject>` for `--squash`, and `amend! <original-subject>` for `--fixup=amend:<target>`). When `git rebase -i --autosquash` (or permanent config `rebase.autoSquash = true`) constructs `.git/rebase-merge/git-rebase-todo`, it scans the commit range for those exact prefixes, matches the remaining subject text against earlier commits in the todo list, reorders the `fixup!` entries immediately beneath their matched targets, and changes their action from `pick` to `fixup`. Modern Git also supports `--autosquash` with non-interactive rebases (`GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash`) for zero-editor cleanup.",
+      "exampleLabel": "Git CLI",
+      "example": "# Enable autosquash by default across all repositories\ngit config --global rebase.autoSquash true\n\n# During PR review, stage a bugfix for earlier commit 9f2c1a0\ngit add internal/cache/lru.go\ngit commit --fixup=9f2c1a0\n\n# Push the fixup commit so reviewers see ONLY the new delta in the PR UI\ngit push\n\n# Once approved, auto-fold all fixup! commits cleanly without manual editing\nGIT_SEQUENCE_EDITOR=: git rebase -i --autosquash origin/main\n\n# Push the polished atomic commit stack to the PR branch\ngit push --force-with-lease",
+      "productionUseCase": "During multi-round code review of a 4-commit stacked PR, posting `fixup!` commits lets reviewers verify incremental review feedback without losing GitHub's \"changes since last review\" diff tracking. Right before final approval and merge, a single `--autosquash` pass folds every review fix into its owning commit so `main` stays pristine and bisectable.",
+      "pitfalls": [
+        "Having two commits in the same branch with identical subject lines (such as \"fix tests\") causes `--autosquash` to match the first commit with that subject, potentially folding your fix into the wrong commit.",
+        "Merging a PR while un-squashed `fixup! ...` commits remain in the branch pollutes `main` history and breaks Conventional Commit changelog parsers; add a CI check that rejects `fixup!` or `squash!` prefixes."
+      ],
+      "whenToUse": "Use `--fixup` and `--autosquash` during PR review cycles and multi-commit feature work whenever you want clean incremental review diffs followed by effortless final history compaction.",
+      "whenNotToUse": "Skip `--fixup` if your repository enforces GitHub's \"Squash and merge\" button for all PRs, where individual commit polish inside a PR branch is discarded upon merge anyway.",
+      "relatedTerms": [
+        {
+          "label": "Interactive Rebase (git rebase -i)",
+          "href": "#git-043",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Conventional Commits & SemVer",
+          "href": "#git-054",
+          "relation": "Related"
+        },
+        {
+          "label": "Stacked Pull Requests Workflow",
+          "href": "#git-056",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 45,
+      "id": "git-045",
+      "term": "Surgical Branch Transplanting with git rebase --onto",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "A standard `git rebase <target>` assumes you want to move every commit since your branch diverged from `<target>`, which fails when your branch was cut off another feature branch that was later squashed, dropped, or superseded. `git rebase --onto <new-base> <old-base> <branch>` gives you surgical precision: it takes strictly the commit range `<old-base>..<branch>` and transplants only those commits onto `<new-base>`.",
+      "underTheHood": "The three-argument form `git rebase --onto NEW OLD BRANCH` evaluates the revision range `OLD..BRANCH` (all commits reachable from `BRANCH` excluding everything reachable from `OLD` and its ancestors), checks out `NEW` in detached `HEAD` state, and replays only that exact slice onto `NEW` before moving the `BRANCH` ref pointer to the resulting tip. This decouples the \"where to start copying\" boundary (`OLD`) from the \"where to land\" destination (`NEW`). You can also use the two-argument shorthand `git rebase --onto NEW OLD` when `BRANCH` is already checked out, or pass a commit hash inside the same branch to surgically excise an unwanted range of commits from history.",
+      "exampleLabel": "Git CLI",
+      "example": "# Scenario: feat-B was branched off feat-A, then feat-A was squash-merged into main.\n# A plain 'git rebase origin/main' would replay feat-A's old commits and conflict.\n\ngit fetch origin\n\n# Inspect the exact commit where feat-A ended (old base of feat-B)\ngit log --oneline --graph origin/main feat-A feat-B -n 12\n\n# Transplant ONLY commits in feat-A..feat-B directly onto origin/main\ngit rebase --onto origin/main feat-A feat-B\n\n# Verify feat-B now contains only its own commits directly atop origin/main\ngit log --oneline origin/main..feat-B\ngit push --force-with-lease origin feat-B",
+      "productionUseCase": "When an engineer builds a dependent payment-retry branch (`feat/retry`) on top of a teammate's unmerged SDK refactor (`feat/sdk-v2`), and `feat/sdk-v2` gets squash-merged into `main`, `git rebase --onto origin/main feat/sdk-v2 feat/retry` cleanly detaches the old pre-squash SDK commits and replays only the retry commits onto `origin/main` without a single redundant conflict.",
+      "pitfalls": [
+        "Swapping the `<new-base>` and `<old-base>` argument order transplants the wrong range or wipes your branch back to an old commit; remember the mnemonic: \"onto NEW, from OLD, moving BRANCH\".",
+        "Using a branch name for `<old-base>` after that branch has already been deleted or rewritten on the remote fails or selects the wrong boundary; pass the exact commit SHA from `git log` or `git reflog` instead."
+      ],
+      "whenToUse": "Use `git rebase --onto` whenever a parent feature branch was squash-merged or abandoned, when moving a topic branch from `develop` to `release/v2`, or when excising a contiguous block of commits from a private branch.",
+      "whenNotToUse": "Avoid `--onto` when a normal `git rebase origin/main` suffices or when `git rebase --update-refs` can automatically keep a live local stack aligned without manual SHA arithmetic.",
+      "relatedTerms": [
+        {
+          "label": "Revision Ranges (A..B vs. A...B)",
+          "href": "#git-030",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Stacked Conflict Rebasing (--update-refs)",
+          "href": "#git-059",
+          "relation": "Next"
+        },
+        {
+          "label": "Selective Commit Porting (cherry-pick)",
+          "href": "#git-046",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 46,
+      "id": "git-046",
+      "term": "Selective Commit Porting with git cherry-pick",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "`git cherry-pick` extracts the changes introduced by one or more specific commits from anywhere in the repository and applies them as brand-new commits on your current branch. Think of it as copy-pasting a single surgical fix across divergent timelines—such as backporting a security patch from `main` to a live `release/3.2` branch—without merging unrelated work.",
+      "underTheHood": "For each target commit `C`, Git performs a three-way merge using `C^` (the commit's parent) as the merge base, `C` as the \"theirs\" tree, and your current `HEAD` as the \"ours\" tree, applying only the delta `C^ -> C` onto `HEAD`. Because the new commit has a different parent and committer timestamp, it receives a new SHA; passing `-x` appends `(cherry picked from commit <sha>)` to the commit message for audit traceability. Cherry-picking a merge commit requires `-m 1` (or `-m 2`) to declare which parent forms the baseline diff, while `--no-commit` (`-n`) applies multiple commits into your staging index so you can test and combine them into one commit.",
+      "exampleLabel": "Git CLI",
+      "example": "# Backport a critical null-dereference fix from main onto release/3.2\ngit fetch origin\ngit switch release/3.2\n\n# Apply commit with -x to record the original main SHA in the commit body\ngit cherry-pick -x 8c4f1e2a\n\n# Port a contiguous range of commits (exclusive of start, inclusive of end)\ngit cherry-pick -x 3a1b9c0^..7d2e4f1\n\n# If a conflict occurs, resolve, stage, and continue (or --abort to cancel)\ngit status\ngit add pkg/auth/session.go\ngit cherry-pick --continue",
+      "productionUseCase": "After a P1 production outage caused by a connection-pool leak is fixed on `main`, the release manager cuts an emergency patch release for enterprise customers pinned to `release/2.14` by cherry-picking that exact commit with `-x`, running the release test suite, and tagging `v2.14.8` without dragging weeks of unreleased `main` features into the patch.",
+      "pitfalls": [
+        "Cherry-picking commits between two branches that will later be merged back into each other creates duplicate patches with different SHAs, increasing future merge conflicts and complicating `git log` audits.",
+        "Omitting `-x` when backporting to release branches strips the link to the original `main` commit, making security compliance audits and \"is this CVE fixed in 2.14?\" checks slow and error-prone."
+      ],
+      "whenToUse": "Use `git cherry-pick -x` to backport targeted hotfixes or security patches from `main` to long-lived maintenance/release branches, or to rescue a single commit from an abandoned prototype branch.",
+      "whenNotToUse": "Do not use `git cherry-pick` as a substitute for merging or rebasing whole feature branches between active integration branches, where duplicate SHAs obscure branch ancestry.",
+      "relatedTerms": [
+        {
+          "label": "Release Branching & Hotfix Backporting",
+          "href": "#git-060",
+          "relation": "Next"
+        },
+        {
+          "label": "Surgical Transplanting (rebase --onto)",
+          "href": "#git-045",
+          "relation": "Related"
+        },
+        {
+          "label": "Zero-Downtime Deployments (Systems)",
+          "href": "system-design.html#system-design-060",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 47,
+      "id": "git-047",
+      "term": "Automating Repeated Conflict Resolutions with git rerere",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "`git rerere` stands for \"Reuse Recorded Resolution\": it remembers how you resolved a specific merge conflict hunk once and automatically reapplies that exact resolution if Git encounters the same conflict again. This turns painful repeated conflicts during long rebases, topic-branch re-merges, or multi-release cherry-picks into a one-time manual fix.",
+      "underTheHood": "When `rerere.enabled = true` is set, every time a merge, rebase, or cherry-pick stops with conflicts, Git normalizes the conflict markers (stripping branch labels and sorting sides) and computes a SHA hash of each conflicted hunk's \"preimage\", storing it under `.git/rr-cache/<hash>/preimage`. After you resolve the conflict and commit (or continue the rebase), Git saves your final resolved text as `.git/rr-cache/<hash>/postimage`. On any future operation that produces an identical normalized preimage hash, Git automatically substitutes the recorded postimage into the working tree (and stages it immediately if `rerere.autoUpdate = true`), expiring unused entries via `gc.rerereResolved` (default 60 days) and `gc.rerereUnresolved` (default 15 days).",
+      "exampleLabel": "Git CLI",
+      "example": "# Enable rerere globally and optionally auto-stage reapplied resolutions\ngit config --global rerere.enabled true\ngit config --global rerere.autoUpdate true\n\n# First time a conflict hits during rebase: resolve normally and continue\ngit rebase origin/main\n# ... edit conflicted file, then:\ngit add api/routes.go && git rebase --continue\n# Output: Recorded resolution for 'api/routes.go'.\n\n# Inspect recorded resolutions or inspect what rerere auto-applied\ngit rerere status\ngit rerere diff\n\n# If a bad resolution was accidentally cached, forget it for a file\ngit rerere forget api/routes.go",
+      "productionUseCase": "A platform team maintaining three concurrent release branches (`release/4.0`, `release/4.1`, `release/4.2`) alongside a daily-rebased integration branch enables `rerere.enabled = true` so that once a conflict in a shared protobuf or configuration file is resolved on the first rebase or backport, every subsequent rebase automatically reuses that verified resolution.",
+      "pitfalls": [
+        "Enabling `rerere.autoUpdate = true` blindly stages auto-resolved files without forcing you to review them, which can silently propagate a stale resolution if surrounding business logic changed; always inspect `git diff --staged`.",
+        "Accidentally recording a broken conflict resolution causes Git to keep reapplying the bug on future rebases until you explicitly clear it with `git rerere forget <path>`."
+      ],
+      "whenToUse": "Enable `rerere.enabled = true` globally for everyday engineering, especially when rebasing multi-commit feature branches, maintaining stacked PRs, or backporting fixes across multiple release branches.",
+      "whenNotToUse": "Avoid `rerere.autoUpdate = true` in high-risk security or financial transaction files where every conflict resolution should remain unstaged until a human visually verifies the surrounding context.",
+      "relatedTerms": [
+        {
+          "label": "Anatomy of a Merge Conflict",
+          "href": "#git-027",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "git rebase Mechanics",
+          "href": "#git-041",
+          "relation": "Related"
+        },
+        {
+          "label": "Stacked Conflict Rebasing (--update-refs)",
+          "href": "#git-059",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 48,
+      "id": "git-048",
+      "term": "The Safety Net: Recovering \"Lost\" Commits & Bad Rebases with git reflog",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "In Git, committed work is almost never truly lost—even after a botched `git reset --hard`, a disastrous interactive rebase, or an accidentally deleted branch. `git reflog` is your local, append-only flight recorder that logs every position `HEAD` and each branch pointer has ever pointed to, allowing you to jump back to any previous state in seconds.",
+      "underTheHood": "Whenever `HEAD` or a branch ref moves locally (via commit, checkout, switch, merge, rebase, reset, or pull), Git appends a timestamped line containing `<old-sha> <new-sha> <committer> <reason>` to `.git/logs/HEAD` and `.git/logs/refs/heads/<branch>`. Because Git objects are immutable and never deleted immediately when a ref moves, the \"lost\" commits remain intact in `.git/objects/` as unreachable objects protected by reflog retention: `gc.reflogExpire` keeps reachable reflog entries for 90 days by default, while `gc.reflogExpireUnreachable` preserves unreachable (rewritten/reset) entries for 30 days before `git gc` can prune them. Reflogs are strictly local to your clone and are never pushed or fetched over the network.",
+      "exampleLabel": "Git CLI",
+      "example": "# View the chronological movement of HEAD with human-readable timestamps\ngit reflog show --date=iso HEAD -n 15\n\n# Inspect a pre-rebase state (e.g., HEAD@{4}) before modifying anything\ngit show --stat HEAD@{4}\n\n# Undo a botched rebase on the current branch by resetting to its pre-rebase tip\ngit reset --hard HEAD@{4}\n\n# Alternatively, use the branch-specific reflog syntax\ngit reset --hard feat/billing@{1}\n\n# Rescue an accidentally deleted branch by recreating it at its last recorded SHA\ngit branch feat/deleted-work 6e9a4b2",
+      "productionUseCase": "During a stressful hotfix, an engineer accidentally runs `git reset --hard origin/main` on a branch containing four hours of unpushed committed work. By running `git reflog -n 10`, locating the commit SHA immediately preceding the `reset: moving to origin/main` entry, and running `git reset --hard <sha>`, the entire branch is restored losslessly in under 15 seconds.",
+      "pitfalls": [
+        "Assuming `git reflog` recovers uncommitted working-directory edits or untracked files: reflog only tracks commits (and `git stash` entries), so running `git reset --hard` on never-committed edits genuinely destroys them.",
+        "Expecting a teammate to see your reflog on GitHub/GitLab fails because reflogs live exclusively in each developer's local `.git/logs/` directory and are never transmitted during push or fetch."
+      ],
+      "whenToUse": "Use `git reflog` immediately after any destructive local history mistake—such as a bad rebase, mistaken `git reset --hard`, dropped stash, or prematurely deleted local branch—before running `git gc`.",
+      "whenNotToUse": "Do not rely on `git reflog` as a long-term backup mechanism across months or across machines; push important work to a remote WIP branch or tag instead.",
+      "relatedTerms": [
+        {
+          "label": "git reset Demystified",
+          "href": "#git-031",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Garbage Collection & Prune Grace Periods",
+          "href": "#git-074",
+          "relation": "Next"
+        },
+        {
+          "label": "Dangling Objects & git fsck",
+          "href": "#git-073",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 49,
+      "id": "git-049",
+      "term": "Automated Binary-Search Bug Hunting (git bisect & git bisect run)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "`git bisect` turns bug hunting across hundreds or thousands of commits into an O(log N) binary search over the commit graph. You give Git one known-good commit and one known-bad commit, and it automatically checks out the midpoint commit, asks whether the bug reproduces, and narrows the search space by half each step—finding the exact culprit out of 1,024 commits in just 10 steps, or completely unattended with `git bisect run`.",
+      "underTheHood": "Git computes the topological DAG subgraph between the `good` ancestor(s) and the `bad` commit, assigns each candidate commit a weight based on how evenly it splits the remaining reachable commits (accounting for merge branches), and checks out the optimal midpoint in detached `HEAD` state while persisting state in `.git/BISECT_START`, `BISECT_LOG`, and `refs/bisect/*`. When you invoke `git bisect run <script>`, Git executes `<script>` at every midpoint and interprets its Unix exit code: `0` marks the commit `good`, `1`–`127` (except `125`) marks it `bad`, `125` tells Git to `skip` an unbuildable commit, and `>127` (or a signal) aborts the bisect immediately. Once narrowed to a single first-bad commit, `git bisect reset` restores your original branch.",
+      "exampleLabel": "Git CLI",
+      "example": "# Start bisect with current HEAD as bad and last week's release tag as good\ngit bisect start HEAD v2.18.0\n\n# Option A (automated): run a regression test script until culprit is found\ngit bisect run sh -c 'go test ./internal/pricing -run TestDiscountRounding'\n\n# Option B (skip unbuildable commits with exit 125 in a custom test script)\n# if ! go build ./...; then exit 125; fi\n# go test ./internal/pricing -run TestDiscountRounding\n\n# Inspect the exact culprit commit Git isolated\ngit bisect log\n\n# Always exit bisect mode to return HEAD to your original branch\ngit bisect reset",
+      "productionUseCase": "When p99 checkout latency silently doubles somewhere between `v4.12.0` and `v4.13.0` across 380 commits, an SRE writes a 10-line reproduction benchmark script and runs `git bisect run ./check_latency.sh`. In 9 unattended iterations taking four minutes total, Git pinpoints the exact commit that accidentally removed a composite database index hint.",
+      "pitfalls": [
+        "Running `git bisect run` with a flaky test or a script that fails to compile without returning exit code `125` misclassifies good commits as bad and leads binary search down the wrong half of history.",
+        "Allowing squash-merges or broken intermediate WIP commits onto `main` degrades bisect precision, forcing engineers to debug a massive 2,000-line commit instead of a 20-line atomic change."
+      ],
+      "whenToUse": "Use `git bisect` and `git bisect run` whenever a deterministic regression (test failure, crash, build error, or latency spike) appeared between a known-good release and the current tip.",
+      "whenNotToUse": "Avoid `git bisect` for non-deterministic Heisenbugs, external environment/infrastructure regressions (such as a changed third-party API or cloud config), or when the commit range is only 2–3 commits that you can inspect directly.",
+      "relatedTerms": [
+        {
+          "label": "Table-Driven Unit Tests (Go)",
+          "href": "golang.html#golang-053",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Pickaxe History Archaeology",
+          "href": "#git-051",
+          "relation": "Next"
+        },
+        {
+          "label": "Observability Pillars (Systems)",
+          "href": "system-design.html#system-design-055",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 50,
+      "id": "git-050",
+      "term": "Code Forensics: git blame (-w, -M, -C) & .git-blame-ignore-revs",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "`git blame` annotates every line of a file with the commit SHA, author, and timestamp that last modified it—not to assign fault, but to uncover the original engineering context and PR rationale behind mysterious code. Adding `-w` (ignore whitespace), `-M` (detect moved lines within a file), `-C` (detect lines copied from other files), and `.git-blame-ignore-revs` lets you pierce straight through noisy formatting or linting sweeps to the real behavioral commit.",
+      "underTheHood": "Git constructs blame annotations by walking backward from the target commit through the parent DAG, diffing each commit against its parent(s) to attribute surviving lines to the earliest commit where their content originated. With `-M`, Git runs similarity heuristics on deleted and added blocks within the same file; with `-C -C -C`, it extends that search across other files modified in the same commit and eventually the whole tree at creation time. When `blame.ignoreRevsFile` points to a `.git-blame-ignore-revs` file containing full 40-character SHAs of mass-reformat commits (such as Prettier or `gofmt` runs), Git maps line spans across those ignored diffs using line-offset heuristics so attribution continues backward to the prior semantic commit.",
+      "exampleLabel": "Git CLI",
+      "example": "# Inspect lines 120-165 ignoring whitespace and tracking code moved across files\ngit blame -w -M -C -C -L 120,165 internal/ledger/reconcile.go\n\n# Record a repo-wide formatting commit so blame skips right past it\ncat << 'EOF' >> .git-blame-ignore-revs\n# Run gofmt -s across entire repository\n4f9c2a1b8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a\nEOF\n\n# Configure Git locally to honor the repository's ignore-revs file by default\ngit config blame.ignoreRevsFile .git-blame-ignore-revs\n\n# Jump directly to the full commit message and diff of a blamed SHA\ngit show 9a3e7c1",
+      "productionUseCase": "Before removing a seemingly redundant retry guard in a payment settlement service during an incident, an engineer runs `git blame -w -C -L 80,115` with `.git-blame-ignore-revs` enabled. Skipping past last quarter's mass ESLint migration, `git blame` reveals a two-year-old commit explaining a subtle third-party gateway timeout quirk—preventing a repeat outage.",
+      "pitfalls": [
+        "Running bare `git blame` after a codebase-wide formatter migration attributes every line to the engineer who ran the formatter, hiding the real commit unless `.git-blame-ignore-revs` is maintained and configured.",
+        "Using abbreviated 7-character SHAs inside `.git-blame-ignore-revs` causes Git to reject the file with an invalid object error; always record full 40-character commit hashes."
+      ],
+      "whenToUse": "Use `git blame -w -M -C` alongside a tracked `.git-blame-ignore-revs` file whenever you need to understand why a specific line or invariant exists before refactoring or deleting it.",
+      "whenNotToUse": "Do not use `git blame` to find when a line was *deleted* or when a symbol was removed from the codebase—`git blame` only annotates currently surviving lines; use pickaxe (`git log -S` / `-G`) instead.",
+      "relatedTerms": [
+        {
+          "label": "Navigating History (git log)",
+          "href": "#git-010",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Pickaxe History Archaeology",
+          "href": "#git-051",
+          "relation": "Next"
+        },
+        {
+          "label": "Essential Go Tooling (go fmt)",
+          "href": "golang.html#golang-020",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
