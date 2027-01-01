@@ -1142,6 +1142,366 @@ window.GLOSSARY_TRACKS["golang"] = {
           "relation": "Next"
         }
       ]
+    },
+    {
+      "index": 31,
+      "id": "golang-031",
+      "term": "Buffered Channels (Decoupled Queues & Capacity Sizing)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A buffered channel (make(chan T, N)) places a bounded conveyor belt holding up to N items between producers and consumers. Producers can drop off items without waiting as long as there is an empty slot on the belt, and only pause when all N slots are full—absorbing short bursts while enforcing hard memory bounds when consumers fall behind.",
+      "underTheHood": "Inside runtime.hchan, make(chan T, N) allocates a contiguous circular ring buffer buf of N * sizeof(T) bytes tracked by qcount (current items), dataqsiz (N), sendx (write index), and recvx (read index), all protected by hchan.lock. Sends while qcount < dataqsiz copy the element into buf[sendx], increment sendx modulo N, and return immediately without parking the goroutine unless a receiver is already waiting. When qcount == dataqsiz, the sender parks in sendq; when qcount == 0, a receiver parks in recvq. Per the Go Memory Model, the k-th receive from a channel of capacity C happens-before the (k + C)-th send completes, making a buffered channel of capacity C a natural counting semaphore.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\n\t\"fmt\"\n\t\"sync\"\n)\n\nfunc main() {\n\tsem := make(chan struct{}, 2) // Capacity-2 buffered channel bounds concurrency\n\tvar wg sync.WaitGroup\n\tfor id := 1; id <= 5; id++ {\n\t\twg.Add(1)\n\t\tgo func(job int) {\n\t\t\tdefer wg.Done()\n\t\t\tsem <- struct{}{}        // Blocks when 2 workers are active\n\t\t\tdefer func() { <-sem }() // Frees slot on completion\n\t\t\tfmt.Println(\"running bounded job:\", job)\n\t\t}(id)\n\t}\n\twg.Wait()\n}",
+      "productionUseCase": "Two patterns dominate production Go: first, a capacity-1 channel (make(chan resp, 1)) prevents goroutine leaks in hedged or timeout-guarded RPCs when the caller returns early via ctx.Done(); second, a capacity-K struct{} channel acts as an in-process semaphore capping concurrent outbound database or S3 requests at K=32 so bursty traffic never exhausts downstream connection pools.",
+      "pitfalls": [
+        "Picking arbitrary huge buffer sizes (like make(chan Event, 100000)) to 'fix' a deadlock or slow consumer: once steady-state arrival rate exceeds service rate, a giant buffer merely adds seconds of queueing latency and risks OOM kills before blocking anyway.",
+        "Checking len(ch) < cap(ch) before sending in a multi-goroutine loop: between checking len(ch) and executing ch <- v, another goroutine can fill the final slot, causing a race-dependent block—use non-blocking select with default instead.",
+        "Treating an in-memory buffered channel as a durable job queue: any items sitting inside hchan.buf vanish permanently when the pod restarts or receives SIGKILL."
+      ],
+      "whenToUse": "Use buffered channels with size 1 for leak-free async single-result delivery, size N matching worker count or semaphore limits to bound concurrency, or modest measured capacities to absorb sub-second micro-bursts between pipeline stages.",
+      "whenNotToUse": "Do not use buffered channels when messages must survive process restarts (use persistent brokers like Kafka, Postgres Outbox, or Redis Streams), and never slap random buffer capacities onto deadlocking code to mask broken lifecycle synchronization.",
+      "relatedTerms": [
+        {
+          "label": "#030 Unbuffered Channels (Synchronous Rendezvous & Happens-Before)",
+          "href": "#golang-030",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#044 Bounded Worker Pool Pattern",
+          "href": "#golang-044",
+          "relation": "Next"
+        },
+        {
+          "label": "System Design #046 Backpressure, Bounded Queues & Load Shedding",
+          "href": "system-design.html#system-design-046",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 32,
+      "id": "golang-032",
+      "term": "Channel Directionality (<-chan, chan<-) & Closing Rules",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A bidirectional channel chan T can be narrowed at compile time into a send-only handle (chan<- T) or a receive-only handle (<-chan T), acting as a type-system contract over who produces data and who consumes it. Closing a channel is not like closing a TCP socket to free memory—it is a one-way broadcast signal from the sole owner/producer announcing to all receivers that no further values will ever be sent.",
+      "underTheHood": "Directional channel types exist strictly at compile time: converting chan T to chan<- T or <-chan T emits zero runtime instructions and references the exact same underlying *runtime.hchan pointer, while prohibiting close(ch) on a receive-only <-chan T at compile time. Calling close(ch) sets hchan.closed = 1 under hchan.lock and immediately wakes every goroutine parked in recvq (handing them the zero value of T with ok == false) and every goroutine in sendq (causing them to panic). Once closed and drained of any buffered elements, subsequent receives v, ok := <-ch never block—they return (zeroValue, false) immediately, which is also how for v := range ch knows to exit cleanly. Channels do not need to be closed to be garbage-collected; unreachable channels are reclaimed automatically.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\n// Producer returns receive-only <-chan int and owns closing it\nfunc streamIDs(ids ...int) <-chan int {\n\tout := make(chan int)\n\tgo func() {\n\t\tdefer close(out) // Signals receivers that no more items will arrive\n\t\tfor _, id := range ids { out <- id }\n\t}()\n\treturn out\n}\n\nfunc main() {\n\tfor id := range streamIDs(101, 102, 103) { fmt.Println(\"received:\", id) }\n}",
+      "productionUseCase": "In multi-stage ETL streaming pipelines and SSE event broadcasters, returning <-chan Event from producer constructors prevents downstream consumers from accidentally injecting rogue events or calling close() prematurely. Meanwhile, closing a dedicated chan struct{} stop signal lets a supervisor wake 50 polling background workers simultaneously in O(N) wakeups without sending 50 individual messages.",
+      "pitfalls": [
+        "Closing a channel from the receiver side or from multiple concurrent sender goroutines without coordination: sending to a closed channel or closing an already-closed channel immediately triggers a runtime panic.",
+        "Reading from a closed channel inside a loop without checking the comma-ok boolean (v := <-ch instead of v, ok := <-ch) or without range, causing an infinite hot CPU spin reading endless zero values.",
+        "Using for v := range ch on a channel that the producer forgets to close: after the final item is processed, the consumer goroutine blocks at the range header forever."
+      ],
+      "whenToUse": "Always restrict function parameters and return values to chan<- T or <-chan T whenever a component only produces or only consumes, and have the sole sender (or a sync.WaitGroup coordinator after all senders finish) call close(ch) when receivers loop via range or wait for a broadcast stop.",
+      "whenNotToUse": "Never call close() from a receiver goroutine to ask a producer to stop sending—instead pass a context.Context or a dedicated <-chan struct{} cancellation channel in the reverse direction so the producer stops and closes its own output channel safely.",
+      "relatedTerms": [
+        {
+          "label": "#030 Unbuffered Channels (Synchronous Rendezvous & Happens-Before)",
+          "href": "#golang-030",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#033 The select Statement (Multiplexing, Timeouts & Default)",
+          "href": "#golang-033",
+          "relation": "Next"
+        },
+        {
+          "label": "#045 Concurrent Pipelines, Fan-Out & Fan-In",
+          "href": "#golang-045",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 33,
+      "id": "golang-033",
+      "term": "The select Statement (Multiplexing, Timeouts & Default)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Think of select as a switchboard operator watching multiple channels at once—like Unix poll/epoll, but built natively into Go's concurrency syntax for both sends and receives. It blocks until at least one channel operation can proceed immediately, picks uniformly at random if multiple channels are ready simultaneously to prevent starvation, or falls through instantly without blocking if a default branch is present.",
+      "underTheHood": "The compiler translates multi-case select blocks into calls to runtime.selectgo. First, selectgo generates a pseudo-random poll order over all non-nil cases so no single high-volume channel starves siblings, and builds a canonical lock order sorted by hchan memory address to acquire all involved channel locks without AB/BA deadlocks. If at least one case is immediately ready in the randomized scan, it executes that operation and unlocks; if a default branch exists, it unlocks and jumps to default without parking. Otherwise, selectgo links the current goroutine into the sendq/recvq of every non-nil channel in the select and parks the goroutine until the first channel wakes it and unlinks the remaining sudog entries. Any case referencing a nil channel is completely ignored by selectgo.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\n\t\"context\"\n\t\"fmt\"\n\t\"time\"\n)\n\nfunc main() {\n\tctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)\n\tdefer cancel()\n\tjobs := make(chan string)\n\tselect {\n\tcase job := <-jobs:\n\t\tfmt.Println(\"processed:\", job)\n\tcase <-ctx.Done(): // Multiplexes channel receive against deadline expiration\n\t\tfmt.Println(\"aborted:\", ctx.Err())\n\t}\n}",
+      "productionUseCase": "Every production background daemon—from metric batchers flushing either every 1,000 events or every 5 seconds via time.NewTicker, to WebSocket write pumps listening simultaneously on an outbound frame channel, a ping ticker, and ctx.Done()—relies on a for-select event loop. Using default cases also powers non-blocking load shedding, returning HTTP 429 Too Many Requests immediately when an internal work queue is saturated.",
+      "pitfalls": [
+        "Placing a default branch inside an outer for { select { ... default: } } loop without sleeping or yielding, turning an event loop into a 100% CPU busy-spin burning an entire core when channels are idle.",
+        "Calling case <-time.After(5 * time.Second): inside a high-frequency for-select loop: in pre-Go 1.23 runtimes, un-fired timers remained pinned in the runtime timer heap until expiration, and even in Go 1.23+ allocating a new timer every iteration adds unnecessary GC churn compared to reusing time.NewTimer or time.NewTicker.",
+        "Assuming select prioritizes ctx.Done() over a perpetually ready data channel: if both ctx.Done() and jobs are ready, select picks randomly (50/50), so check if ctx.Err() != nil before entering the main select when strict cancellation priority is required."
+      ],
+      "whenToUse": "Use select whenever a goroutine must coordinate across multiple channels, race a blocking channel send/receive against ctx.Done() or a ticker, or perform a non-blocking try-send/try-receive via default for load shedding.",
+      "whenNotToUse": "Do not wrap a single channel operation in select without a second case or default (use plain <-ch), and never put an unthrottled default case inside a tight infinite for loop.",
+      "relatedTerms": [
+        {
+          "label": "#030 Unbuffered Channels (Synchronous Rendezvous & Happens-Before)",
+          "href": "#golang-030",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#038 context.Context (Cancellation, Deadlines & Propagation Rules)",
+          "href": "#golang-038",
+          "relation": "Related"
+        },
+        {
+          "label": "#080 Subtle Concurrency Traps (nil Channels, Timers & Loop Captures)",
+          "href": "#golang-080",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 34,
+      "id": "golang-034",
+      "term": "sync.WaitGroup (Coordinating Concurrent Lifecycles)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A sync.WaitGroup is a thread-safe attendance checklist for a group of concurrent goroutines. Before dispatching each worker onto the field, the coordinator ticks the counter upward with Add(1); as each worker finishes, it ticks the counter downward with defer wg.Done(), while wg.Wait() holds the exit gate shut until the active count hits zero.",
+      "underTheHood": "Internally, sync.WaitGroup packs both the 32-bit active task counter (high 32 bits) and the 32-bit sleeping waiter count (low 32 bits) into a single atomic.Uint64 state word alongside a 32-bit runtime semaphore. Calling Add(delta) atomically adds delta << 32 to the state word without acquiring any mutex; Done() simply calls Add(-1). When Wait() observes a non-zero task counter, it atomically increments the waiter count in the low 32 bits via CAS and blocks on runtime_Semacquire. The exact Done() call that drives the high-32-bit counter to zero reads the waiter count, resets the state word to zero, and fires runtime_Semrelease for every waiting goroutine, establishing a happens-before edge from every Done() call to the return of Wait().",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\n\t\"fmt\"\n\t\"sync\"\n)\n\nfunc main() {\n\thosts, results := []string{\"db-1\", \"db-2\", \"db-3\"}, make([]string, 3)\n\tvar wg sync.WaitGroup\n\tfor idx, host := range hosts {\n\t\twg.Add(1) // Increment in parent goroutine BEFORE launching `go func`\n\t\tgo func(i int, h string) {\n\t\t\tdefer wg.Done()\n\t\t\tresults[i] = h + \":ok\" // Distinct pre-allocated indices avoid races\n\t\t}(idx, host)\n\t}\n\twg.Wait()\n\tfmt.Println(results)\n}",
+      "productionUseCase": "During graceful shutdown of an HTTP or Kafka consumer service, the server maintains a sync.WaitGroup tracking in-flight background worker goroutines (such as async audit writers or batch processors). After stopping new intake, the shutdown hook waits on wg.Wait() (often wrapped in a timeout channel) to guarantee no active job is severed mid-write before container exit.",
+      "pitfalls": [
+        "Calling wg.Add(1) inside the spawned go func() instead of before the go statement in the parent goroutine: the parent can reach wg.Wait() while the counter is still 0 before any child goroutine even starts, returning prematurely.",
+        "Passing a sync.WaitGroup by value (func worker(wg sync.WaitGroup)) instead of as a pointer (*sync.WaitGroup): the worker decrements its own private copy's counter while the caller's original WaitGroup hangs forever in Wait().",
+        "Calling wg.Add(-1) / wg.Done() more times than wg.Add(1) (which panics with 'sync: negative WaitGroup counter'), or reusing a WaitGroup for a new batch before a previous wg.Wait() call has completely returned."
+      ],
+      "whenToUse": "Use sync.WaitGroup for simple fork-join fan-out workloads where you need to await completion of N concurrent goroutines that do not need early peer cancellation upon error.",
+      "whenNotToUse": "When forked goroutines can return errors and one failure should immediately cancel sibling work via context.Context, prefer golang.org/x/sync/errgroup.Group over manual WaitGroup + mutex/channel error plumbing.",
+      "relatedTerms": [
+        {
+          "label": "#029 Goroutines (Lightweight Concurrent Execution)",
+          "href": "#golang-029",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#043 Coordinated Goroutine Groups (errgroup.Group)",
+          "href": "#golang-043",
+          "relation": "Next"
+        },
+        {
+          "label": "#049 Graceful Shutdown (signal.NotifyContext & Connection Draining)",
+          "href": "#golang-049",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 35,
+      "id": "golang-035",
+      "term": "sync.Mutex & sync.RWMutex (Shared-Memory Synchronization)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "While channels excel at passing ownership of data across pipeline stages, sync.Mutex and sync.RWMutex guard shared in-memory state (like maps, caches, or state fields) right where it sits. A Mutex acts as an exclusive single-key room lock where only one goroutine may enter at a time, whereas an RWMutex allows unlimited concurrent readers inside simultaneously until a writer arrives requesting exclusive access.",
+      "underTheHood": "A zero-valued sync.Mutex is immediately ready for use and occupies just 8 bytes (a 32-bit state bitfield tracking Locked, Woken, Starving, and WaiterCount, plus a 32-bit runtime semaphore). Uncontended Lock() and Unlock() complete in a single user-space atomic CAS instruction with zero kernel syscalls. Under contention, Go's mutex operates in two adaptive modes: 'normal mode' lets newly arriving running goroutines spin briefly and compete against newly woken waiters for high throughput, while 'starvation mode' activates automatically if any waiter is starved for >1 ms, handing lock ownership directly to the head of the FIFO queue to bound tail latency. sync.RWMutex layers an atomic reader count over a writer mutex; calling Lock() flips readerCount negative so new RLock() callers queue behind the pending writer, preventing writer starvation. Notably, neither lock is re-entrant.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\n\t\"fmt\"\n\t\"sync\"\n)\n\ntype FeatureCache struct {\n\tmu    sync.RWMutex // Always pass *FeatureCache by pointer, never copy by value\n\tflags map[string]bool\n}\nfunc (c *FeatureCache) Enabled(k string) bool { c.mu.RLock(); defer c.mu.RUnlock(); return c.flags[k] }\nfunc (c *FeatureCache) Set(k string, v bool)  { c.mu.Lock(); defer c.mu.Unlock(); c.flags[k] = v }\n\nfunc main() {\n\tc := &FeatureCache{flags: make(map[string]bool)}\n\tc.Set(\"dark_mode\", true)\n\tfmt.Println(c.Enabled(\"dark_mode\"))\n}",
+      "productionUseCase": "An in-memory tenant configuration or JWT public-key cache experiences 50,000 reads per second across HTTP request goroutines and only 1 background refresh write per minute. Guarding the Go map (which panics fatally on unsynchronized concurrent read+write) with a private sync.RWMutex lets all 50,000 readers proceed concurrently across CPU cores while guaranteeing safe atomic map swaps during refreshes.",
+      "pitfalls": [
+        "Copying a struct containing a sync.Mutex or sync.RWMutex by value (for example, defining a value receiver func (c FeatureCache) Enabled() instead of a pointer receiver *FeatureCache), which copies the lock state bytes and destroys mutual exclusion; go vet flags this via copylocks.",
+        "Recursive locking (re-entrancy): because Go mutexes do not track an owner goroutine ID, if method A acquires mu.Lock() and calls internal helper B which also calls mu.Lock() (or mu.RLock() while a writer is pending), the goroutine deadlocks against itself permanently.",
+        "Holding a mutex lock across slow network I/O, disk flushes, or channel sends instead of copying the needed data out under lock first, causing catastrophic convoy contention and tail-latency spikes across all waiting goroutines."
+      ],
+      "whenToUse": "Use sync.Mutex to protect internal struct invariants, maps, and state caches with short critical sections, and upgrade to sync.RWMutex only when reads heavily outnumber writes (e.g., >10:1) and the read critical section is non-trivial enough to offset RLock's atomic reader-counter cache-line traffic.",
+      "whenNotToUse": "Do not use sync.RWMutex for tiny two-instruction critical sections or write-heavy workloads (plain sync.Mutex is faster due to less cache-line bouncing across cores), and prefer channels when orchestrating workflow pipelines, timeouts, or select multiplexing.",
+      "relatedTerms": [
+        {
+          "label": "#013 Maps (Initialization, Comma-Ok Idiom & Random Iteration)",
+          "href": "#golang-013",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#037 sync/atomic Primitives (Lock-Free Counters & Atomic Pointers)",
+          "href": "#golang-037",
+          "relation": "Related"
+        },
+        {
+          "label": "#092 Lock Sharding & CPU Cache-Line Padding (False Sharing)",
+          "href": "#golang-092",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 36,
+      "id": "golang-036",
+      "term": "sync.Once (Thread-Safe Lazy Initialization)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "sync.Once guarantees that an initialization action runs at most one time across the entire lifetime of that Once instance, no matter how many goroutines race to trigger it simultaneously. Even better, late-arriving goroutines do not move past once.Do(fn) prematurely while the first goroutine is still halfway through building the resource—they wait until fn finishes completely.",
+      "underTheHood": "A sync.Once struct consists of an atomic.Uint32 done flag placed as the very first field (enabling zero-offset pointer arithmetic in hot-path inlining) followed by a sync.Mutex m. On the fast path, once.Do(f) executes an atomic load-acquire (o.done.Load() == 0); once initialized, every subsequent call costs a single nanoseconds-fast atomic memory read with zero lock contention. On the cold path when done == 0, o.doSlow(f) acquires o.m.Lock(), re-checks o.done.Load() == 0 (implementing sound double-checked locking), executes f() with defer o.done.Store(1) (store-release), and unlocks. Under the Go Memory Model, the completion of f() inside once.Do(f) strictly happens-before the return of ANY call to once.Do(f). Go 1.21+ also provides sync.OnceFunc, sync.OnceValue[T], and sync.OnceValues[T1, T2] helpers.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\n\t\"fmt\"\n\t\"regexp\"\n\t\"sync\"\n)\n\n// sync.OnceValue (Go 1.21+) wraps sync.Once cleanly with typed return memoization\nvar emailPattern = sync.OnceValue(func() *regexp.Regexp {\n\treturn regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$`)\n})\n\nfunc main() {\n\t// Safe to call concurrently from thousands of goroutines; compiles regex once\n\tfmt.Println(emailPattern().MatchString(\"eng@example.com\"))\n}",
+      "productionUseCase": "CLI tools, serverless functions, and modular monoliths often expose dozens of optional cloud clients, heavy regexes, or embedded TLS certificate pools that only a fraction of invocations touch. Wrapping expensive resource parsing in sync.OnceValue defers startup latency until first actual use while eliminating homegrown double-checked locking bugs that fail under ARM64 weak memory ordering.",
+      "pitfalls": [
+        "Expecting sync.Once to retry automatically if initialization fails with a transient network error: because defer o.done.Store(1) executes unconditionally even on error (or panic in raw Once.Do), a failed database dial stays permanently dead unless guarded by a custom mutex+retry check instead.",
+        "Calling once.Do(fnB) recursively from inside the fnA currently executing under the exact same sync.Once instance: the inner call sees done == 0 and attempts to acquire the non-reentrant internal mutex, causing an instant deadlock.",
+        "Hand-rolling broken double-checked locking with a plain non-atomic bool flag (if !ready { mu.Lock() ... ready = true }): without atomic load-acquire/store-release barriers, other CPU cores can observe ready == true before the initialized struct fields become visible in cache."
+      ],
+      "whenToUse": "Use sync.Once (or sync.OnceFunc / sync.OnceValue in Go 1.21+) for deterministic, non-retriable one-time lazy setup such as compiling regexes, parsing embedded schemas, closing a shared shutdown channel idempotently, or initializing lazy struct defaults.",
+      "whenNotToUse": "Do not use sync.Once for fallible external network connections (databases, OAuth token fetches) that require retry on transient errors or periodic rotation; use a sync.Mutex guarding a cached pointer and expiration check instead.",
+      "relatedTerms": [
+        {
+          "label": "#035 sync.Mutex & sync.RWMutex (Shared-Memory Synchronization)",
+          "href": "#golang-035",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#037 sync/atomic Primitives (Lock-Free Counters & Atomic Pointers)",
+          "href": "#golang-037",
+          "relation": "Related"
+        },
+        {
+          "label": "Node.js #021 Singleton Pattern & Module-Cache Identity Caveats",
+          "href": "nodejs-patterns.html#nodejs-patterns-021",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 37,
+      "id": "golang-037",
+      "term": "sync/atomic Primitives (Lock-Free Counters & Atomic Pointers)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "The sync/atomic package performs indivisible single-variable read, write, add, and compare-and-swap (CAS) operations directly at the CPU hardware instruction level without parking goroutines behind mutexes. Modern Go (1.19+) provides self-contained struct types like atomic.Int64, atomic.Bool, and generic atomic.Pointer[T] that make accidental non-atomic reads impossible at compile time.",
+      "underTheHood": "Calls to sync/atomic methods are recognized as compiler intrinsics and lowered directly into architecture-specific atomic machine instructions—such as LOCK XADDQ / LOCK CMPXCHGQ on x86-64 or LDAR / STLR / LSE atomics on ARM64—emitting full sequentially consistent hardware memory fences. Under the Go 1.19+ Memory Model, every atomic operation participates in a global sequentially consistent total order: an atomic Store on variable X happens-before any atomic Load that observes that stored value, making atomic.Pointer[T] safe for publishing immutable config snapshots without locks. Using typed wrappers like atomic.Int64 and atomic.Uint64 also embeds a compiler alignment directive (noCopy + 64-bit alignment padding) ensuring 8-byte alignment even on 32-bit architectures where unaligned 64-bit raw atomics previously panicked.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\n\t\"fmt\"\n\t\"sync/atomic\"\n)\n\ntype RoutingConfig struct{ PrimaryRegion string }\n\nfunc main() {\n\tvar reqCount atomic.Int64\n\tvar activeCfg atomic.Pointer[RoutingConfig]\n\t// Publish immutable config snapshot atomically (lock-free read path)\n\tactiveCfg.Store(&RoutingConfig{PrimaryRegion: \"us-east-1\"})\n\tfmt.Println(\"req:\", reqCount.Add(1), \"region:\", activeCfg.Load().PrimaryRegion)\n}",
+      "productionUseCase": "High-throughput proxies and sidecars track millions of per-second request counters, active connection gauges, health-probe readiness flags, and hot-reloaded routing tables on every packet. Using atomic.Int64 for telemetry counters and copy-on-write atomic.Pointer[Config] for live configuration swaps eliminates reader lock contention completely, keeping hot-path read latency in single-digit nanoseconds.",
+      "pitfalls": [
+        "Mixing legacy package-level atomic functions (atomic.AddInt64(&x, 1)) with an accidental plain read (if x > 10) elsewhere in the package, which creates a genuine data race; always prefer typed atomic.Int64 / atomic.Bool structs so every access is forced through atomic methods.",
+        "Mutating a field inside the struct pointed to by atomic.Pointer[Config] after publishing it (activeCfg.Load().PrimaryRegion = \"eu\"): only the pointer swap is atomic, so mutating fields in place races with concurrent readers—always construct a fresh immutable struct and call Store.",
+        "Attempting multi-variable invariants with multiple separate atomics (e.g., updating balanceA.Add(-10) and balanceB.Add(10)): two independent atomics are NOT transactional together, allowing observers to see an inconsistent intermediate sum unless guarded by a sync.Mutex."
+      ],
+      "whenToUse": "Use typed sync/atomic primitives (atomic.Int64, atomic.Bool, atomic.Pointer[T]) for standalone metrics counters, lifecycle state flags, sequence generators, and lock-free read-mostly copy-on-write configuration snapshots.",
+      "whenNotToUse": "Do not stitch together multiple atomic variables or complex CAS retry loops to coordinate multi-field invariants, slices, or maps; a well-scoped sync.Mutex is far easier to reason about, avoids ABA hazards, and performs nearly as fast when uncontended.",
+      "relatedTerms": [
+        {
+          "label": "#035 sync.Mutex & sync.RWMutex (Shared-Memory Synchronization)",
+          "href": "#golang-035",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#040 The Go Race Detector (go test -race)",
+          "href": "#golang-040",
+          "relation": "Next"
+        },
+        {
+          "label": "Node.js #068 Zero-Copy Shared Memory (SharedArrayBuffer, Atomics & MessageChannel)",
+          "href": "nodejs-patterns.html#nodejs-patterns-068",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 38,
+      "id": "golang-038",
+      "term": "context.Context (Cancellation, Deadlines & Propagation Rules)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A context.Context is an immutable, tree-structured lifecycle token passed explicitly as the first argument (ctx context.Context) through every function in an incoming request's call chain. When a client disconnects or a 200 ms SLA deadline expires at the root of the tree, cancelling that parent context automatically cascades downward to abort every child database query, outbound HTTP call, and worker goroutine simultaneously—while leaving sibling or parent trees untouched.",
+      "underTheHood": "The Context interface exposes four methods: Deadline() (time.Time, bool), Done() <-chan struct{}, Err() error, and Value(key any) any. Internally, context.WithCancel constructs a *cancelCtx containing a mutex, a lazily allocated Done channel, an atomic err value, and a map of subscribed child cancelers; cancelling closes the Done channel (broadcasting instant wakeups to every select waiting on <-ctx.Done()), sets err to context.Canceled (or context.DeadlineExceeded / custom cause via WithCancelCause), detaches from its parent, and recursively cancels every descendant child. context.WithTimeout / WithDeadline attaches a runtime timer firing cancel automatically at the deadline. context.WithValue wraps the parent in an immutable linked-list node (*valueCtx) whose Value(key) walks upward toward context.Background() in O(depth) comparisons.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\n\t\"context\"\n\t\"fmt\"\n\t\"time\"\n)\n\nfunc queryBackend(ctx context.Context) error {\n\tctx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)\n\tdefer cancel() // Releases timer and detaches child from parent context\n\tselect {\n\tcase <-time.After(100 * time.Millisecond):\n\t\treturn nil\n\tcase <-ctx.Done():\n\t\treturn fmt.Errorf(\"downstream aborted: %w\", ctx.Err())\n\t}\n}\nfunc main() { fmt.Println(queryBackend(context.Background())) }",
+      "productionUseCase": "When a mobile user closes an app tab 50 ms into an expensive report request, Go's net/http server automatically cancels r.Context(). Passing that ctx into pgx/database/sql queries and outbound http.NewRequestWithContext calls immediately aborts mid-flight PostgreSQL scans and closes upstream sockets, preventing cascading thread-pool and database exhaustion during retry storms.",
+      "pitfalls": [
+        "Forgetting defer cancel() after calling context.WithCancel, WithTimeout, or WithDeadline: until the parent context itself dies, the child's reference remains pinned inside the parent's children map alongside active runtime timers, leaking memory across long-lived parent contexts.",
+        "Passing an incoming HTTP request's r.Context() directly into an asynchronous background goroutine expected to outlive the HTTP response (such as post-response audit logging): the moment the HTTP handler returns 200 OK, net/http cancels r.Context() and aborts your background write—use context.WithoutCancel(r.Context()) (Go 1.21+) with a fresh bounded timeout instead.",
+        "Storing context.Context as a field inside a long-lived service struct or using raw string keys in context.WithValue(ctx, \"userID\", id): struct-stored contexts muddle per-request lifetimes, and string keys collide across packages—always pass ctx as parameter #1 and use unexported custom key types (type ctxKey struct{})."
+      ],
+      "whenToUse": "Pass ctx context.Context as the first parameter of every function along request, RPC, CLI, and database/network I/O paths, and restrict context.WithValue strictly to cross-cutting request-scoped metadata such as trace spans, tenant IDs, and auth claims.",
+      "whenNotToUse": "Never store Context inside persistent domain or client structs (except transient request wrappers like http.Request), and never stuff optional function parameters, loggers, or database handles into context.WithValue in place of explicit typed dependencies.",
+      "relatedTerms": [
+        {
+          "label": "#033 The select Statement (Multiplexing, Timeouts & Default)",
+          "href": "#golang-033",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "System Design #050 Timeouts, Deadline Propagation & Fail-Fast Cascading Guards",
+          "href": "system-design.html#system-design-050",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Node.js #015 Cooperative Async Cancellation with AbortController & AbortSignal",
+          "href": "nodejs-patterns.html#nodejs-patterns-015",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 39,
+      "id": "golang-039",
+      "term": "io.Reader & io.Writer Streaming Composition",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "io.Reader and io.Writer are Go's two most influential single-method interfaces, turning files, TCP sockets, HTTP bodies, gzip compressors, SHA-256 hashers, and in-memory byte buffers into interchangeable Lego bricks. Because the caller passes its own reusable []byte scratch buffer into Read(p []byte) and Write(p []byte), multi-gigabyte streams can flow through chained transformations using a flat 32 KB of RAM.",
+      "underTheHood": "io.Reader defines Read(p []byte) (n int, err error), where implementations populate up to len(p) bytes into the caller-supplied slice rather than allocating a new buffer per read—allowing p to stay off the heap or reuse one fixed buffer across millions of chunks. By contract, a Reader returning n > 0 bytes at the end of a stream may return (n, nil) or (n, io.EOF) on that same call, so callers MUST always process the n > 0 bytes BEFORE inspecting err. Functions like io.Copy(dst, src) allocate a single 32 KB buffer—or bypass user-space buffering completely if src implements io.WriterTo or dst implements io.ReaderFrom, triggering kernel-level sendfile/splice zero-copy syscalls on TCP/file descriptors.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\n\t\"compress/gzip\"\n\t\"crypto/sha256\"\n\t\"fmt\"\n\t\"io\"\n\t\"strings\"\n)\n\nfunc main() {\n\tsrc, hasher := strings.NewReader(\"streamed payload in constant memory\"), sha256.New()\n\ttee := io.TeeReader(src, hasher) // Hashes every byte as it flows to gzip\n\tgz := gzip.NewWriter(io.Discard)\n\t_, _ = io.Copy(gz, tee)\n\t_ = gz.Close() // Always close WriteClosers to flush trailers\n\tfmt.Printf(\"sha256=%x\\n\", hasher.Sum(nil)[:8])\n}",
+      "productionUseCase": "An artifact upload service receiving 5 GB firmware bundles inside a 256 MB container pipes r.Body through io.LimitReader (preventing zip-bomb/disk-exhaustion DoS), io.TeeReader (computing a live SHA-256 digest on the fly), and directly into an object-storage multipart stream via io.Copy. Container RSS memory stays flat at ~40 MB regardless of whether uploads are 10 KB or 50 GB.",
+      "pitfalls": [
+        "Calling io.ReadAll(r.Body) on untrusted incoming HTTP requests or large S3 downloads without wrapping in io.LimitReader(r.Body, maxBytes): a single multi-gigabyte payload forces contiguous slice growth until the container crashes with OOM (Exit 137).",
+        "Checking if err != nil before processing p[:n] in a custom Read loop: because io.Reader permits returning final data bytes and err == io.EOF simultaneously on the exact same call, checking error first silently drops the final chunk of data.",
+        "Forgetting to call Close() (and check its returned error!) on buffered or compressing io.WriteCloser wrappers like gzip.Writer or bufio.Writer.Flush(), truncating trailing bytes and producing corrupt output streams."
+      ],
+      "whenToUse": "Accept io.Reader and io.Writer (rather than []byte, string, or *os.File) across parsers, serializers, cryptographic pipelines, and storage clients so callers can stream arbitrarily large data and unit tests can pass strings.NewReader or bytes.Buffer without touching disk.",
+      "whenNotToUse": "Do not force streaming io.Reader interfaces onto tiny already-in-memory domain values (such as 36-byte UUID strings or pre-parsed config structs) where direct []byte or string operations are simpler and require zero error-handling boilerplate.",
+      "relatedTerms": [
+        {
+          "label": "#024 Implicit Interface Satisfaction & Consumer-Defined Contracts",
+          "href": "#golang-024",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#094 Zero-Copy I/O (io.Copy, ReaderFrom & sendfile/splice)",
+          "href": "#golang-094",
+          "relation": "Next"
+        },
+        {
+          "label": "Node.js #035 End-to-End Stream Backpressure & stream.pipeline()",
+          "href": "nodejs-patterns.html#nodejs-patterns-035",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 40,
+      "id": "golang-040",
+      "term": "The Go Race Detector (go test -race)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A data race occurs whenever two goroutines access the exact same memory address concurrently, at least one access is a write, and there is no synchronization (channel, mutex, WaitGroup, or atomic) ordering them. Because data races can lurk silently for months before corrupting memory under peak load, Go bundles an official compiler-instrumented Race Detector (-race) that catches unsynchronized accesses red-handed with zero false positives.",
+      "underTheHood": "Passing -race to go test, go run, or go build instructs the compiler to instrument every non-atomic memory read and write with calls into the ThreadSanitizer (TSan v3) C++ runtime library (requiring CGO_ENABLED=1 on supported 64-bit platforms). TSan maintains up to four 64-bit 'shadow words' per 8-byte application memory word recording which goroutine ID accessed which byte range, whether it was a write, and the goroutine's logical vector-clock timestamp. Synchronization primitives (channel handoffs, Mutex Lock/Unlock, WaitGroup, sync/atomic) advance vector-clock happens-before edges; if TSan observes two accesses to overlapping bytes where one is a write and neither vector clock happens-before the other, it prints both creation and access stack traces. Typical overhead is 2x-10x CPU and 5x-10x memory.",
+      "exampleLabel": "Go CLI",
+      "example": "# Run entire package test suite with ThreadSanitizer race instrumentation\nCGO_ENABLED=1 go test -race -count=1 ./...\n\n# Fail the test binary immediately with exit code 66 on the first detected race\nGORACE=\"halt_on_error=1 history_size=3\" go test -race ./internal/cache/...\n\n# Build a race-instrumented binary for staging / canary load-test verification\ngo build -race -o bin/api-canary ./cmd/api",
+      "productionUseCase": "CI pipelines run CGO_ENABLED=1 go test -race -count=1 ./... as a mandatory merge gate on every pull request, and infrastructure teams often deploy a single -race instrumented canary pod receiving 1% of mirrored production traffic. That single canary routinely uncovers subtle map mutations, unsynchronized slice appends, or shared http.Request header mutations that unit tests missed due to low concurrency.",
+      "pitfalls": [
+        "Assuming a green go test -race run proves your codebase is 100% race-free: TSan performs dynamic execution-path analysis rather than static proof, so it can only detect races on code paths that your tests actually execute concurrently.",
+        "Running -race in CI with CGO_ENABLED=0 (common in static container build scripts), which fails immediately at build time because the ThreadSanitizer runtime requires cgo linkage and a host C toolchain.",
+        "Dismissing 'benign' data races (such as reading a shared bool or int64 stats counter without sync/atomic): in Go, there are NO benign data races—compiler optimizations and torn multi-word writes (slices, strings, interfaces) can corrupt pointers and crash the runtime."
+      ],
+      "whenToUse": "Enable -race unconditionally in every CI test workflow, during local concurrency test runs (paired with -count=1 to bypass cached test passes), and on dedicated staging load-test or low-percentage production canary instances.",
+      "whenNotToUse": "Do not deploy -race binaries across 100% of a latency-sensitive production fleet because the 5x-10x RAM expansion and 2x-10x CPU slowdown can blow SLO budgets and trigger container OOM kills.",
+      "relatedTerms": [
+        {
+          "label": "#020 Essential Go Tooling (go fmt, go vet & Compiler Checks)",
+          "href": "#golang-020",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#035 sync.Mutex & sync.RWMutex (Shared-Memory Synchronization)",
+          "href": "#golang-035",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#037 sync/atomic Primitives (Lock-Free Counters & Atomic Pointers)",
+          "href": "#golang-037",
+          "relation": "Related"
+        }
+      ]
     }
   ]
 };
