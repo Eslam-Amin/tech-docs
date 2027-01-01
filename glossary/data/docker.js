@@ -2562,6 +2562,366 @@ window.GLOSSARY_TRACKS["docker"] = {
           "relation": "Related"
         }
       ]
+    },
+    {
+      "index": 71,
+      "id": "docker-071",
+      "term": "OCI Runtime Specification (config.json Bundle & Lifecycle Hooks)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "While the OCI Image Spec defines an image at rest, the OCI Runtime Specification defines how a low-level runtime like `runc`, `crun`, or `runsc` actually turns an unpacked filesystem into a running Linux process. The contract is a **filesystem bundle**—just a directory containing a `rootfs/` folder and a single `config.json` blueprint describing the process arguments, UID/GID, capabilities, mounts, namespaces, cgroup limits, seccomp rules, and lifecycle hooks. High-level daemons like `containerd` translate an OCI image into this bundle and hand it off to the OCI runtime.",
+      "underTheHood": "The OCI Runtime Spec defines a deterministic state machine (`creating` -> `created` -> `running` -> `stopped`) driven by CLI verbs (`create`, `start`, `state`, `kill`, `delete`). Separating `create` from `start` is critical: during `create`, the runtime sets up namespaces, mounts, cgroups, and executes `createRuntime`/`createContainer` hooks while holding the container's entrypoint paused on a sync FIFO pipe—allowing network plugins (CNI) to attach `veth` interfaces into the live `netns` before `start` unblocks `execve(2)` of the application binary. Lifecycle hooks (`prestart`, `createRuntime`, `createContainer`, `startContainer`, `poststart`, `poststop`) receive the container's JSON state on `stdin`, enabling GPU device injection (NVIDIA Container Toolkit) or custom auditing without modifying `runc`.",
+      "exampleLabel": "Config",
+      "example": "{\n  \"ociVersion\": \"1.1.0\",\n  \"process\": {\n    \"user\": { \"uid\": 1000, \"gid\": 1000 },\n    \"args\": [\"/app/server\", \"--port=8080\"],\n    \"noNewPrivileges\": true,\n    \"capabilities\": { \"bounding\": [\"CAP_NET_BIND_SERVICE\"], \"effective\": [\"CAP_NET_BIND_SERVICE\"] }\n  },\n  \"root\": { \"path\": \"rootfs\", \"readonly\": true },\n  \"linux\": {\n    \"namespaces\": [{ \"type\": \"pid\" }, { \"type\": \"network\" }, { \"type\": \"mount\" }],\n    \"resources\": { \"memory\": { \"limit\": 536870912 }, \"pids\": { \"limit\": 128 } }\n  }\n}",
+      "productionUseCase": "GPU-accelerated AI platforms use OCI `createContainer` hooks (`nvidia-container-runtime-hook`) to dynamically bind-mount host CUDA driver libraries and `/dev/nvidia*` device nodes into the container's `rootfs` at creation time, keeping container images portable across different host driver versions.",
+      "pitfalls": [
+        "Using deprecated `prestart` hooks instead of `createRuntime` / `createContainer` hooks leads to subtle namespace-context bugs because `prestart` runs in the host mount namespace after `pivot_root` has already occurred.",
+        "Misconfiguring `process.capabilities` (setting `effective` without matching `bounding` and `permitted` sets) causes `runc` to reject the bundle or silently strip the capability on `execve`.",
+        "Inspecting only `docker inspect` instead of the generated `config.json` in `/run/containerd/io.containerd.runtime.v2.task/...` hides runtime-level mutations injected by hooks, seccomp defaults, or AppArmor profiles."
+      ],
+      "whenToUse": "Generate and inspect OCI `config.json` bundles directly (`runc spec` or `/run/containerd/.../config.json`) when debugging low-level capability, mount, seccomp, or GPU hook failures.",
+      "whenNotToUse": "Do not hand-author `config.json` bundles for routine application deployments; let `dockerd`, `containerd`, or Kubernetes CRI generate and manage the bundle lifecycle automatically.",
+      "relatedTerms": [
+        {
+          "label": "OCI Image Specification",
+          "href": "#docker-070",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "containerd, containerd-shim & Daemonless Container Persistence",
+          "href": "#docker-072",
+          "relation": "Next"
+        },
+        {
+          "label": "runc & Low-Level clone()/unshare()/pivot_root() Flow",
+          "href": "#docker-073",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 72,
+      "id": "docker-072",
+      "term": "containerd, containerd-shim & Daemonless Container Persistence",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "In modern Docker, `dockerd` does not directly spawn or own your running containers—it delegates image pulls, snapshot storage, and container execution to `containerd`. Even more importantly, `containerd` does not stay as the direct parent of your container process either: it spawns a tiny, independent `containerd-shim-runc-v2` process per container (or pod) that owns the container's STDIO pipes and exit status. Because the shim is decoupled from both `dockerd` and `containerd`, you can upgrade or restart the Docker daemon on a live production node without killing a single running container.",
+      "underTheHood": "When `docker run` executes, `dockerd` calls `containerd` over a local gRPC socket (`/run/containerd/containerd.sock`), which unpacks layers via its snapshotter, writes the OCI bundle, and launches `containerd-shim-runc-v2` via the ttrpc shim v2 API. The shim sets itself as a `PR_SET_CHILD_SUBREAPER`, invokes `runc create` and `runc start`, and once `runc` exits (after spawning the actual container process), the container process is reparented to the shim. The shim holds open the container's `stdin`/`stdout`/`stderr` FIFOs so logs are never lost with `SIGPIPE` if `dockerd` restarts, and captures the exact `waitpid(2)` exit code for `containerd` to retrieve once it reconnects.",
+      "exampleLabel": "Runtime",
+      "example": "# Visualize the live process tree showing containerd-shim-runc-v2 owning container PIDs\npstree -ap | grep -A 3 containerd-shim\n\n# Query containerd directly (bypassing dockerd) using ctr in the moby namespace\nsudo ctr -n moby containers list\nsudo ctr -n moby tasks list\n\n# Inspect the live OCI config.json bundle managed by containerd-shim\nCID=$(docker inspect -f '{{.Id}}' api-prod)\nsudo cat \"/run/containerd/io.containerd.runtime.v2.task/moby/${CID}/config.json\" | jq '.process'",
+      "productionUseCase": "Enabling `\"live-restore\": true` in `/etc/docker/daemon.json` allows infrastructure teams to patch `dockerd` CVEs across thousands of production hosts with zero application downtime, because `containerd-shim-runc-v2` keeps every container running and buffers its stdio streams while `dockerd` restarts.",
+      "pitfalls": [
+        "Assuming `systemctl restart docker` keeps containers alive by default; without `\"live-restore\": true` in `daemon.json`, `dockerd` intentionally stops all running containers during a graceful daemon shutdown.",
+        "Forgetting that `ctr` requires the `-n moby` namespace (or `-n k8s.io` on Kubernetes nodes); running `ctr containers list` without `-n` queries the empty `default` namespace and misleads responders into thinking no containers are running.",
+        "Each `containerd-shim-runc-v2` process consumes ~5–15 MB of RSS; running thousands of tiny single-container tasks per host without pod-level shim grouping can consume gigabytes of host memory in shim overhead."
+      ],
+      "whenToUse": "Use `ctr -n moby` (or `nerdctl`) and inspect `containerd-shim-runc-v2` when `dockerd` is unresponsive, during live-restore daemon upgrades, or when debugging zombie/stdio hangs between the daemon and container.",
+      "whenNotToUse": "Avoid mutating or deleting containers directly via `ctr -n moby` on a host managed by `dockerd` unless performing emergency recovery, as bypassing `dockerd` leaves its internal metadata state out of sync.",
+      "relatedTerms": [
+        {
+          "label": "Docker Architecture Overview (CLI, dockerd, containerd & runc)",
+          "href": "#docker-003",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "OCI Runtime Specification (config.json Bundle & Lifecycle Hooks)",
+          "href": "#docker-071",
+          "relation": "Related"
+        },
+        {
+          "label": "runc & Low-Level clone()/unshare()/pivot_root() Flow",
+          "href": "#docker-073",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 73,
+      "id": "docker-073",
+      "term": "runc & Low-Level clone()/unshare()/pivot_root() Container Spawn Flow",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "`runc` is the short-lived reference OCI runtime that performs the actual Linux kernel surgery required to birth a container and then disappears. Because Go's multi-threaded runtime cannot safely call `unshare(CLONE_NEWUSER)` or `setns` after spawning OS threads, `runc` embeds a tiny C bootstrapper (`nsexec`) that runs before Go initializes, creates the namespaces via `clone(2)`, pivots the root filesystem with `pivot_root(2)`, locks down capabilities and seccomp, and finally replaces itself with your container's entrypoint via `execve(2)`.",
+      "underTheHood": "When `containerd-shim` invokes `runc create`, `runc` spawns an intermediate `runc init` process whose C constructor (`libcontainer/nsenter/nsexec.c`) executes before the Go runtime starts any threads. `nsexec` creates the user, mount, IPC, UTS, net, and PID namespaces via `clone(2)`/`unshare(2)`, forks a grandchild so the child becomes PID 1 inside the new PID namespace, and passes bootstrap state over a netlink-encoded socketpair. Inside the new namespaces, the Go `runc init` code mounts `/proc`, `/sys`, `/dev`, and bind mounts, invokes `pivot_root(2)` (which swaps the rootfs and completely unmounts the old host root, unlike `chroot` which can be escaped), applies AppArmor/SELinux labels, drops Linux capabilities, loads the seccomp BPF filter, and blocks on an `exec.fifo` pipe until `runc start` opens the FIFO and triggers `execve(2)` of the user's binary.",
+      "exampleLabel": "Runtime",
+      "example": "# Create a minimal OCI bundle and launch a container directly with runc (no dockerd!)\nmkdir -p /tmp/mybundle/rootfs\ndocker export $(docker create alpine:3.20) | tar -C /tmp/mybundle/rootfs -xf -\ncd /tmp/mybundle && runc spec\n\n# Inspect the two-phase OCI lifecycle: create (paused at exec.fifo) -> start -> delete\nsudo runc create demo-ctr\nsudo runc state demo-ctr | jq '{id, status, pid, bundle}'\nsudo runc start demo-ctr\nsudo runc delete --force demo-ctr",
+      "productionUseCase": "Security engineers evaluating CVEs like `CVE-2019-5736` or `CVE-2024-21626` (leaked file descriptors during `runc init`) trace the exact `nsexec` -> `pivot_root` -> `execve` sequence to verify whether leaked host `/proc/self/exe` or `/sys/fs/cgroup` FDs are closed with `O_CLOEXEC` before user code executes.",
+      "pitfalls": [
+        "Using `chroot` instead of `pivot_root` in custom container tools leaves the host root filesystem reachable via open directory file descriptors; `runc` relies on `pivot_root` + `umount2(MNT_DETACH)` specifically to eliminate that escape vector.",
+        "Passing a non-existent or dynamically linked binary (e.g., glibc binary on Alpine musl) fails at the final `execve(2)` inside `runc start`, producing the cryptic `exec /app: no such file or directory` error because the dynamic linker (`/lib64/ld-linux-x86-64.so.2`) is missing inside the pivoted rootfs.",
+        "Leaving `runc` unpatched on hosts exposes the kernel-boundary transition phase (`runc init`), which briefly runs with host privileges before dropping capabilities and invoking `execve`."
+      ],
+      "whenToUse": "Run `runc` directly on a staging host or inspect its debug logs (`--debug --log-format json`) when diagnosing OCI runtime spawn failures, `pivot_root` mount errors, or C-level namespace setup crashes.",
+      "whenNotToUse": "Do not invoke `runc` directly to manage long-lived production services; `runc` does not manage image pulls, networking, logging, or restart policies—use `containerd` or `dockerd` above it.",
+      "relatedTerms": [
+        {
+          "label": "containerd, containerd-shim & Daemonless Container Persistence",
+          "href": "#docker-072",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Seccomp System-Call Filtering Profiles",
+          "href": "#docker-074",
+          "relation": "Next"
+        },
+        {
+          "label": "Troubleshooting Container Exit Codes",
+          "href": "#docker-040",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 74,
+      "id": "docker-074",
+      "term": "Seccomp System-Call Filtering Profiles",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Every container shares the host's Linux kernel, which exposes over 350 system calls—many of them obscure, legacy, or historically rich in privilege-escalation bugs (`kexec_load`, `bpf`, `keyctl`, `io_uring_setup`). Seccomp (Secure Computing Mode) acts as a per-process kernel firewall at the syscall boundary: before the kernel executes any syscall from the container, a tiny compiled BPF filter checks the syscall number and arguments against an allowlist and immediately rejects forbidden calls with `EPERM` or terminates the process.",
+      "underTheHood": "When `runc` initializes a container, it compiles the OCI `linux.seccomp` JSON profile into a classic Berkeley Packet Filter (`cBPF`) program and installs it into the kernel using `seccomp(SECCOMP_SET_MODE_FILTER, ...)` (which requires `PR_SET_NO_NEW_PRIVS` or `CAP_SYS_ADMIN`). Docker's built-in default profile uses a default-deny (`SCMP_ACT_ERRNO`) policy that blocks ~44 dangerous syscalls (including `mount`, `reboot`, `ptrace`, `unshare`, `clone` with `CLONE_NEWUSER`, and `keyctl`) while allowing standard application syscalls. Because seccomp filters are inherited across `fork(2)` and `execve(2)` and can never be removed or relaxed once installed, even a compromised process inside the container cannot bypass its syscall filter.",
+      "exampleLabel": "Config",
+      "example": "// minimal-seccomp.json: default-deny profile allowing only safe read/write/exit syscalls\n{\n  \"defaultAction\": \"SCMP_ACT_ERRNO\",\n  \"defaultErrnoRet\": 1,\n  \"architectures\": [\"SCMP_ARCH_X86_64\", \"SCMP_ARCH_AARCH64\"],\n  \"syscalls\": [\n    {\n      \"names\": [\"read\", \"write\", \"close\", \"fstat\", \"mmap\", \"brk\", \"rt_sigreturn\", \"exit_group\"],\n      \"action\": \"SCMP_ACT_ALLOW\"\n    }\n  ]\n}\n// Apply custom seccomp profile at runtime:\n// docker run --security-opt seccomp=./minimal-seccomp.json --security-opt no-new-privileges app:prod",
+      "productionUseCase": "High-security fintech and multi-tenant SaaS platforms record the exact syscalls used by a Go or Rust microservice during integration tests (using eBPF `seccomp-profile` generators like `oci-seccomp-bpf-hook` or Inspektor Gadget) and ship a tailored allowlist seccomp profile that shrinks the reachable kernel attack surface by over 80%.",
+      "pitfalls": [
+        "Passing `--security-opt seccomp=unconfined` to fix a single blocked syscall (such as `ptrace` for a debugger or `io_uring`) disables the entire default syscall firewall instead of granting only the one needed syscall in a custom profile.",
+        "Running a newer glibc container (e.g., Ubuntu 24.04) on an older Docker/runc host causes `clone3` or `faccessat2` syscalls to return `EPERM` instead of `ENOSYS`, breaking `pthread_create` unless the host's default seccomp profile is updated.",
+        "Forgetting that seccomp inspects syscall numbers rather than dereferenced user-space memory pointers (to prevent TOCTOU races), so seccomp cannot filter by file path strings—pair it with AppArmor or SELinux for path-level MAC."
+      ],
+      "whenToUse": "Always keep Docker's default seccomp profile enabled at minimum, and generate custom least-privilege allowlist profiles for internet-facing parsers, untrusted plugin runners, and regulated workloads.",
+      "whenNotToUse": "Do not hand-maintain massive custom seccomp allowlists for rapidly changing dynamic runtimes without automated CI syscall-recording tests, as a minor glibc or runtime upgrade introducing a new syscall will break production with `EPERM`.",
+      "relatedTerms": [
+        {
+          "label": "Dropping Linux Kernel Capabilities",
+          "href": "#docker-045",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Blocking Privilege Escalation (no-new-privileges)",
+          "href": "#docker-046",
+          "relation": "Related"
+        },
+        {
+          "label": "Mandatory Access Control: AppArmor & SELinux Container Labels",
+          "href": "#docker-075",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 75,
+      "id": "docker-075",
+      "term": "Mandatory Access Control: AppArmor & SELinux Container Labels",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Standard Linux file permissions (DAC) trust UID 0 to read or write anything, and seccomp only filters syscall numbers without understanding file paths or object ownership. Mandatory Access Control (MAC) modules—AppArmor on Debian/Ubuntu and SELinux on RHEL/Fedora—enforce kernel-level rules on *what specific paths, sockets, and labels* a process may touch, even if that process is root. For containers, MAC is the defense-in-depth safety net that stops a container process from reading host `/proc/kcore`, remounting `/sys`, or escaping across volumes into another container's files.",
+      "underTheHood": "Both AppArmor and SELinux hook into the Linux Security Modules (LSM) framework inside the kernel VFS and socket layers. Docker automatically loads and applies the `docker-default` AppArmor profile (written to `/proc/self/attr/apparmor/exec` by `runc`), which denies writes to sensitive `/proc/sysrq-trigger`, `/proc/kcore`, and `/sys` paths and blocks `mount` operations. On SELinux-enforcing hosts, `runc` assigns each container a `container_t` process type plus a unique random Multi-Category Security (MCS) label pair (e.g., `system_u:system_r:container_t:s0:c123,c456`); every file in the container's rootfs and `:z`/`:Z` bind mount is labeled with `container_file_t` and the matching MCS categories, so even if a container escapes its mount namespace, the kernel denies access to host files (`etc_t`, `var_t`) or other containers' files carrying different MCS categories.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Verify the active AppArmor profile or SELinux MCS label on a running container\ndocker inspect -f 'AppArmor={{.AppArmorProfile}} | MountLabel={{.MountLabel}}' api-prod\n\n# On SELinux hosts, use :Z (private single-container MCS relabel) or :z (shared)\ndocker run -d --name db-prod \\\n  -v /srv/pgdata:/var/lib/postgresql/data:Z \\\n  postgres:16-alpine\n\n# Inspect SELinux context on the host volume directory and check AVC denials\nls -Zd /srv/pgdata\nsudo ausearch -m avc -ts recent 2>/dev/null | tail -n 5",
+      "productionUseCase": "In multi-tenant Kubernetes and OpenShift clusters running on RHEL/CoreOS, SELinux MCS isolation ensures that a volume-mounting bug or container breakout in Tenant A's pod (`s0:c101,c204`) is blocked by the kernel from reading Tenant B's mounted volumes (`s0:c305,c812`) even if both containers run as UID 0.",
+      "pitfalls": [
+        "Appending `:Z` to a bind mount of a critical host directory like `/etc`, `/home`, or `/var/log` recursively relabels host system files to `container_file_t`, breaking host daemons and SSH logins immediately.",
+        "Passing `--security-opt apparmor=unconfined` or `label=disable` removes kernel MAC protection for the entire container; use targeted custom profiles (`udica` for SELinux or `bane` for AppArmor) instead.",
+        "Sharing a single host bind mount across two containers with `:Z` (uppercase, private MCS label) causes the second container's relabel to lock out the first container with `Permission denied`; use `:z` (lowercase) for shared volumes."
+      ],
+      "whenToUse": "Keep `docker-default` AppArmor or SELinux enforcing mode active on all production nodes, and use `:Z`/`:z` volume relabeling (or custom `udica` policies) whenever bind-mounting host storage on SELinux systems.",
+      "whenNotToUse": "Never apply `:Z` or `:z` relabeling flags to system directories (`/`, `/etc`, `/usr`) or NFS mounts that do not support extended security attributes (`xattrs`).",
+      "relatedTerms": [
+        {
+          "label": "Seccomp System-Call Filtering Profiles",
+          "href": "#docker-074",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "User Namespaces (userns-remap) & Rootless Docker Execution",
+          "href": "#docker-065",
+          "relation": "Related"
+        },
+        {
+          "label": "Alternative OCI Runtimes & Sandboxes (gVisor, Kata & Firecracker)",
+          "href": "#docker-079",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 76,
+      "id": "docker-076",
+      "term": "Multi-Architecture Builds (linux/amd64 & linux/arm64 Manifest Lists)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "A compiled container image is CPU-architecture specific: an `x86_64` ELF binary will fail with `exec format error` on an Apple Silicon Mac or AWS Graviton ARM64 server. A multi-architecture image solves this by publishing a **Manifest List** (OCI Image Index) under a single tag like `myapp:v2.4`. Think of the manifest list as a smart routing directory: when a client pulls `myapp:v2.4`, `containerd` inspects the index, picks the child manifest matching its local `os/architecture` (such as `linux/arm64`), and downloads only those layers.",
+      "underTheHood": "An OCI Image Index (`application/vnd.oci.image.index.v1+json`) or Docker Manifest List (`application/vnd.docker.distribution.manifest.list.v2+json`) is a JSON document listing child manifest descriptors, each annotated with a `platform` object (`os`, `architecture`, optional `variant` like `v8`, and `os.version`). BuildKit exposes automatic `TARGETPLATFORM`, `TARGETOS`, `TARGETARCH`, and `TARGETVARIANT` build args alongside `BUILDPLATFORM` so a single Dockerfile can produce both `linux/amd64` and `linux/arm64` images in one graph. Because Docker's classic local image store historically only held single-platform images (prior to the containerd image store integration), `docker buildx build --platform linux/amd64,linux/arm64 --push` pushes the per-arch manifests and parent index directly to a registry.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Build and push a dual-architecture OCI Image Index in a single command\ndocker buildx build \\\n  --platform linux/amd64,linux/arm64 \\\n  --tag ghcr.io/acme/api:v2.4.0 \\\n  --push .\n\n# Inspect the published OCI Image Index and its per-architecture child digests\ndocker buildx imagetools inspect ghcr.io/acme/api:v2.4.0\n\n# Verify that a specific architecture resolves cleanly when pulled\ndocker pull --platform linux/arm64 ghcr.io/acme/api:v2.4.0",
+      "productionUseCase": "Teams migrating production Kubernetes workloads to AWS Graviton (`linux/arm64`) for 20–30% better price-performance while developers use mixed Intel and Apple Silicon laptops publish unified multi-arch manifest lists so every environment pulls the exact same release tag without maintaining separate `-arm64` tag suffixes.",
+      "pitfalls": [
+        "Using `--load` with `--platform linux/amd64,linux/arm64` fails on classic `dockerd` without the containerd image store enabled because the legacy Docker Engine image store cannot hold multi-platform manifest lists locally.",
+        "Pinning a base image `FROM alpine@sha256:<single-arch-digest>` instead of the multi-arch index digest forces every target platform build to inherit the wrong architecture's base layers.",
+        "Hardcoding `amd64` URLs when downloading CLI binaries inside `RUN curl ...` breaks `linux/arm64` builds silently until runtime fails with `exec format error`; always interpolate `${TARGETARCH}`."
+      ],
+      "whenToUse": "Publish multi-arch OCI Image Indexes whenever your fleet spans `amd64` and `arm64` nodes (e.g., AWS Graviton, Apple Silicon devs, Raspberry Pi edge nodes) or when distributing public base images.",
+      "whenNotToUse": "Skip multi-arch builds for internal workloads guaranteed to run exclusively on homogeneous `x86_64` clusters when CI build minutes and registry storage costs outweigh cross-architecture portability.",
+      "relatedTerms": [
+        {
+          "label": "OCI Image Specification",
+          "href": "#docker-070",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Cross-Compilation vs. QEMU binfmt_misc Emulation in docker buildx",
+          "href": "#docker-077",
+          "relation": "Next"
+        },
+        {
+          "label": "BuildKit Architecture & Parallel Build Graph Execution",
+          "href": "#docker-050",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 77,
+      "id": "docker-077",
+      "term": "Cross-Compilation vs. QEMU binfmt_misc Emulation in docker buildx",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "There are two fundamentally different ways to build an `arm64` container image on an `amd64` CI runner: **QEMU user-mode emulation** or **native cross-compilation**. QEMU lets the host kernel transparently execute foreign-architecture binaries inside `RUN` instructions, which is effortless to set up but 5x to 20x slower for CPU-heavy compilers. Cross-compilation runs the compiler natively on the fast host CPU (`--platform=$BUILDPLATFORM`) and instructs it to emit target-architecture machine code (`GOARCH=$TARGETARCH`), turning 15-minute emulated builds into 20-second native builds.",
+      "underTheHood": "QEMU emulation relies on Linux's `binfmt_misc` kernel feature (`/proc/sys/fs/binfmt_misc/`): when `tonistiigi/binfmt` registers handlers with the `F` (fix-binary) flag, the kernel inspects the ELF magic header of any executed binary, detects an `aarch64` header on an `x86_64` host, and transparently invokes `qemu-aarch64-static` to translate instructions user-space syscall by syscall. In contrast, BuildKit cross-compilation pins the builder stage with `FROM --platform=$BUILDPLATFORM golang:1.23`, so the Go compiler runs natively on the build host while passing `GOOS=$TARGETOS GOARCH=$TARGETARCH` to produce the foreign ELF binary, which is then `COPY --from=builder` into a target-architecture runtime stage (`FROM scratch` or `distroless`) with zero emulation.",
+      "exampleLabel": "Config",
+      "example": "# syntax=docker/dockerfile:1\n# Run compiler natively on the CI host ($BUILDPLATFORM) to avoid 10x QEMU slowdown\nFROM --platform=$BUILDPLATFORM golang:1.23-alpine AS builder\nARG TARGETOS\nARG TARGETARCH\nWORKDIR /src\nCOPY go.mod go.sum ./\nRUN go mod download\nCOPY . .\nRUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \\\n    go build -trimpath -ldflags=\"-s -w\" -o /out/server ./cmd/server\n\n# Final stage automatically inherits the target platform (linux/amd64 or linux/arm64)\nFROM gcr.io/distroless/static-debian12:nonroot\nCOPY --from=builder /out/server /server\nENTRYPOINT [\"/server\"]",
+      "productionUseCase": "A platform team building 40 Go and Rust microservices for both `amd64` and AWS Graviton `arm64` switched from QEMU emulation to `--platform=$BUILDPLATFORM` cross-compilation (and native ARM64 remote BuildKit nodes for C++/Node native-addon services), cutting CI build times from 18 minutes to under 90 seconds.",
+      "pitfalls": [
+        "Running `npm ci` with native C++ addons (`node-gyp`), Rust `cargo build`, or CMake under QEMU `binfmt_misc` emulation frequently triggers 10–20x slowdowns, CI timeouts, or subtle QEMU threading/futex crashes.",
+        "Forgetting `FROM --platform=$BUILDPLATFORM` on the builder stage causes BuildKit to run the entire Go/Node toolchain under QEMU even when you pass `GOARCH=$TARGETARCH`.",
+        "Enabling `CGO_ENABLED=1` with cross-compilation without installing the matching cross-C toolchain (`gcc-aarch64-linux-gnu`) fails at link time; for CGo/C++ workloads, prefer distributed native `amd64` + `arm64` Buildx builder nodes."
+      ],
+      "whenToUse": "Always use `--platform=$BUILDPLATFORM` cross-compilation for Go, Rust, and pure-JS/Java builds; reserve QEMU `binfmt_misc` only for lightweight shell/package-manager steps (`apk add`, `apt-get`) or quick local verification.",
+      "whenNotToUse": "Do not use QEMU emulation for heavy C/C++, Rust, or native Node-API compilation in CI; attach a real native `arm64` Buildx node alongside your `amd64` node instead.",
+      "relatedTerms": [
+        {
+          "label": "Multi-Architecture Builds (Manifest Lists)",
+          "href": "#docker-076",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Custom Buildx Builders & Bake Files",
+          "href": "#docker-078",
+          "relation": "Next"
+        },
+        {
+          "label": "Build Tags & Cross-Compilation (GOOS/GOARCH)",
+          "href": "golang.html#golang-057",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 78,
+      "id": "docker-078",
+      "term": "Custom Buildx Builders (docker-container Driver) & Bake Files (docker buildx bake)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "The default `docker` buildx driver shares the host daemon's embedded BuildKit instance, which limits advanced features like remote cache export, OCI tar outputs, and multi-node builds. Creating a custom builder with the `docker-container` (or `remote`/`kubernetes`) driver runs a dedicated, isolated BuildKit daemon that unlocks the full feature set and can even fan out `amd64` and `arm64` targets across separate native hosts. `docker buildx bake` then replaces brittle shell scripts with a declarative HCL or Compose build graph that builds, tags, caches, and pushes an entire matrix of targets concurrently.",
+      "underTheHood": "When you run `docker buildx create --driver docker-container`, Buildx launches a `moby/buildkit` container with its own BuildKit worker, content store, and cache volume, communicating over Docker exec stdio or TLS/SSH for remote nodes. You can append a second physical ARM64 host to the same named builder (`docker buildx create --append --node arm64-node ssh://arm-builder`), and Buildx's scheduler automatically routes `linux/amd64` solves to the x86 node and `linux/arm64` solves to the ARM node before assembling the unified OCI Image Index. `docker buildx bake` parses `docker-bake.hcl` (HashiCorp Configuration Language), resolves target inheritance, variable interpolation, and matrix expansions, and submits all independent targets to BuildKit in parallel over a single gRPC session.",
+      "exampleLabel": "Config",
+      "example": "# docker-bake.hcl: declarative multi-service, multi-arch build matrix\nvariable \"TAG\" { default = \"dev\" }\nvariable \"REGISTRY\" { default = \"ghcr.io/acme\" }\n\ngroup \"default\" { targets = [\"api\", \"worker\"] }\n\ntarget \"_common\" {\n  platforms  = [\"linux/amd64\", \"linux/arm64\"]\n  cache-from = [\"type=registry,ref=${REGISTRY}/buildcache:main\"]\n  cache-to   = [\"type=registry,ref=${REGISTRY}/buildcache:main,mode=max\"]\n}\n\ntarget \"api\" {\n  inherits = [\"_common\"]\n  context  = \"./services/api\"\n  tags     = [\"${REGISTRY}/api:${TAG}\"]\n}\ntarget \"worker\" {\n  inherits = [\"_common\"]\n  context  = \"./services/worker\"\n  tags     = [\"${REGISTRY}/worker:${TAG}\"]\n}",
+      "productionUseCase": "Monorepo CI pipelines use `docker buildx bake --push` backed by a `kubernetes` or `docker-container` builder with `mode=max` registry caching to build 12 microservices across `amd64` and `arm64` in parallel while sharing identical base-layer and dependency-stage caches across every PR.",
+      "pitfalls": [
+        "Building with a `docker-container` driver without `--push` or `--load` leaves the resulting image trapped inside the BuildKit container's internal cache, invisible to `docker images` on the host.",
+        "Using `mode=min` (the default) for remote `cache-to` only exports layers of the final stage, causing multi-stage builder stages (`go build`, `npm ci`) to miss cache on every fresh CI runner; always specify `mode=max`.",
+        "Forgetting to configure garbage collection (`--buildkitd-flags` or `buildkitd.toml`) on long-lived remote Buildx builders allows the BuildKit cache volume to silently fill the builder node's disk."
+      ],
+      "whenToUse": "Use a `docker-container`, `kubernetes`, or `remote` Buildx builder with `docker-bake.hcl` whenever you need multi-arch builds, `mode=max` remote CI caching, SBOM/provenance attestations, or declarative multi-target build matrices.",
+      "whenNotToUse": "Avoid maintaining a complex `docker-bake.hcl` for a single simple Dockerfile built locally; a plain `docker build` or `compose.yaml` `build:` section is simpler and easier for newcomers to read.",
+      "relatedTerms": [
+        {
+          "label": "BuildKit Architecture & Parallel Build Graph Execution",
+          "href": "#docker-050",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Cross-Compilation vs. QEMU binfmt_misc Emulation",
+          "href": "#docker-077",
+          "relation": "Related"
+        },
+        {
+          "label": "Distributed CI Build Caching (Registry & GHA Backends)",
+          "href": "#docker-087",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 79,
+      "id": "docker-079",
+      "term": "Alternative OCI Runtimes & Sandboxes (gVisor, Kata Containers & Firecracker)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Standard `runc` containers share the host Linux kernel directly, which is fast but risky when executing untrusted customer code, AI-generated scripts, or multi-tenant serverless functions. Because `containerd` speaks the standardized OCI Runtime Spec, you can swap `runc` for hardened sandbox runtimes without changing your Dockerfiles or images: **gVisor (`runsc`)** intercepts syscalls in a memory-safe Go user-space kernel, while **Kata Containers** and **Firecracker** wrap each container or pod inside a stripped-down hardware-virtualized microVM with its own private Linux kernel.",
+      "underTheHood": "gVisor's `runsc` runtime replaces direct host kernel access with the **Sentry**—a Go user-space kernel that intercepts guest syscalls via `systrap` (fast seccomp/SIGSYS trap) or KVM, implements ~70% of Linux syscalls in user space, and delegates file I/O to a separate sandboxed **Gofer** process over 9P/LISAFS while running the Sentry itself under a tiny host seccomp filter. Kata Containers (`containerd-shim-kata-v2`) boots an ultra-minimal guest Linux kernel inside a lightweight VMM (Cloud Hypervisor, QEMU, or Firecracker) using hardware virtualization (`VT-x`/`AMD-V`) and `virtio-fs` for fast rootfs sharing. Firecracker (built in Rust for AWS Lambda and Fargate) strips legacy BIOS/PCI emulation down to a minimal virtio device model, booting isolated microVMs in ~125 ms with <5 MB of VMM memory overhead per VM.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Register gVisor (runsc) in /etc/docker/daemon.json and run a sandboxed container\n# { \"runtimes\": { \"runsc\": { \"path\": \"/usr/bin/runsc\" } } }\ndocker run --rm --runtime=runsc alpine:3.20 uname -a\n\n# Compare kernel isolation: runsc reports gVisor's virtualized kernel, not host kernel\ndocker run --rm --runtime=runsc alpine:3.20 dmesg | head -n 5\n\n# Inspect configured OCI runtimes on the Docker daemon\ndocker info --format '{{json .Runtimes}}' | jq .",
+      "productionUseCase": "Cloud serverless platforms (Google Cloud Run, GKE Sandbox, AWS Fargate, Fly.io) and AI code-execution sandboxes run untrusted user containers under gVisor or Firecracker microVMs so a zero-day Linux kernel exploit inside one tenant's container cannot compromise neighboring tenants or host cloud credentials.",
+      "pitfalls": [
+        "Expecting identical I/O and syscall latency from gVisor: syscall-heavy workloads (such as databases, `git` clones, or high-rate `stat`/`open` loops) incur noticeable Sentry/Gofer interception overhead compared to native `runc`.",
+        "Deploying Kata Containers or Firecracker inside cloud VMs that do not expose nested hardware virtualization (`/dev/kvm` missing) fails to start; bare-metal instances or nested-virt enabled VMs are required.",
+        "Assuming 100% Linux syscall compatibility in gVisor: niche syscalls (`io_uring`, raw `ebpf`, certain `netlink` flags) may be unimplemented and return `ENOSYS`."
+      ],
+      "whenToUse": "Use gVisor (`runsc`), Kata Containers, or Firecracker microVMs whenever running untrusted third-party code, multi-tenant SaaS plugins, CI jobs from external PRs, or AI agent code-execution environments.",
+      "whenNotToUse": "Avoid sandboxed runtimes for trusted first-party, latency-sensitive databases or high-throughput packet processors where `runc` with non-root users, read-only rootfs, seccomp, and AppArmor already meets your threat model.",
+      "relatedTerms": [
+        {
+          "label": "runc & Low-Level clone()/unshare()/pivot_root() Flow",
+          "href": "#docker-073",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Seccomp System-Call Filtering Profiles",
+          "href": "#docker-074",
+          "relation": "Related"
+        },
+        {
+          "label": "Staff-Level Container Hardening & Incident War Stories",
+          "href": "#docker-100",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 80,
+      "id": "docker-080",
+      "term": "Diagnosing DNS Timeouts, conntrack Races & MTU Packet Drops in Containers",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "The three most notorious container networking outages all look identical at the application layer—random 5-second timeouts or hanging TLS handshakes—yet stem from distinct kernel mechanics. **DNS timeouts** happen when UDP A and AAAA lookups race through the same NAT `conntrack` slot and one packet is dropped; **conntrack exhaustion** drops brand-new TCP/UDP flows when the host NAT state table fills up; and **MTU blackholes** occur when overlay encapsulation (VXLAN/Geneve/WireGuard) shrinks the real path MTU below 1500 bytes while ICMP `Fragmentation Needed` packets are blocked, letting tiny pings succeed while real TLS payloads hang forever.",
+      "underTheHood": "In Linux netfilter prior to kernel 5.0 (and still under high UDP concurrency with parallel `getaddrinfo` lookups), glibc sends IPv4 `A` and IPv6 `AAAA` DNS queries simultaneously from the same ephemeral UDP source port; when both packets hit `SNAT`/`MASQUERADE` on different CPU cores, they race to insert into `nf_conntrack`, causing the loser to be dropped (`insert_failed`) and triggering a 5-second glibc resolver retry. Adding `options single-request-reopen` or `use-vc` (TCP DNS) in `/etc/resolv.conf` (or running a node-local DNS cache) eliminates the race. Meanwhile, overlay networks add 50 bytes of VXLAN header overhead: if the container's `eth0` MTU stays at 1500 while the underlay is 1500 (or 1450 in cloud VPCs), packets with the DF (Don't Fragment) bit set are silently dropped at the tunnel boundary unless the bridge/overlay MTU is lowered (e.g., 1400 or 1450).",
+      "exampleLabel": "Runtime",
+      "example": "# 1. Check host conntrack utilization and race-drop counters (insert_failed / drop)\ncat /proc/sys/net/netfilter/nf_conntrack_count /proc/sys/net/netfilter/nf_conntrack_max\nsudo conntrack -S\n\n# 2. Test path MTU blackhole from inside a container with Don't-Fragment (-M do)\n# 1472 payload + 28 IP/ICMP = 1500 bytes; lower until it succeeds (e.g., 1422 for 1450 MTU)\ndocker exec api-prod ping -c 3 -M do -s 1472 10.0.1.25\n\n# 3. Inspect container /etc/resolv.conf options and ndots amplification\ndocker exec api-prod cat /etc/resolv.conf",
+      "productionUseCase": "When a microservice fleet experiences sporadic 5000ms latency spikes on external API calls, SREs check `conntrack -S` (`insert_failed > 0`), inspect `/etc/resolv.conf` for `ndots:5` search-domain multiplication (turning 1 DNS lookup into 8–10 UDP queries), and remediate by deploying NodeLocal DNSCache, setting `single-request-reopen`, and sizing `nf_conntrack_max`.",
+      "pitfalls": [
+        "Leaving `ndots:5` in container `/etc/resolv.conf` causes every external FQDN without a trailing dot (like `api.stripe.com`) to fire 4–8 futile search-domain UDP queries before resolving, multiplying conntrack pressure by 10x.",
+        "Debugging MTU blackholes with plain `ping` (64-byte packets) gives a false green signal because small packets fit inside the encapsulated tunnel while 1500-byte TLS ServerHello certificates silently hang.",
+        "Raising `nf_conntrack_max` without proportionally increasing the `nf_conntrack` hash table buckets (`hashsize`) degrades kernel NAT lookup performance from O(1) to long linked-list scans under load."
+      ],
+      "whenToUse": "Run `conntrack -S`, DF-bit `ping -M do -s`, and `/etc/resolv.conf` audits immediately whenever containerized services exhibit intermittent 5-second timeouts, hanging TLS handshakes, or cross-node packet stalls.",
+      "whenNotToUse": "Do not blindly disable IPv6 or switch all DNS to TCP (`use-vc`) without testing upstream DNS server TCP connection limits; prefer fixing `ndots`, lowering overlay MTU, and deploying a node-local DNS cache first.",
+      "relatedTerms": [
+        {
+          "label": "iptables / nftables NAT Masquerading & Hairpin Port Forwarding",
+          "href": "#docker-064",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Overlay Networks & Multi-Host Container Communication",
+          "href": "#docker-030",
+          "relation": "Related"
+        },
+        {
+          "label": "DNS Resolution Hierarchy, Records & TTL Caching Trade-offs",
+          "href": "system-design.html#system-design-009",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
