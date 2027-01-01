@@ -422,6 +422,366 @@ window.GLOSSARY_TRACKS["nodejs-patterns"] = {
           "relation": "Related"
         }
       ]
+    },
+    {
+      "index": 11,
+      "id": "nodejs-patterns-011",
+      "term": "Async/Await Syntax & Error Propagation Mechanics",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "`async/await` lets you write asynchronous code that reads top-to-bottom like normal synchronous code, without blocking the thread. Marking a function `async` guarantees it always returns a Promise, and `await` pauses only that function until the awaited Promise finishes, letting the Event Loop handle other users' requests in the meantime. Best of all, standard `try/catch/finally` blocks work naturally for both synchronous throws and async rejections.",
+      "underTheHood": "Under the hood, V8 compiles an `async` function into a resumable state machine similar to a generator. When execution hits `await expr`, V8 wraps `expr` via `Promise.resolve(expr)`, suspends the current function's execution frame on the heap, attaches a continuation to the Promise's microtask reaction list, and returns control to the caller immediately. When the Promise settles, V8 resumes the function in the microtask queue, preserving zero-cost async stack traces across `await` boundaries—unlike returning a raw Promise inside a `try/catch`, which bypasses the `catch` block unless `return await` is used.",
+      "exampleLabel": "Node.js",
+      "example": "async function fetchUserProfile(userId) {\n  try {\n    const res = await fetch(`https://api.example.com/users/${userId}`);\n    if (!res.ok) {\n      throw new Error(`Upstream HTTP ${res.status}`);\n    }\n    // `return await` ensures JSON parse errors hit this catch block\n    return await res.json();\n  } catch (err) {\n    // Enrich error with context while preserving original cause\n    throw new Error(`Failed loading user ${userId}`, { cause: err });\n  }\n}\n\nfetchUserProfile('42').catch((e) => console.error(e.message, e.cause));",
+      "productionUseCase": "Express 5, Fastify, and Koa route handlers use `async/await` with `Error(..., { cause })` chaining to orchestrate database queries, cache lookups, and external HTTP calls with clean centralized error middleware and intact production stack traces.",
+      "pitfalls": [
+        "Writing `return someAsyncFn()` instead of `return await someAsyncFn()` inside a `try/catch` block causes rejections to bypass the `catch` block completely because the function exits before the Promise rejects.",
+        "Passing an `async` callback to `Array.prototype.forEach` fires all iterations concurrently without awaiting them and drops any rejected Promises as unhandled rejections.",
+        "Forgetting that `async` functions in Express 4 do not automatically forward rejected Promises to `next(err)`, causing HTTP requests to hang until client timeout unless wrapped."
+      ],
+      "whenToUse": "Use `async/await` as your primary style for composing sequential async workflows, branching on async results, and handling errors with `try/catch/finally`.",
+      "whenNotToUse": "Avoid awaiting independent Promises one by one when they can run concurrently; combine `async/await` with `Promise.all` or `Promise.allSettled` for parallel I/O.",
+      "relatedTerms": [
+        {
+          "label": "Promises, Microtask Resolution & Promisification (util.promisify)",
+          "href": "#nodejs-patterns-010",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Sequential vs. Parallel Promise Execution (for..of vs. Promise.all)",
+          "href": "#nodejs-patterns-012",
+          "relation": "Next"
+        },
+        {
+          "label": "Error Classification: Operational Errors vs. Programmer Bugs",
+          "href": "#nodejs-patterns-019",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 12,
+      "id": "nodejs-patterns-012",
+      "term": "Sequential vs. Parallel Promise Execution (for..of vs. Promise.all)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Imagine making breakfast: toast takes 2 minutes and coffee takes 3 minutes. If you wait for the toast to finish before starting the coffee (sequential `for...of` with `await`), breakfast takes 5 minutes. If you start both at the same time and wait for both to finish (`Promise.all`), breakfast takes only 3 minutes—the duration of the slowest task.",
+      "underTheHood": "An `await` inside a `for...of` loop suspends the loop on every iteration, preventing the next I/O request from even being handed to libuv until the previous one settles; total latency equals the sum of all latencies. `Promise.all(iterable)` eagerly starts all async operations in the same event-loop turn so the OS kernel multiplexes their sockets concurrently, resolving with an array matching the input order once every Promise fulfills. Crucially, `Promise.all` is fail-fast: the moment any single Promise rejects, the returned Promise rejects immediately, though the other in-flight Promises continue executing in the background unless explicitly cancelled.",
+      "exampleLabel": "Node.js",
+      "example": "async function loadDashboard(userId, api) {\n  // Start independent I/O calls concurrently in the same tick\n  const [profile, orders, notifications] = await Promise.all([\n    api.getProfile(userId),\n    api.getRecentOrders(userId),\n    api.getUnreadNotifications(userId),\n  ]);\n\n  // Sequential step that depends on previous results\n  const recommendations = await api.getRecommendations(orders.map((o) => o.sku));\n\n  return { profile, orders, notifications, recommendations };\n}",
+      "productionUseCase": "Backend-for-Frontend (BFF) endpoints that aggregate user profile, billing status, and permissions from three separate microservices cut response latency by 50–70% by firing independent RPCs via `Promise.all` instead of awaiting them serially.",
+      "pitfalls": [
+        "Unintentionally serializing independent calls (`const a = await getA(); const b = await getB();`) adds avoidable waterfall latency to every HTTP request.",
+        "Passing an unbounded array of 10,000 items to `Promise.all(ids.map(fetchItem))` unleashes a thundering herd that exhausts database connection pools, file descriptors, or upstream rate limits.",
+        "Assuming `Promise.all` cancels remaining in-flight tasks when one rejects: other requests keep running and consuming resources unless you abort them with an `AbortController`."
+      ],
+      "whenToUse": "Use `for...of` with `await` when step N depends on step N-1 or strict ordering is required; use `Promise.all` for a small, bounded set of independent I/O operations where all results are required.",
+      "whenNotToUse": "Do not use unbounded `Promise.all` over large user-supplied arrays (use a bounded concurrency limiter instead), and do not use `Promise.all` when partial success is acceptable (use `Promise.allSettled`).",
+      "relatedTerms": [
+        {
+          "label": "Async/Await Syntax & Error Propagation Mechanics",
+          "href": "#nodejs-patterns-011",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Fault-Tolerant Aggregation (Promise.allSettled & Promise.any)",
+          "href": "#nodejs-patterns-013",
+          "relation": "Next"
+        },
+        {
+          "label": "Latency vs. Throughput & Little's Law",
+          "href": "system-design.html#system-design-003",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 13,
+      "id": "nodejs-patterns-013",
+      "term": "Fault-Tolerant Aggregation (Promise.allSettled & Promise.any)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "`Promise.all` is all-or-nothing: if one item fails, the whole batch fails. `Promise.allSettled` is like sending invitations to ten friends and getting a full report of who said yes and who said no, without cancelling the party if one person declines. `Promise.any` is like calling three taxi companies at once and taking the very first car that arrives, only giving up if all three say no.",
+      "underTheHood": "`Promise.allSettled` waits until every input Promise has settled and never rejects itself; it resolves to an array of outcome descriptors (`{ status: 'fulfilled', value }` or `{ status: 'rejected', reason }`), allowing callers to partition successes from failures cleanly. `Promise.any` resolves as soon as the first input Promise fulfills (ignoring earlier rejections) and rejects with an `AggregateError` containing an `.errors` array only if every single input Promise rejects—differing from `Promise.race`, which settles on the first fulfillment OR rejection.",
+      "exampleLabel": "Node.js",
+      "example": "async function notifyAllChannels(payload, senders) {\n  // Wait for every channel without aborting on one failure\n  const outcomes = await Promise.allSettled(\n    senders.map((send) => send(payload))\n  );\n\n  const delivered = outcomes.filter((r) => r.status === 'fulfilled').length;\n  const failures = outcomes\n    .filter((r) => r.status === 'rejected')\n    .map((r) => r.reason.message);\n\n  return { delivered, failures };\n}\n\n// Race mirrors with Promise.any to get the fastest healthy response\nconst fastest = (urls) => Promise.any(urls.map((u) => fetch(u)));",
+      "productionUseCase": "Webhook dispatchers, multi-channel notification services (email + SMS + push), and graceful-degradation dashboards use `Promise.allSettled` to return partial data and record per-target failures, while multi-region read clients use `Promise.any` for hedged requests.",
+      "pitfalls": [
+        "Confusing `Promise.race` with `Promise.any`: if one fast mirror immediately returns a 500 error, `Promise.race` fails the whole call immediately instead of waiting for a slower healthy mirror.",
+        "Forgetting to inspect and log `{ status: 'rejected', reason }` entries from `Promise.allSettled` silently hides recurring downstream outages.",
+        "Using `Promise.any` for hedged requests without aborting the losing requests via `AbortController` wastes upstream CPU, bandwidth, and rate-limit quota."
+      ],
+      "whenToUse": "Use `Promise.allSettled` when independent tasks can fail independently and you need partial results or per-item error reporting; use `Promise.any` when querying redundant replicas or fallback providers where any single success suffices.",
+      "whenNotToUse": "Avoid `Promise.allSettled` when a single failure invalidates the entire transaction (use `Promise.all` to fail fast), and avoid `Promise.any` on non-idempotent write operations like charging a credit card.",
+      "relatedTerms": [
+        {
+          "label": "Sequential vs. Parallel Promise Execution (for..of vs. Promise.all)",
+          "href": "#nodejs-patterns-012",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Bounded Concurrency Limiter Pattern (p-limit Mental Model)",
+          "href": "#nodejs-patterns-014",
+          "relation": "Next"
+        },
+        {
+          "label": "Cooperative Async Cancellation with AbortController & AbortSignal",
+          "href": "#nodejs-patterns-015",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 14,
+      "id": "nodejs-patterns-014",
+      "term": "Bounded Concurrency Limiter Pattern (p-limit Mental Model)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Imagine a coffee shop with 500 customers in line and 4 espresso machines. Serving one person at a time is too slow, but trying to make all 500 drinks simultaneously floods the counter and breaks the machines. A bounded concurrency limiter (like `p-limit`) keeps a fixed number of slots—say, 5 or 10—active at once; as soon as one async task finishes, the next waiting task steps into the freed slot.",
+      "underTheHood": "A concurrency limiter implements an in-memory semaphore using a counter (`activeCount`) and a FIFO queue of pending resolver functions. When a task is submitted and `activeCount < concurrency`, it increments the counter and starts immediately; otherwise it awaits a slot promise pushed onto the queue. Inside a `finally` block (guaranteeing release even on rejection), the limiter decrements `activeCount` and dequeues the next waiting task, keeping socket count, heap buffers, and upstream load strictly bounded regardless of input array size.",
+      "exampleLabel": "Node.js",
+      "example": "export function createLimiter(maxConcurrency) {\n  let active = 0;\n  const queue = [];\n\n  const next = () => {\n    if (active < maxConcurrency && queue.length > 0) {\n      active += 1;\n      const { fn, resolve, reject } = queue.shift();\n      Promise.resolve().then(fn).then(resolve, reject).finally(() => {\n        active -= 1;\n        next(); // Pull next waiting task as soon as a slot frees up\n      });\n    }\n  };\n\n  return (fn) => new Promise((resolve, reject) => {\n    queue.push({ fn, resolve, reject });\n    next();\n  });\n}",
+      "productionUseCase": "Batch data migrations, S3 thumbnail generators, and third-party API sync workers process tens of thousands of records using a concurrency cap of 5–20 to maximize throughput without triggering 429 rate limits, socket exhaustion, or container OOM kills.",
+      "pitfalls": [
+        "Choosing fixed chunking (`Promise.all` over slices of 10) instead of a sliding-window limiter causes head-of-line blocking: 9 fast slots sit idle waiting for 1 slow item in the current chunk.",
+        "Forgetting to release the slot in a `finally` block leaks permits on every rejected task until `active === maxConcurrency` permanently deadlocks the queue.",
+        "Using an unbounded in-memory queue when producers generate tasks faster than consumers finish them still causes memory exhaustion; apply upstream backpressure or a max queue depth."
+      ],
+      "whenToUse": "Use a bounded concurrency limiter whenever mapping async I/O operations (HTTP fetches, DB writes, S3 uploads, filesystem reads) over dynamic or large collections.",
+      "whenNotToUse": "Avoid in-process limiters as your sole coordination mechanism across multiple horizontally scaled container replicas when enforcing a global third-party API rate limit; use a distributed queue (BullMQ) or Redis rate limiter instead.",
+      "relatedTerms": [
+        {
+          "label": "Fault-Tolerant Aggregation (Promise.allSettled & Promise.any)",
+          "href": "#nodejs-patterns-013",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Bulkhead Isolation Pattern (Dedicated Pools & Concurrency Quotas)",
+          "href": "#nodejs-patterns-090",
+          "relation": "Related"
+        },
+        {
+          "label": "Bounded Worker Pool Pattern",
+          "href": "golang.html#golang-044",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 15,
+      "id": "nodejs-patterns-015",
+      "term": "Cooperative Async Cancellation with AbortController & AbortSignal",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Promises in JavaScript do not have a built-in `.cancel()` method—once started, they keep running. `AbortController` acts like a red emergency-stop button you hold onto, while its `signal` (`AbortSignal`) is a wire you pass into `fetch()`, timers, streams, and database calls. When you press `.abort()` (or a timeout expires), every operation plugged into that signal stops work cleanly and frees its resources.",
+      "underTheHood": "`AbortController` wraps an `EventTarget`-based `AbortSignal` carrying `aborted`, `reason`, and an `'abort'` event. Native Node.js APIs (`fetch`, `fs.readFile`, `timers/promises`, `http.request`, `stream.pipeline`, `events.on`) subscribe to the signal, tear down underlying libuv handles or sockets upon abort, and reject with `signal.reason` (defaulting to an `AbortError`). Modern Node.js provides `AbortSignal.timeout(ms)` for leak-free deadlines and `AbortSignal.any([sig1, sig2])` to compose client-disconnect signals with per-request timeouts.",
+      "exampleLabel": "Node.js",
+      "example": "async function fetchWithDeadline(url, parentSignal, timeoutMs = 3000) {\n  // Combine caller cancellation and a strict timeout into one signal\n  const signal = AbortSignal.any([\n    parentSignal,\n    AbortSignal.timeout(timeoutMs),\n  ]);\n\n  try {\n    const res = await fetch(url, { signal });\n    return await res.json();\n  } catch (err) {\n    if (signal.aborted) {\n      throw new Error(`Request cancelled: ${signal.reason}`, { cause: err });\n    }\n    throw err;\n  }\n}",
+      "productionUseCase": "HTTP servers attach an `AbortController` to each incoming request's `close` event and combine it with `AbortSignal.timeout(5000)` via `AbortSignal.any`, immediately aborting slow downstream `fetch` calls and SQL queries when a mobile client disconnects or a deadline expires.",
+      "pitfalls": [
+        "Attaching `signal.addEventListener('abort', handler)` inside a long-lived `AbortSignal` (like a global shutdown signal) without `{ once: true }` or removing the listener in `finally` leaks memory on every request.",
+        "Using `Promise.race([fetch(url), timeoutPromise])` without passing an `AbortSignal` leaves the timed-out TCP socket and response stream open in the background, leaking sockets under load.",
+        "Checking `err.name === 'AbortError'` alone misses `TimeoutError` thrown by `AbortSignal.timeout(ms)` or custom abort reasons; inspect `signal.aborted` and `signal.reason` instead."
+      ],
+      "whenToUse": "Pass `AbortSignal` through every outbound HTTP call, long-running async loop, stream pipeline, and graceful shutdown sequence so work stops promptly on timeouts or client disconnects.",
+      "whenNotToUse": "Do not abort mid-flight non-idempotent local writes (like finalizing a local WAL or committing a critical audit entry) without ensuring atomic rollback or idempotent recovery semantics.",
+      "relatedTerms": [
+        {
+          "label": "Fault-Tolerant Aggregation (Promise.allSettled & Promise.any)",
+          "href": "#nodejs-patterns-013",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Graceful Shutdown Pattern (SIGTERM, Server Drain & DB Cleanup)",
+          "href": "#nodejs-patterns-058",
+          "relation": "Next"
+        },
+        {
+          "label": "context.Context (Cancellation, Deadlines & Propagation Rules)",
+          "href": "golang.html#golang-038",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 16,
+      "id": "nodejs-patterns-016",
+      "term": "process.nextTick vs. setImmediate vs. setTimeout(fn, 0)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Think of these three as different places to cut in line on the Event Loop. `process.nextTick` cuts to the very front right after your current function ends—even before Promises and before any I/O is checked. `setImmediate` politely waits until the current I/O check finishes, then runs right away in the Check phase. `setTimeout(fn, 0)` actually asks for at least a 1ms timer and waits for the Timers phase to come back around.",
+      "underTheHood": "`process.nextTick` is not part of libuv; it lives in Node.js's own `nextTickQueue`, which drains completely before V8's Promise microtask queue at the end of every JavaScript call stack turn. Because it drains exhaustively before returning control to libuv, recursive `process.nextTick` calls starve I/O completely. In contrast, `setImmediate` schedules a callback in libuv's Check phase (immediately after the Poll phase), while `setTimeout(fn, 0)` clamps the delay to 1ms and registers a timer in libuv's Timers phase—making `setImmediate` deterministically run before `setTimeout(fn, 0)` when both are scheduled inside an I/O callback.",
+      "exampleLabel": "Node.js",
+      "example": "import { readFile } from 'node:fs';\n\nreadFile(import.meta.filename, () => {\n  // Inside an I/O callback, execution order is strictly deterministic:\n  setTimeout(() => console.log('4. setTimeout(0) - Timers phase'), 0);\n  setImmediate(() => console.log('3. setImmediate - Check phase'));\n  Promise.resolve().then(() => console.log('2. Promise microtask'));\n  process.nextTick(() => console.log('1. process.nextTick - runs first'));\n});",
+      "productionUseCase": "Library authors use `process.nextTick` or `queueMicrotask` to emit startup events asynchronously without unleashing Zalgo, while backend engineers use `setImmediate` to yield between chunks of CPU-heavy work so incoming health checks and socket reads still get processed.",
+      "pitfalls": [
+        "Assuming `setTimeout(fn, 0)` and `setImmediate(fn)` have a guaranteed relative order at the top level of a script: outside an I/O callback, their order is non-deterministic because it depends on whether 1ms elapsed before entering the Timers phase.",
+        "Using recursive `process.nextTick` to break up a large loop freezes the entire server because libuv never reaches the Poll phase until the `nextTickQueue` is completely empty.",
+        "Preferring `process.nextTick` in cross-runtime code (browsers, Deno, Cloudflare Workers) breaks portability; use the standard `queueMicrotask()` when microtask timing is desired."
+      ],
+      "whenToUse": "Use `setImmediate` to yield to I/O between batch chunks, `queueMicrotask` (or `process.nextTick` in Node-only code) for one-shot async deferral after synchronous setup, and `setTimeout` only when you actually want a real time delay.",
+      "whenNotToUse": "Never use `process.nextTick` for recursive loops or CPU slicing, and avoid relying on `setTimeout(fn, 0)` for ordering guarantees when `setImmediate` or explicit Promises express intent clearly.",
+      "relatedTerms": [
+        {
+          "label": "The Unpredictable Zalgo Anti-Pattern (Sync/Async Mixing)",
+          "href": "#nodejs-patterns-005",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "libuv Event Loop Phases (Timers, Poll, Check, Close)",
+          "href": "#nodejs-patterns-061",
+          "relation": "Next"
+        },
+        {
+          "label": "Microtask Queue Starvation (nextTick & Promise Recursion Trap)",
+          "href": "#nodejs-patterns-062",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 17,
+      "id": "nodejs-patterns-017",
+      "term": "Top-Level Await & Async Module Graph Initialization",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Normally, `await` only works inside an `async` function. In ECMAScript Modules (ESM), Top-Level Await lets you write `await` right at the top of a file—so a module can finish fetching secrets or connecting to a database before any file that imports it starts running its own code. Every importing module automatically waits for that async dependency to settle.",
+      "underTheHood": "When V8 parses an ESM module containing Top-Level Await, it marks that module's evaluation record as asynchronous (`[[HasTLA]] = true`). During the Evaluation phase, the module returns a Promise; any parent module importing it suspends its own evaluation until all async child modules settle, while sibling branches of the module graph without a dependency edge evaluate concurrently. Because CommonJS `require()` is strictly synchronous, `require()` cannot load an ESM graph containing Top-Level Await and throws `ERR_REQUIRE_ASYNC_MODULE` even in Node.js 22+.",
+      "exampleLabel": "Node.js",
+      "example": "// db-client.mjs — Initializes asynchronously before importers execute\nimport { readFile } from 'node:fs/promises';\n\nconst rawConfig = await readFile('./db.config.json', 'utf8');\nconst config = JSON.parse(rawConfig);\n\n// Exported binding is guaranteed ready when app.mjs starts running\nexport const dbConfig = Object.freeze({\n  host: config.host,\n  port: config.port,\n});\n\nconsole.log(`DB config loaded for ${dbConfig.host}:${dbConfig.port}`);",
+      "productionUseCase": "CLI tools, serverless Lambda cold-start handlers, and ESM microservices use Top-Level Await in bootstrap modules to load AWS Secrets Manager credentials, WebAssembly binaries, or TLS certificates before wiring routes and binding the HTTP server.",
+      "pitfalls": [
+        "Putting slow network calls in Top-Level Await inside shared utility modules delays application startup, blocks unit tests that import that file, and makes failure retry logic impossible during module evaluation.",
+        "Creating a circular dependency involving a module with Top-Level Await can silently deadlock module evaluation permanently, leaving the process exiting with code 13 (unsettled top-level await).",
+        "Breaking CommonJS consumers: adding Top-Level Await to a published ESM package prevents Node.js 22+ CJS callers from loading it via `require(esm)`."
+      ],
+      "whenToUse": "Use Top-Level Await sparingly in application entrypoints, CLI scripts, or one-time bootstrap modules (like loading static Wasm or local config) where failing fast before startup is desired.",
+      "whenNotToUse": "Avoid Top-Level Await in reusable library modules, database connection pools that need retry/timeout control, or files imported by unit tests; prefer explicit async factory functions (`await createDbPool()`).",
+      "relatedTerms": [
+        {
+          "label": "ECMAScript Modules (ESM), Live Bindings & Static Analysis",
+          "href": "#nodejs-patterns-007",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Lazy Code Splitting with Dynamic import()",
+          "href": "#nodejs-patterns-018",
+          "relation": "Next"
+        },
+        {
+          "label": "Async Initialization Queue (Pre-Ready Buffering State Proxy)",
+          "href": "#nodejs-patterns-040",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 18,
+      "id": "nodejs-patterns-018",
+      "term": "Lazy Code Splitting with Dynamic import()",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Static `import` statements at the top of a file are like packing your winter coat, scuba gear, and formal suit for a quick trip to the grocery store—you pay the weight upfront even if you never use them. Dynamic `import('./module.js')` is a function-like expression that loads a module on demand, returning a Promise only when your code actually reaches that branch.",
+      "underTheHood": "Unlike static `import` declarations, dynamic `import(specifier)` is evaluated at runtime, works in both CommonJS and ESM files, and accepts computed string expressions. When called, Node.js resolves the specifier asynchronously through the ESM loader, parses and evaluates the target module (caching the resulting Module Namespace Object by resolved URL), and resolves the returned Promise with that namespace object (`{ default, ...namedExports }`). Because unvisited modules are never parsed or compiled by V8, cold-start latency and baseline RSS memory drop substantially.",
+      "exampleLabel": "Node.js",
+      "example": "// Load heavy export formatters only when a user requests that format\nconst FORMATTERS = {\n  pdf: () => import('./formatters/pdf.mjs'),\n  xlsx: () => import('./formatters/xlsx.mjs'),\n};\n\nexport async function exportReport(format, data) {\n  const loader = FORMATTERS[format];\n  if (!loader) throw new Error(`Unsupported format: ${format}`);\n\n  // Module is parsed and cached on first request for this format\n  const { render } = await loader();\n  return render(data);\n}",
+      "productionUseCase": "Multi-command Node.js CLIs (like build tools and deployment runners), serverless functions with rarely used PDF/Excel exporters, and CommonJS apps loading ESM-only npm packages use dynamic `import()` to slash startup time and memory footprint.",
+      "pitfalls": [
+        "Passing unsanitized user input directly into `import(userInput)` creates a critical arbitrary code execution / path-traversal vulnerability; always map user input through a strict allowlist.",
+        "Forgetting that dynamic `import()` returns a Module Namespace Object where default exports live under `.default` (`const { default: fn } = await import(...)`) causes runtime `TypeError` failures.",
+        "Triggering a heavy dynamic `import()` on the very first live user request in latency-sensitive APIs causes a cold-latency spike while V8 parses and compiles the module tree."
+      ],
+      "whenToUse": "Use dynamic `import()` for optional plugins, heavy rarely-used subcommands in CLIs, conditional platform-specific adapters, or loading ESM-only packages from a CommonJS codebase.",
+      "whenNotToUse": "Avoid dynamic `import()` for core modules needed on every request; static top-level imports validate paths at startup, enable full static analysis, and avoid first-request compilation spikes.",
+      "relatedTerms": [
+        {
+          "label": "Top-Level Await & Async Module Graph Initialization",
+          "href": "#nodejs-patterns-017",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Strategy Pattern (Pluggable Algorithms: Auth, Pricing, Compression)",
+          "href": "#nodejs-patterns-041",
+          "relation": "Next"
+        },
+        {
+          "label": "ECMAScript Modules (ESM), Live Bindings & Static Analysis",
+          "href": "#nodejs-patterns-007",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 19,
+      "id": "nodejs-patterns-019",
+      "term": "Error Classification: Operational Errors vs. Programmer Bugs",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Not all errors deserve the same reaction. An operational error is an expected real-world hiccup—like a customer entering an invalid email, a database timing out, or a network cable getting unplugged—and your server should handle it gracefully and stay alive. A programmer bug is a broken assumption in your own code—like reading `.id` on `undefined`—where the process state may now be corrupted, so the safest move is to log it, crash cleanly, and let your orchestrator restart a fresh instance.",
+      "underTheHood": "Node.js runs all requests inside a single shared V8 heap and Event Loop. Operational errors are typically represented by custom `Error` subclasses tagged with `isOperational: true`, an HTTP/domain code, and an underlying `cause`, allowing centralized middleware to map them to safe 4xx/5xx responses or retries. Programmer bugs surface as unexpected `TypeError`/`ReferenceError` exceptions, `uncaughtException`, or `unhandledRejection`; continuing to serve traffic after an `uncaughtException` is explicitly discouraged by Node.js docs because in-flight closures, locks, and streams may be left in half-mutated states.",
+      "exampleLabel": "Node.js",
+      "example": "export class AppError extends Error {\n  constructor(message, { code, statusCode = 500, isOperational = true, cause } = {}) {\n    super(message, { cause });\n    this.name = 'AppError';\n    this.code = code;\n    this.statusCode = statusCode;\n    this.isOperational = isOperational;\n  }\n}\n\nexport function isTrustedError(err) {\n  return err instanceof AppError && err.isOperational === true;\n}\n\n// Usage: operational errors return structured responses; unknown bugs trigger graceful exit\nconst notFound = new AppError('Order not found', { code: 'ORDER_404', statusCode: 404 });",
+      "productionUseCase": "Production Node.js APIs route every `isOperational: true` error through a centralized error handler that returns sanitized JSON without restarting the process, while any untrusted exception triggers a structured fatal log, stops accepting new connections, and exits with code 1 so Docker or Kubernetes replaces the container.",
+      "pitfalls": [
+        "Swallowing `process.on('uncaughtException', () => {})` to 'keep the server up' leaves leaked sockets, corrupted in-memory caches, and silent zombie processes that degrade over hours.",
+        "Exposing raw internal error messages or stack traces (like SQL syntax or file paths) to HTTP clients leaks sensitive infrastructure details; map operational errors to explicit public error codes.",
+        "Treating programmer bugs (like a missing required dependency or invalid regex) as retryable operational errors causes infinite retry loops that amplify incidents."
+      ],
+      "whenToUse": "Establish an explicit `AppError` hierarchy distinguishing operational errors from programmer bugs at the start of every production Node.js service and background worker.",
+      "whenNotToUse": "Do not crash the entire process for recoverable operational failures such as malformed user payloads, expired JWTs, or transient downstream 503 responses—handle or retry those locally.",
+      "relatedTerms": [
+        {
+          "label": "Async/Await Syntax & Error Propagation Mechanics",
+          "href": "#nodejs-patterns-011",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Unhandled Promise Rejections & Crash-Only Recovery Policy",
+          "href": "#nodejs-patterns-078",
+          "relation": "Next"
+        },
+        {
+          "label": "PID 1 Signal Handling, SIGTERM Traps & Graceful Shutdown",
+          "href": "docker.html#docker-048",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 20,
+      "id": "nodejs-patterns-020",
+      "term": "Fail-Fast Environment & Schema Configuration Pattern",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Imagine a pilot checking fuel gauges and instruments before takeoff instead of discovering an empty tank at 30,000 feet. The Fail-Fast Configuration pattern reads, parses, and validates every required environment variable (database URL, port, API keys) at process startup. If anything is missing or malformed, the app prints a clear error and exits immediately—before it ever claims to be healthy or serves a single request.",
+      "underTheHood": "`process.env` in Node.js is a proxy over the OS environment where every value is either a `string` or `undefined` (so `process.env.DEBUG = 'false'` is truthy!). Scattering raw `process.env.FOO` lookups across business modules delays misconfiguration failures until a rarely hit code path executes hours after deployment. Parsing `process.env` once at bootstrap through a strict schema validator, coercing types (`PORT` to integer, booleans explicitly), and exporting an `Object.freeze()`d config object eliminates runtime type surprises and ensures Kubernetes/Docker readiness probes catch broken deploys immediately.",
+      "exampleLabel": "Node.js",
+      "example": "// config.mjs — Validate, coerce, and freeze env vars at startup\nfunction requireEnv(name) {\n  const value = process.env[name];\n  if (!value || !value.trim()) {\n    throw new Error(`Missing required environment variable: ${name}`);\n  }\n  return value.trim();\n}\n\nconst port = Number.parseInt(process.env.PORT ?? '3000', 10);\nif (!Number.isInteger(port) || port < 1 || port > 65535) {\n  throw new Error(`Invalid PORT value: ${process.env.PORT}`);\n}\n\nexport const config = Object.freeze({\n  nodeEnv: process.env.NODE_ENV ?? 'development',\n  port,\n  databaseUrl: requireEnv('DATABASE_URL'),\n});",
+      "productionUseCase": "During CI/CD rolling deployments, a microservice missing a newly added `STRIPE_WEBHOOK_SECRET` crashes within 100ms on boot with an actionable error message, causing the orchestrator to halt the rollout automatically instead of routing live customer checkouts to broken pods.",
+      "pitfalls": [
+        "Evaluating `Boolean(process.env.ENABLE_CACHE)` treats the string `'false'` or `'0'` as `true` because any non-empty string is truthy in JavaScript; parse booleans explicitly against `'true'`/`'1'`.",
+        "Logging the entire validated `config` object on startup leaks database passwords, JWT secrets, and third-party API keys into centralized log aggregators.",
+        "Reading `process.env` directly inside deep domain modules makes unit testing brittle because tests must mutate global `process.env` state instead of injecting a plain config object."
+      ],
+      "whenToUse": "Use fail-fast schema-validated configuration in every production backend service, worker, and CLI so invalid deployments fail loudly at boot rather than silently at runtime.",
+      "whenNotToUse": "Do not freeze configuration values that must change dynamically without restarts (like live feature flags or dynamic rate limits); fetch those from a runtime config store or flag service instead.",
+      "relatedTerms": [
+        {
+          "label": "Error Classification: Operational Errors vs. Programmer Bugs",
+          "href": "#nodejs-patterns-019",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Build-Time vs. Runtime Configuration: ARG vs. ENV",
+          "href": "docker.html#docker-011",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Ignoring Generated & Secret Files (.gitignore Precedence & Negation)",
+          "href": "git.html#git-012",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
