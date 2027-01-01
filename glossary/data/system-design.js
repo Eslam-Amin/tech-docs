@@ -2942,6 +2942,366 @@ window.GLOSSARY_TRACKS["system-design"] = {
           "relation": "Next"
         }
       ]
+    },
+    {
+      "index": 81,
+      "id": "system-design-081",
+      "term": "CAP Theorem (Consistency vs. Availability Under Network Partition)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "CAP is not a static architectural menu where you pick two of three letters forever; it is a narrow runtime constraint that activates only when a network partition splits a replicated data store. During a partition, each isolated side must decide whether to reject writes and linearizable reads to preserve a single global history (CP) or keep serving requests using potentially diverging local state (AP). Because physical networks drop packets, experience asymmetric switch failures, and suffer GC pauses that look identical to partitions, partition tolerance is mandatory rather than optional.",
+      "underTheHood": "Formally proven by Gilbert and Lynch (2002), CAP defines Consistency strictly as linearizability (every read returns the most recent completed write or a later one in real-time order) and Availability strictly as total availability (every request received by a non-failing node must return a non-error response, without timing out). When nodes A and B cannot exchange messages over a partitioned link, a write accepted by A cannot be propagated to B before B answers a concurrent read. If B serves its stale local value, linearizability is violated (AP); if B returns an error or refuses to commit without a majority quorum, total availability is violated (CP). Crucially, a system can be both linearizable and available when the network is healthy, and real systems make per-operation rather than global binary choices.",
+      "exampleLabel": "Architecture",
+      "example": "// Network Partition Splits 3-Node Cluster: [Node A] |---X---| [Node B, Node C]\n// Initial state: key \"balance\" = 100 across all nodes\n\nClient 1 -> Node A: WRITE balance = 150\n// CP Behavior (e.g., Raft/etcd):\n// Node A cannot reach quorum (needs 2/3 ACKs) -> rejects write (503 / Timeout)\n// Node B & C hold majority quorum (2/3) -> remain linearizable and writable\n\n// AP Behavior (e.g., Dynamo-style / Cassandra with CL=ONE):\n// Node A accepts WRITE balance = 150 locally -> returns 200 OK\nClient 2 -> Node B: READ balance\n// Node B cannot see Node A -> returns stale value 100 (200 OK)\n// Post-heal: Anti-entropy reconciles {150, 100} via LWW or conflict vector",
+      "productionUseCase": "Financial ledger systems and Kubernetes control planes (backed by etcd) operate as CP during partitions because serving two diverging views of account balances or pod ownership causes double-spends and split-brain corruption. Conversely, Amazon's original Dynamo shopping cart and DNS edge caches operate as AP during partitions, accepting stale reads or divergent cart writes that are merged later so checkout revenue is never halted by an inter-AZ link flap.",
+      "pitfalls": [
+        "Mislabeling 'CA' databases: Single-node RDBMS instances or synchronous clusters are often called CA, but when a network partition isolates a replica or the primary, they must still either stall writes (CP) or diverge (AP); CA only describes behavior when no partition occurs.",
+        "Confusing CAP Availability with SLA Uptime: A CP system with 3 or 5 replicas across availability zones can still achieve 99.99% practical availability because the majority partition keeps serving traffic while only the minority isolated node rejects requests.",
+        "Ignoring asymmetric partitions and gray failures: A node may remain reachable by clients while losing peer-to-peer cluster connectivity; without strict leader lease expiry or quorum checks, an isolated leader can continue serving stale reads under the illusion of CP safety."
+      ],
+      "whenToUse": "Apply CAP analysis during stateful architecture reviews whenever a single logical data item is replicated across independent failure domains (AZs or regions) and you must explicitly define minority-partition behavior for reads and writes.",
+      "whenNotToUse": "Do not use CAP alone to evaluate normal-operation latency trade-offs, multi-key ACID transactions, or weak consistency anomalies; CAP says nothing about latency when the network is healthy (use PACELC) or multi-object serializability.",
+      "relatedTerms": [
+        {
+          "label": "PACELC Theorem (Latency vs. Consistency in Normal Operation)",
+          "href": "#system-design-082",
+          "relation": "Next"
+        },
+        {
+          "label": "Split-Brain Syndrome, Quorum Loss & Fencing Tokens",
+          "href": "#system-design-076",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Leaderless Replication & Tunable Quorums (W + R > N)",
+          "href": "#system-design-072",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 82,
+      "id": "system-design-082",
+      "term": "PACELC Theorem (Latency vs. Consistency in Normal Operation)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "While CAP only describes rare network partition emergencies, PACELC captures the trade-off you pay on every single request during normal, healthy operation: if there is a Partition (P), choose between Availability (A) and Consistency (C); Else (E), when the network is healthy, choose between lower Latency (L) and stronger Consistency (C). Even with zero packet loss, achieving strong consistency requires synchronous cross-node round trips bounded by the speed of light, whereas low-latency local reads inevitably risk serving stale data.",
+      "underTheHood": "Proposed by Daniel Abadi (2012), PACELC classifies distributed databases along two independent axes: partition behavior (PA vs. PC) and steady-state replication behavior (EL vs. EC). In a PC/EC system like Google Spanner, CockroachDB, or HBase, writes must wait for synchronous consensus replication across replicas (often spanning AZs or continents, adding 1-100+ ms RTT) before acknowledging the client. In a PA/EL system like Cassandra or DynamoDB (default eventual reads), a coordinator can return immediately from a local replica or quorum in the same region, minimizing p99 latency at the cost of replication lag. Hybrid PA/EC systems like MongoDB (with majority write concern and readConcern majority) or PC/EL systems like PNUTS (Yahoo's asynchronous primary-copy store) prove that the P-branch and E-branch are decoupled engineering choices.",
+      "exampleLabel": "Architecture",
+      "example": "// PACELC Classification Matrix for Production Data Stores\n// Format: P(Partition choice: A|C) / E(Else normal-op choice: L|C)\n\nStore            | Class  | Partition Mode            | Normal-Op Trade-off\n-----------------+--------+---------------------------+------------------------------------\nSpanner / etcd   | PC/EC  | Minority rejects writes   | Wait for quorum RTT (high C, +lat)\nDynamoDB (def.)  | PA/EL  | Local writes/reads serve  | Async/local reads (low lat, stale)\nCassandra (ONE)  | PA/EL  | Sloppy quorum / local R/W | Minimal RTT, eventual anti-entropy\nMongoDB (maj.)   | PC/EC  | Step-down without quorum  | Wait for majority oplog ACK\nPNUTS (Yahoo)    | PC/EL  | Record master owns writes | Async timeline reads (low latency)\n\n// Tuning Cassandra per-query shifts E-axis dynamically:\n// CL=LOCAL_ONE -> EL (1ms) | CL=EACH_QUORUM -> EC (cross-region RTT)",
+      "productionUseCase": "Global e-commerce platforms split their data plane along the PACELC E-axis: product catalog descriptions and user session preferences run on PA/EL stores (such as DynamoDB Global Tables or local read replicas) to keep page-render p99 under 20 ms worldwide, while inventory deduction and payment capture run on PC/EC consensus stores (such as Spanner or CockroachDB) where an extra 40-80 ms of synchronous replication latency is acceptable to prevent overselling.",
+      "pitfalls": [
+        "Assuming a database has a single fixed PACELC class: Modern stores like DynamoDB, Cosmos DB, and Cassandra allow per-request consistency overrides, meaning one endpoint can behave as EL while another behaves as EC on the same cluster.",
+        "Underestimating cross-region speed-of-light latency in PC/EC designs: A synchronous consensus write between US-East and EU-West incurs a minimum ~75 ms physical RTT floor regardless of CPU speed, which destroys throughput for chatty transactions doing 10 sequential queries.",
+        "Choosing PA/EL without building application-level staleness handling: Users who update their profile and immediately refresh a page served by an EL local replica will see their old data unless you add session-pinned routing or read-your-own-writes tokens."
+      ],
+      "whenToUse": "Use PACELC when selecting or configuring multi-AZ and multi-region databases so engineers explicitly budget the steady-state RTT cost of strong consistency against the application complexity of eventual consistency.",
+      "whenNotToUse": "Do not invoke PACELC for single-region, single-primary databases without read replicas where all reads and writes hit the same node and cross-node replication latency does not exist.",
+      "relatedTerms": [
+        {
+          "label": "CAP Theorem (Consistency vs. Availability Under Network Partition)",
+          "href": "#system-design-081",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Consistency Models: Linearizability vs. Serializability vs. Causal Consistency",
+          "href": "#system-design-083",
+          "relation": "Next"
+        },
+        {
+          "label": "Multi-Region Topologies: Active-Passive vs. Active-Active",
+          "href": "#system-design-094",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 83,
+      "id": "system-design-083",
+      "term": "Consistency Models: Linearizability vs. Serializability vs. Causal Consistency",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Distributed consistency is not a single dial from weak to strong; it consists of distinct guarantees over different scopes. Linearizability is a single-object recency guarantee: once a write completes, every subsequent read anywhere sees that value or a newer one as if only one copy existed. Serializability is a multi-object transaction guarantee: concurrent transactions produce the same final state as some sequential execution, even if that order does not match real-time wall-clock order. Causal consistency sits in between as the strongest model achievable with high availability during partitions, preserving cause-and-effect order while allowing unrelated events to be observed in different orders.",
+      "underTheHood": "Linearizability (strong consistency) requires a total real-time order over single-register operations, meaning every read must check with a leader or quorum (or hold a valid time-bounded lease) to avoid returning stale state. Serializability (implemented via 2PL or Serializable Snapshot Isolation) constrains multi-key transactions so no cyclic dependency graph exists, yet a purely serializable system can still return stale reads if an entire read-only transaction is serialized in the past. Combining both yields Strict Serializability (external consistency, as in Google Spanner), where transaction commit order matches real-time precedence. Causal consistency tracks happens-before dependencies using vector clocks or version vectors (Lamport's partial order), ensuring that if a reply depends on a post, no replica displays the reply before the post, without requiring cross-region synchronous coordination for concurrent independent writes.",
+      "exampleLabel": "Architecture",
+      "example": "// Comparing Consistency Guarantees on Concurrent Operations\n// Timeline: T1 writes X=1 (ends at t=10ms), T2 writes Y=1 (starts at t=12ms)\n\n// 1. Linearizable (Single Object, Real-Time Recency):\n//    Read(X) at t=11ms MUST return 1 (cannot return stale 0)\n\n// 2. Serializable (Multi-Object, Any Valid Sequential Order):\n//    Valid order could be [T2, T1] even though T1 finished before T2 started!\n//    Prevents write skew across X and Y, but does NOT guarantee real-time recency.\n\n// 3. Strict Serializability = Linearizability + Serializability:\n//    Order MUST be [T1, T2] because T1 completed before T2 began.\n\n// 4. Causal Consistency (Partial Order on Dependencies):\n//    Post(A) -> Reply(B): Every node sees A before B.\n//    Unrelated Post(C): Node 1 may see [A, B, C], Node 2 may see [C, A, B].",
+      "productionUseCase": "Social feeds and collaborative comment threads use causal consistency (e.g., Meta's TAO with causal context tokens or MongoDB causal sessions) so users never see an answer before the question while still enjoying single-digit millisecond local reads. Meanwhile, cloud IAM control planes and financial transfer ledgers require strict serializability (CockroachDB or Spanner) so a revoked permission or debited balance takes effect globally and atomically across all related records.",
+      "pitfalls": [
+        "Conflating Snapshot Isolation with Serializability: Many engineers assume PostgreSQL REPEATABLE READ or Oracle SERIALIZABLE prevents all anomalies, when in fact Snapshot Isolation permits write skew across two rows unless true Serializable Snapshot Isolation (SSI) or locking is enabled.",
+        "Assuming linearizability protects multi-key invariants: A linearizable key-value store like etcd guarantees fresh reads on individual keys, but without multi-key transactions (Txn compare-and-swap), concurrent read-modify-write loops across two keys will still lose updates.",
+        "Forgetting out-of-band causality: Causal consistency only tracks dependencies observed inside the database; if User A tells User B over Slack that a record was updated, User B's client lacks the causal token and may still read stale data unless linearizability is used."
+      ],
+      "whenToUse": "Choose linearizability for locks, leader election, and single-key uniqueness; choose strict serializability for multi-row financial or inventory invariants; choose causal consistency for globally distributed user-facing feeds and messaging where availability and low latency matter most.",
+      "whenNotToUse": "Avoid paying for strict serializability on append-only analytics, telemetry counters, or independent user preferences where monotonic reads or eventual consistency suffice at a fraction of the coordination cost.",
+      "relatedTerms": [
+        {
+          "label": "SQL Isolation Levels (Read Uncommitted, Read Committed, Repeatable Read, Serializable)",
+          "href": "#system-design-066",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Logical Clocks: Lamport Timestamps & Vector Clocks",
+          "href": "#system-design-075",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Consensus Algorithms: Raft & Paxos (Leader Election & Log Replication)",
+          "href": "#system-design-084",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 84,
+      "id": "system-design-084",
+      "term": "Consensus Algorithms: Raft & Paxos (Leader Election & Log Replication)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Consensus solves the core problem of replicated state machines: getting an odd-numbered group of unreliable nodes to agree on the exact same ordered sequence of commands despite crashes, message drops, and network delays. Both Raft and Multi-Paxos elect a single leader to serialize incoming writes into a replicated log, committing an entry only after a strict majority quorum (floor(N/2) + 1) persists it to disk. Because any two majorities in an N-node cluster overlap by at least one node, a newly elected leader is guaranteed to discover every previously committed entry.",
+      "underTheHood": "Raft decomposes consensus into three mechanisms: Leader Election, Log Replication, and Safety. Time is divided into monotonically increasing logical terms. If a follower's randomized election timeout (e.g., 150-300 ms) expires without receiving an AppendEntries heartbeat, it increments its term, transitions to Candidate, votes for itself, and sends RequestVote RPCs containing its lastLogIndex and lastLogTerm. Followers grant at most one vote per term and only if the candidate's log is at least as up-to-date as their own (higher lastLogTerm, or same term and >= lastLogIndex). Once elected, the leader appends client commands to its local log, fsyncs, and replicates them via AppendEntries; once a majority ACKs, the leader advances commitIndex and applies the entry to its state machine. Multi-Paxos achieves the same replicated log using Prepare/Promise (Phase 1) to establish a leader ballot and Accept/Accepted (Phase 2) for each log slot, differing primarily in allowing out-of-order slot commits and non-contiguous log gaps that must be filled on leader failover.",
+      "exampleLabel": "Architecture",
+      "example": "// Raft Log Replication & Commit Flow (3-Node Cluster, Term 4, Quorum = 2)\n// Nodes: Leader L (log idx 10), Follower F1 (idx 10), Follower F2 (idx 10)\n\n1. Client -> L: SET x = 42\n2. L appends {term: 4, idx: 11, cmd: \"SET x=42\"} to local WAL & fsync()\n3. L -> F1, F2: AppendEntries(term=4, prevIdx=10, prevTerm=4, entries=[#11], leaderCommit=10)\n4. F1 verifies (log[10].term == 4) -> appends #11 -> fsync() -> ACK(success=true)\n5. [F2 is slow or partitioned — no ACK yet]\n6. L counts ACKs: {L, F1} = 2/3 >= Quorum -> advances commitIndex = 11\n7. L applies #11 to state machine -> returns OK to Client\n8. Next heartbeat carries leaderCommit=11 -> F1 applies #11 to state machine\n// Safety: If L crashes, any new leader must win a vote from F1 (which has #11)",
+      "productionUseCase": "Raft powers the core metadata and storage layers of etcd (Kubernetes cluster state), CockroachDB (multi-Raft ranges where each 64-512 MB shard runs its own Raft group), TiKV, and Kafka KRaft (replacing ZooKeeper). Multi-Paxos and its variants power Google Spanner, Chubby, and Apache Cassandra's Lightweight Transactions (LWT).",
+      "pitfalls": [
+        "Deploying an even number of voting nodes (e.g., 2 or 4): A 4-node cluster still requires a majority of 3, so it tolerates only 1 failure—identical to a 3-node cluster—while increasing write quorum latency and split-vote probability.",
+        "Disruptive elections from partitioned nodes without Pre-Vote: A partitioned follower repeatedly times out and increments its term to 500; when it reconnects, its higher term forces the healthy leader to step down immediately, causing an avoidable outage unless Raft's Pre-Vote extension is enabled.",
+        "Serving linearizable reads from the leader without ReadIndex or lease verification: A deposed leader that hasn't yet heard about a new term can answer reads with stale data unless it confirms leadership with a quorum heartbeat (ReadIndex) before responding."
+      ],
+      "whenToUse": "Use Raft or Paxos consensus for small-to-medium strongly consistent metadata clusters, distributed lock managers, shard-level storage replication (Multi-Raft), and configuration stores where correctness under failure is non-negotiable.",
+      "whenNotToUse": "Do not put high-volume stateless data or large blobs into a single Raft group, and do not expand a single Raft group beyond 5-7 voting nodes, because leader fan-out and quorum fsync latency degrade sharply with voter count.",
+      "relatedTerms": [
+        {
+          "label": "Consistency Models: Linearizability vs. Serializability vs. Causal Consistency",
+          "href": "#system-design-083",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Distributed Coordination Services (etcd / ZooKeeper) & Lease Mechanics",
+          "href": "#system-design-085",
+          "relation": "Next"
+        },
+        {
+          "label": "Split-Brain Syndrome, Quorum Loss & Fencing Tokens",
+          "href": "#system-design-076",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 85,
+      "id": "system-design-085",
+      "term": "Distributed Coordination Services (etcd / ZooKeeper) & Lease Mechanics",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Rather than forcing every application team to implement Raft or Paxos from scratch, distributed systems outsource critical coordination—leader election, cluster membership, service discovery, and dynamic configuration—to a dedicated consensus-backed kernel like etcd or ZooKeeper. These services expose a small hierarchical key-value namespace augmented with two superpowers: Watches (push notifications on key mutations) and Leases / Ephemeral Nodes (keys automatically deleted when a client fails to renew its heartbeat within a TTL).",
+      "underTheHood": "etcd stores keys in a multi-version B+tree backed by BoltDB (MVCC) replicated via Raft, assigning every write a cluster-wide monotonic 64-bit revision number. Clients attach keys to a Lease with a TTL (e.g., 15 seconds) and periodically send KeepAlive RPCs to the Raft leader; if the client crashes or is partitioned past the TTL, the leader commits a lease-revocation entry through Raft, atomically deleting all attached keys and triggering gRPC Watch streams for all subscribers. ZooKeeper uses ZAB (ZooKeeper Atomic Broadcast, a primary-backup consensus protocol) to maintain an in-memory tree of znodes, supporting Ephemeral Sequential znodes where ZooKeeper appends a monotonic 10-digit counter (e.g., /election/node-0000000042) so candidates only watch the single predecessor znode, preventing thundering-herd wakeups on leader death.",
+      "exampleLabel": "Architecture",
+      "example": "// Leader Election with etcd Lease + Atomic Txn (Compare-and-Swap)\n// 1. Worker requests a 15s Lease from etcd -> receives LeaseID = 0x7587\n// 2. Background goroutine sends KeepAlive every 5s to renew Lease 0x7587\n\nTXN:\n  IF:   CreateRevision(\"/services/billing/leader\") == 0   // Key does not exist\n  THEN: PUT(\"/services/billing/leader\", \"worker-a\", lease=0x7587)\n  ELSE: GET(\"/services/billing/leader\")                  // Learn current leader\n\n// 3. Losers open a gRPC Watch on \"/services/billing/leader\" (from returned Rev)\n// 4. If worker-a crashes, Lease 0x7587 expires after 15s:\n//    etcd deletes key -> Watch fires DELETE event -> next worker runs TXN",
+      "productionUseCase": "Kubernetes relies on etcd as its sole source of truth for pods, endpoints, leader-election leases (coordination.k8s.io/v1 Lease objects for kube-controller-manager and kube-scheduler), and RBAC policies. Historically, Apache Kafka, HBase, and ClickHouse relied on ZooKeeper ephemeral znodes for broker registration and controller election before systems like Kafka (KRaft) and ClickHouse (Keeper) embedded Raft directly to eliminate the external operational dependency.",
+      "pitfalls": [
+        "Using etcd or ZooKeeper as a general-purpose application database or high-churn queue: Because every mutation passes through a single Raft/ZAB leader and full fsync, storing megabytes of payload data or high-write telemetry causes compaction storms and destabilizes the entire control plane.",
+        "Setting lease TTLs too aggressively (e.g., 1-2 seconds): Brief GC pauses, noisy disk fsync spikes, or transient network jitter will trigger false-positive lease expirations, causing rapid leader flapping and cascading cluster failovers.",
+        "Triggering Watch herd storms on a single key: If 500 workers watch the exact same leader key and all simultaneously issue election writes upon a DELETE event, they can saturate etcd; use ordered ephemeral-sequential keys (watch only predecessor) or jittered backoff."
+      ],
+      "whenToUse": "Use etcd or ZooKeeper for low-volume, high-value control-plane state: leader election, cluster topology metadata, distributed configuration, and lease-backed ownership tokens.",
+      "whenNotToUse": "Do not use etcd/ZooKeeper for large payloads (>1 MB), high-throughput transactional workloads (>10k writes/sec), or wide-area multi-region deployments where cross-continent Raft quorums stall all control-plane writes.",
+      "relatedTerms": [
+        {
+          "label": "Consensus Algorithms: Raft & Paxos (Leader Election & Log Replication)",
+          "href": "#system-design-084",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Distributed Locks: Safety vs. Efficiency & Fencing Token Verification",
+          "href": "#system-design-086",
+          "relation": "Next"
+        },
+        {
+          "label": "Service Discovery & Service Mesh (Sidecar Proxies vs. Proxyless)",
+          "href": "#system-design-059",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 86,
+      "id": "system-design-086",
+      "term": "Distributed Locks: Safety vs. Efficiency & Fencing Token Verification",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Distributed locks serve two fundamentally different goals: efficiency (avoiding duplicate expensive work, where an occasional overlap only wastes CPU) and correctness/safety (preventing concurrent writes from corrupting shared state). A time-bounded lease alone can never guarantee safety because a client can freeze during a stop-the-world GC pause or network delay right after acquiring the lock, letting its lease expire while another client acquires the lock, and then wake up to overwrite the second client's data. True correctness requires a monotonically increasing fencing token issued by the lock service and verified by the downstream storage engine on every write.",
+      "underTheHood": "Martin Kleppmann's analysis of Redlock highlights why clock-dependent locks on asynchronous networks fail under process pauses. Even if a lock service itself is linearizable (like etcd or ZooKeeper), the communication channel between the client and the downstream resource (S3, PostgreSQL, or a payment gateway) is asynchronous. When Client 1 acquires a lock, the consensus service returns a strictly monotonic fencing token (e.g., etcd's 64-bit ModRevision = 33). Client 1 pauses for 20 seconds; its 10-second lease expires. Client 2 acquires the lock with token 34 and writes to the storage server, which records highest_seen_token = 34. When Client 1 resumes and sends its delayed write carrying token 33, the storage server checks `33 < 34` and rejects the stale write atomically, preserving mutual exclusion end-to-end.",
+      "exampleLabel": "Architecture",
+      "example": "// Fencing Token Flow Preventing Zombie-Client Corruption\n// Storage Engine maintains: row.last_fence_token (initially 32)\n\nClient 1 -> LockService(etcd): AcquireLock(\"invoice-99\") -> OK (token=33, TTL=10s)\n// [Client 1 hits a 15s Stop-The-World GC pause; lease expires at t=10s]\n\nClient 2 -> LockService(etcd): AcquireLock(\"invoice-99\") -> OK (token=34, TTL=10s)\nClient 2 -> StorageDB: UPDATE invoices SET status='PAID', fence=34\n                       WHERE id=99 AND fence < 34;  // 32 < 34 -> 1 row updated\n\n// [Client 1 wakes up at t=15s, unaware its lease expired]\nClient 1 -> StorageDB: UPDATE invoices SET status='VOID', fence=33\n                       WHERE id=99 AND fence < 33;  // 34 < 33 is FALSE -> 0 rows!\n// Stale zombie write is safely rejected at the storage boundary.",
+      "productionUseCase": "Google's Chubby lock service issues 64-bit sequencers (fencing tokens) that Bigtable tablet servers and GFS chunkservers validate before mutating files, ensuring a paused former tablet master cannot corrupt SSTables owned by a newly elected master. Similarly, distributed SQL databases attach Raft term numbers as fencing tokens to storage writes so deposed leaders are immediately rejected.",
+      "pitfalls": [
+        "Using single-instance Redis SET NX EX or Redlock for strict correctness without fencing: Redis replication is asynchronous (a failover can lose a newly acquired lock, letting two clients hold it simultaneously) and Redlock relies on bounded wall-clock drift, which NTP jumps can violate.",
+        "Acquiring a fencing token from etcd but never checking it in the target database: A fencing token does nothing unless the downstream resource enforces a monotonic compare-and-set (`WHERE fence_token < :incoming_token`) atomically with the mutation.",
+        "Releasing a lock with a blind `DEL key` instead of checking ownership: If Client 1's lease expired and Client 2 now owns the key, a blind `DEL` by Client 1 deletes Client 2's active lock; always use an atomic compare-and-delete (Lua script or etcd Txn) checking the unique owner ID."
+      ],
+      "whenToUse": "Use lightweight Redis locks only for efficiency (deduplicating cache rebuilds or cron jobs where occasional overlap is harmless). Use consensus-backed locks (etcd/ZooKeeper) paired with storage-enforced fencing tokens whenever concurrent execution would corrupt data or double-charge users.",
+      "whenNotToUse": "Avoid external distributed locks altogether if the target database already supports atomic conditional updates, optimistic concurrency control (version columns), or `SELECT ... FOR UPDATE SKIP LOCKED` within a single database instance.",
+      "relatedTerms": [
+        {
+          "label": "Distributed Coordination Services (etcd / ZooKeeper) & Lease Mechanics",
+          "href": "#system-design-085",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Distributed Locks, Redlock Trade-offs & Fencing Tokens",
+          "href": "nodejs-patterns.html#nodejs-patterns-095",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Two-Phase Commit (2PC) & Coordinator Blocking Vulnerabilities",
+          "href": "#system-design-087",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 87,
+      "id": "system-design-087",
+      "term": "Two-Phase Commit (2PC) & Coordinator Blocking Vulnerabilities",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Two-Phase Commit (2PC) is an atomic commit protocol that ensures a distributed transaction spanning multiple independent databases or shards either commits everywhere or aborts everywhere. A Coordinator first asks every Participant to validate the transaction, acquire locks, and durably write a 'prepared' record to disk (Phase 1: Prepare/Vote). Only if every single participant votes YES does the Coordinator durably record the Commit decision and instruct all participants to commit and release locks (Phase 2: Commit).",
+      "underTheHood": "In Phase 1, once a participant writes its PREPARE record to its Write-Ahead Log (WAL) and replies YES, it enters an 'in-doubt' (uncertain) state: it has surrendered unilateral authority to abort or commit, and it must hold all row/table locks until the Coordinator sends the final decision. In Phase 2, the Coordinator fsyncs its own COMMIT or ABORT decision to its durable transaction log—this single fsync is the atomic commit point—and broadcasts the outcome to participants. The fatal weakness of classic 2PC is that it is a blocking protocol: if the Coordinator crashes after participants vote YES and before broadcasting the decision, participants remain stuck holding database locks indefinitely until the Coordinator recovers. Worse, if the Coordinator's disk is permanently lost, operators must manually resolve heuristic commits/aborts across shards. Modern distributed SQL engines like Spanner and CockroachDB eliminate the single-coordinator SPOF by replicating the Coordinator's transaction record via Paxos/Raft.",
+      "exampleLabel": "Architecture",
+      "example": "// Two-Phase Commit (2PC) Across Shard A (Accounts) and Shard B (Ledger)\n\nCoordinator -> Shard A & Shard B: PREPARE(tx_id=501)\nShard A: acquire row locks, write WAL(PREPARE 501), fsync -> vote YES\nShard B: acquire row locks, write WAL(PREPARE 501), fsync -> vote YES\n// --- IN-DOUBT WINDOW: Shard A & B CANNOT abort or release locks! ---\n\nCoordinator: all votes == YES -> write WAL(COMMIT 501), fsync  // Commit point!\n// [HAZARD: If Coordinator crashes right here, Shards A & B block indefinitely]\n\nCoordinator -> Shard A & Shard B: COMMIT(tx_id=501)\nShard A: write WAL(COMMIT 501), release locks -> ACK\nShard B: write WAL(COMMIT 501), release locks -> ACK\nCoordinator: mark tx_id=501 complete",
+      "productionUseCase": "Google Spanner and CockroachDB use 2PC layered on top of Paxos/Raft groups to provide cross-shard ACID transactions: because each shard and the transaction coordinator are Raft/Paxos-replicated state machines rather than single machines, a single node crash never blocks the commit decision. Conversely, heterogeneous XA transactions across separate microservices (e.g., PostgreSQL + RabbitMQ via JTA/XA) are largely avoided at scale because a stalled coordinator freezes database connection pools across services.",
+      "pitfalls": [
+        "Using XA 2PC across microservice boundaries over unreliable networks: Holding database row locks across cross-service RPCs amplifies tail latency and causes cascading lock-wait timeouts whenever any single participant slows down.",
+        "Ignoring in-doubt prepared transactions (`pg_prepared_xacts` in PostgreSQL): Orphaned prepared transactions hold locks and block VACUUM indefinitely, leading to table bloat and transaction ID wraparound outages if not monitored and cleaned up.",
+        "Assuming Three-Phase Commit (3PC) fixes 2PC in real networks: 3PC attempts to be non-blocking using timeouts, but under asynchronous network partitions it can split-brain and allow one side to commit while the other aborts, violating atomicity."
+      ],
+      "whenToUse": "Use 2PC internally within a homogeneous distributed database (Spanner, CockroachDB, TiDB, Citus) where the transaction coordinator itself is consensus-replicated and lock durations are tightly bounded to milliseconds.",
+      "whenNotToUse": "Do not use classic 2PC/XA to coordinate independent microservices, third-party payment APIs, or long-running business workflows; use the Transactional Outbox pattern and Sagas with compensating actions instead.",
+      "relatedTerms": [
+        {
+          "label": "Saga Pattern (Orchestration vs. Choreography & Compensating Transactions)",
+          "href": "#system-design-052",
+          "relation": "Related"
+        },
+        {
+          "label": "Transactional Outbox Pattern & Change Data Capture (CDC)",
+          "href": "#system-design-051",
+          "relation": "Related"
+        },
+        {
+          "label": "CRDTs (Conflict-Free Replicated Data Types: State & Operation Based)",
+          "href": "#system-design-088",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 88,
+      "id": "system-design-088",
+      "term": "CRDTs (Conflict-Free Replicated Data Types: State & Operation Based)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "CRDTs are specialized data structures designed so multiple replicas—even offline mobile devices or active-active data centers—can accept concurrent writes without any coordination or locks, and are mathematically guaranteed to converge to the exact same state once updates are exchanged. Instead of running expensive consensus before every write, CRDTs restrict mutations to operations whose merge function is commutative, associative, and idempotent, eliminating merge conflicts by construction.",
+      "underTheHood": "CRDTs come in two mathematically equivalent flavors: State-Based (CvRDTs) and Operation-Based (CmRDTs). A State-Based CRDT forms a bounded join-semilattice where merging two states computes their least upper bound (join) satisfying commutativity (A v B = B v A), associativity ((A v B) v C = A v (B v C)), and idempotency (A v A = A); replicas can ship full states (or compact deltas in Delta-State CRDTs) over unreliable, duplicating, out-of-order networks and still converge. An Operation-Based CRDT broadcasts compact mutation commands (e.g., 'increment by 5'), requiring only commutativity for concurrent ops, but relies on a reliable causal-broadcast transport that delivers each operation exactly once. Common primitives include G-Counters (grow-only vector of per-replica counts), PN-Counters (pair of increment/decrement G-Counters), OR-Sets (Observed-Remove Sets tagging each element addition with a unique ID so concurrent add/remove resolves cleanly), and RGA/YATA sequences for collaborative text.",
+      "exampleLabel": "Formula",
+      "example": "// PN-Counter (State-Based CRDT) across 3 Replicas: [R1, R2, R3]\n// State = { P: [p1, p2, p3] (increments), N: [n1, n2, n3] (decrements) }\n// Value = sum(P) - sum(N)\n// Merge(A, B) = { P: [max(A.P[i], B.P[i])], N: [max(A.N[i], B.N[i])] }\n\n// Initial: R1={P:[0,0,0], N:[0,0,0]}, R2={P:[0,0,0], N:[0,0,0]}\n// Partitioned concurrent ops:\n//   R1 receives +3 -> R1 = {P:[3,0,0], N:[0,0,0]}  (val = 3)\n//   R2 receives +5 -> R2 = {P:[0,5,0], N:[0,0,0]}  (val = 5)\n//   R2 receives -2 -> R2 = {P:[0,5,0], N:[0,2,0]}  (val = 3)\n\n// Post-partition gossip merge (order & duplicates do not matter):\n// Merge(R1, R2) = { P:[max(3,0), max(0,5), 0], N:[0, max(0,2), 0] }\n//               = { P:[3,5,0], N:[0,2,0] } -> Converged Value = (3+5) - 2 = 6",
+      "productionUseCase": "Figma, Linear, Apple Notes, and Yjs/Automerge-powered collaborative editors use sequence and map CRDTs so users can edit documents offline or across continents at 60 FPS with zero locking and deterministic convergence. Redis Enterprise Active-Active (CRDB) uses CRDTs under the hood for counters, sets, and LWW registers replicated across geographically distributed clusters.",
+      "pitfalls": [
+        "Unbounded tombstone and metadata growth: OR-Sets and text CRDTs (like RGA/LSEQ) must retain deleted element IDs (tombstones) so delayed concurrent operations do not resurrect deleted items; without periodic causal-stability garbage collection, document metadata can exceed the actual data size.",
+        "Attempting to enforce global invariants with CRDTs: CRDTs cannot prevent an account balance from going negative or two users from booking the last airplane seat, because non-negative invariants require synchronous coordination before committing.",
+        "Shipping full state payloads in naive CvRDTs: Sending an entire 10 MB set or counter map on every gossip tick saturates bandwidth; production deployments must use Delta-State CRDTs or operation logs with periodic snapshots."
+      ],
+      "whenToUse": "Use CRDTs for offline-first collaborative editing, distributed analytics counters, shopping carts, presence/tag sets, and active-active multi-region state where low-latency local writes and automatic convergence beat strict global invariants.",
+      "whenNotToUse": "Do not use CRDTs for financial ledgers, unique username registration, inventory quotas, or access-control revocations where violating an invariant even briefly is unacceptable—use consensus or single-leader transactions instead.",
+      "relatedTerms": [
+        {
+          "label": "Multi-Leader Replication & Write Conflict Resolution",
+          "href": "#system-design-071",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Logical Clocks: Lamport Timestamps & Vector Clocks",
+          "href": "#system-design-075",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Multi-Region Topologies: Active-Passive vs. Active-Active",
+          "href": "#system-design-094",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 89,
+      "id": "system-design-089",
+      "term": "Distributed Unique ID Generation (Snowflake, UUIDv7 & ULID)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "In a sharded or multi-service architecture, a central auto-incrementing SQL sequence becomes a single point of failure and write bottleneck, while random UUIDv4 values destroy B-Tree index locality by scattering inserts across random disk pages. Modern distributed ID schemes—Snowflake (64-bit), UUIDv7 (128-bit RFC 9562), and ULID (128-bit Crockford Base32)—embed a leading millisecond timestamp alongside worker or random bits so every node generates globally unique, roughly time-ordered IDs locally with zero network round trips.",
+      "underTheHood": "Twitter Snowflake packs an unsigned 64-bit integer (fitting natively in a SQL BIGINT) into: 1 unused sign bit (0) + 41 bits of milliseconds since a custom epoch (~69 years) + 10 bits of datacenter/worker ID (up to 1,024 nodes) + 12 bits of per-millisecond sequence counter (4,096 IDs/ms/node, or ~4.09M IDs/sec per worker). UUIDv7 (standardized in RFC 9562) eliminates worker-ID coordination by using 128 bits: 48-bit Unix epoch milliseconds (~8,900 years), 4-bit version (0111), 12-bit monotonic counter or sub-ms random bits, 2-bit variant (10), and 62 bits of cryptographic randomness, storing natively in PostgreSQL `uuid` columns. ULID mirrors UUIDv7's 48-bit timestamp + 80-bit randomness but encodes as a 26-character URL-safe, case-insensitive Crockford Base32 string. Because all three are lexicographically sortable by creation time, B-Tree primary-key inserts append sequentially to the rightmost leaf page, cutting page splits and buffer-pool thrashing by an order of magnitude compared to UUIDv4.",
+      "exampleLabel": "Formula",
+      "example": "// 64-Bit Twitter Snowflake Bit Layout (Big-Endian, Fits in SQL BIGINT)\n// +---+-------------------------------------------+------------+--------------+\n// | 0 |        41-bit Timestamp (ms - epoch)      | 10-bit Node| 12-bit Seq   |\n// +---+-------------------------------------------+------------+--------------+\n//  [63] [62 ................................... 22] [21 .... 12] [11 ........ 0]\n//\n// Capacity: 2^41 ms = 69.7 years | 1,024 workers | 4,096 IDs/ms per worker\n// Formula:  id = ((now_ms - EPOCH) << 22) | (worker_id << 12) | sequence\n\n// 128-Bit UUIDv7 Layout (RFC 9562 — Zero Worker Coordination)\n// +------------------------------------------------+----+------+----+----------+\n// |             48-bit Unix Timestamp (ms)         |0111|12-bit| 10 | 62-bit   |\n// |                                                |ver |rand_a|var | rand_b   |\n// +------------------------------------------------+----+------+----+----------+\n// Example: 0192a3b4-c5d6-7e8f-9a0b-1c2d3e4f5a6b (time-ordered, B-Tree friendly)",
+      "productionUseCase": "Discord generates billions of message, channel, and guild IDs using 64-bit Snowflake IDs (custom epoch 2015-01-01), allowing clients to derive message creation timestamps directly via `(id >> 22) + 1420070400000` without storing a separate indexed timestamp column. High-scale PostgreSQL 17/18 deployments increasingly adopt UUIDv7 over UUIDv4, routinely reporting 30-50% lower WAL volume and dramatically higher buffer-cache hit ratios on write-heavy tables.",
+      "pitfalls": [
+        "JavaScript IEEE-754 precision loss on 64-bit Snowflake IDs: JavaScript `Number` safely represents integers only up to 2^53 - 1 (`Number.MAX_SAFE_INTEGER`); returning raw 64-bit Snowflake numbers in JSON silently rounds the bottom 10 bits unless serialized as strings (`\"id\": \"175928847299117063\"`).",
+        "NTP backward clock jumps breaking Snowflake uniqueness: If a server's wall clock steps backward by 50 ms during an NTP correction, a naive Snowflake generator can emit duplicate IDs; generators must detect `now < lastTimestamp` and either wait out small drifts or refuse to mint IDs.",
+        "Leaking business volume and creation timing externally: Because Snowflake, UUIDv7, and ULID embed plaintext timestamps (and Snowflake embeds sequence counters), exposing them in public URLs lets competitors estimate your exact daily signup or order volume unless mapped or encrypted at the edge."
+      ],
+      "whenToUse": "Use UUIDv7 as the default primary key for new distributed services and PostgreSQL tables when zero-coordination 128-bit IDs are acceptable; use 64-bit Snowflake when storage footprint (8 bytes vs. 16 bytes) and compact integer indexes are critical at billions-of-rows scale.",
+      "whenNotToUse": "Avoid Snowflake if you lack automated worker-ID assignment (e.g., ephemeral serverless functions where managing 10-bit worker leases is painful), and avoid time-ordered IDs as shard keys in range-partitioned databases (like HBase or Spanner) where monotonic prefixes create a hot rightmost shard.",
+      "relatedTerms": [
+        {
+          "label": "Physical Clock Skew, Monotonic Clocks, NTP & Google TrueTime",
+          "href": "#system-design-090",
+          "relation": "Next"
+        },
+        {
+          "label": "B-Tree vs. LSM-Tree + SSTable Storage Engine Internals",
+          "href": "#system-design-062",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Hot Keys, Celebrity Partitions & Key Salting / Splitting",
+          "href": "#system-design-079",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 90,
+      "id": "system-design-090",
+      "term": "Physical Clock Skew, Monotonic Clocks, NTP & Google TrueTime",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Every server's quartz crystal oscillator drifts slightly faster or slower than real time, meaning no two machines in a distributed system ever agree on the exact wall-clock instant. Operating systems expose two distinct clocks: time-of-day (wall) clocks synchronized via NTP/PTP, which can jump backward or forward unpredictably, and monotonic clocks, which never jump backward and are safe only for measuring elapsed durations on a single machine. Because physical clocks cannot be trusted as exact points, protocols must either abandon wall-clock ordering (using logical clocks) or explicitly bound uncertainty like Google's TrueTime.",
+      "underTheHood": "NTP (Network Time Protocol) synchronizes wall clocks over packet-switched networks with asymmetric routing jitter, leaving typical cloud VMs with 1-50 ms of skew—and far more during leap seconds or virtualized VM live migrations. Using wall clocks (`Date.now()`, `CLOCK_REALTIME`) for Last-Write-Wins (LWW) conflict resolution silently drops newer writes from slower clocks, while using them for timeouts fails when NTP steps the clock backward. Monotonic clocks (`CLOCK_MONOTONIC`, Go's `time.Now()` monotonic reading) tick strictly forward from boot and must be used for lease durations and latency timers. Google Spanner solves global wall-clock ordering with TrueTime: each datacenter runs redundant GPS receivers and rubidium atomic clocks, exposing `TT.now()` as an uncertainty interval `[earliest, latest]` with half-width `epsilon` (typically 1-7 ms). To guarantee external consistency (strict serializability), Spanner assigns a commit timestamp `s = TT.now().latest` and performs a Commit-Wait—sleeping until `TT.after(s)` is true (waiting up to `2 * epsilon`) before releasing locks or returning to the client—ensuring any subsequent transaction anywhere on Earth is guaranteed to get a strictly larger timestamp.",
+      "exampleLabel": "Formula",
+      "example": "// Google TrueTime Commit-Wait Guaranteeing External Consistency\n// TrueTime API: TT.now() returns interval [earliest, latest] with uncertainty epsilon\n// Invariant: actual_real_time t_abs is guaranteed inside [earliest, latest]\n\n1. Tx1 acquires locks & picks commit timestamp: s1 = TT.now().latest\n2. Tx1 runs Paxos/2PC replication in parallel with commit-wait\n3. Commit-Wait: Tx1 sleeps until TT.now().earliest > s1  (max wait: 2 * epsilon)\n4. Tx1 releases locks and returns COMMITTED to Client 1\n\n// Now Client 2 starts Tx2 AFTER Tx1 returned (in real wall-clock time):\n5. Tx2 picks s2 = TT.now().latest\n// Proof: Because Tx1 waited until t_abs > s1, and s2 >= t_abs_start(Tx2) > t_abs_end(Tx1) > s1,\n//        it is mathematically guaranteed that s2 > s1 across all continents!",
+      "productionUseCase": "Google Spanner uses TrueTime commit-wait to serve lock-free, globally consistent snapshot reads from any local replica worldwide without contacting a global coordinator. AWS built Time Sync Service with Hardware Security/PTP clocks (sub-microsecond precision on Nitro instances) and DynamoDB/Aurora DSQL leverage bounded-clock synchronization to achieve similar distributed transaction ordering without requiring custom atomic clocks in user racks.",
+      "pitfalls": [
+        "Using wall-clock timestamps for Last-Write-Wins (LWW) in Cassandra or DynamoDB: Even a 10 ms NTP skew between two application servers causes a causally newer write from Server B to be permanently discarded in favor of an older write from Server A.",
+        "Measuring timeouts or lease TTLs with `CLOCK_REALTIME`: If NTP steps the system clock forward by 30 seconds, every active connection timeout and distributed lease expires simultaneously; if it steps backward, retry timers stall.",
+        "Ignoring Hybrid Logical Clocks (HLC) when hardware atomic clocks are unavailable: CockroachDB uses HLC (combining physical time with a logical counter and a max-offset bound, e.g., 500 ms) plus read-restart loops to get serializable ordering on commodity NTP hardware without GPS/atomic clocks."
+      ],
+      "whenToUse": "Always use monotonic clocks for durations, timeouts, and TTLs; use logical clocks or HLCs for causal/transaction ordering on commodity clouds; leverage bounded-uncertainty physical clocks (TrueTime/PTP) when designing globally consistent multi-region databases.",
+      "whenNotToUse": "Never rely on raw NTP-synchronized wall clocks to order concurrent distributed writes, generate unique IDs without sequence guards, or guarantee distributed mutual exclusion.",
+      "relatedTerms": [
+        {
+          "label": "Logical Clocks: Lamport Timestamps & Vector Clocks",
+          "href": "#system-design-075",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Distributed Unique ID Generation (Snowflake, UUIDv7 & ULID)",
+          "href": "#system-design-089",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Deterministic Concurrency Testing & Virtual Clocks",
+          "href": "golang.html#golang-097",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
