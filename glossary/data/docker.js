@@ -2202,6 +2202,366 @@ window.GLOSSARY_TRACKS["docker"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 61,
+      "id": "docker-061",
+      "term": "Linux Namespaces Overview (isolating What a Process Can See)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "A container is not a lightweight virtual machine; it is an ordinary Linux process whose view of global kernel resources is scoped by namespaces. Think of namespaces as per-process tinted glass partitions inside a single shared operating system kernel: each partition exposes a private process tree, mount table, network stack, or hostname while the underlying host kernel schedules every thread directly. Because namespaces only control visibility and never resource consumption, Docker always pairs them with cgroups to restrict CPU, memory, and I/O.",
+      "underTheHood": "The Linux kernel tracks a process's namespace memberships through a `struct nsproxy` pointer inside its `task_struct`, referencing individual namespace objects for `mnt`, `pid`, `net`, `ipc`, `uts`, `cgroup`, `time`, and `user` (stored directly in `struct cred`). Each namespace instance is identified by a unique inode number exposed as symbolic links under `/proc/<pid>/ns/*`, and processes join or create namespaces using the `clone(2)`, `unshare(2)`, and `setns(2)` syscalls. When a container starts, the runtime allocates a fresh set of namespace descriptors so kernel lookups—such as resolving a PID, binding a socket, or walking the VFS mount table—operate strictly within that task's namespace context. Because the kernel itself is shared across all namespaces, kernel bugs, global sysctls not yet namespaced, and hardware interrupts remain common to the host.",
+      "exampleLabel": "Runtime",
+      "example": "# Inspect the host PID and all namespace inodes of a running container\nCID=$(docker inspect -f '{{.State.Pid}}' api-prod)\nls -l \"/proc/${CID}/ns/\"\n\n# List every active namespace on the host and see which processes share them\nlsns --output NS,TYPE,NPROCS,PID,USER,COMMAND\n\n# Enter a container's mount and network namespaces directly without docker exec\nsudo nsenter --target \"${CID}\" --mount --uts --ipc --net --pid -- /bin/sh -c 'ip addr; ps aux'",
+      "productionUseCase": "During a production incident where a distroless container lacks a shell or debugging binaries, platform engineers locate the container's host PID and use `nsenter` to attach only to its network or mount namespace while keeping the host's diagnostic tools (`tcpdump`, `ss`, `strace`) in PATH. This lets responders capture live packets or inspect open sockets without mutating the running image or restarting the affected workload.",
+      "pitfalls": [
+        "Assuming namespaces provide hypervisor-grade security boundaries; a kernel privilege-escalation vulnerability or an un-namespaced subsystem like `/sys/kernel` or loadable kernel modules can compromise the entire host.",
+        "Forgetting that non-namespaced resources such as system time (without a time namespace), kernel keyring quotas, and hardware devices in `/dev` can leak state or allow noisy-neighbor interference across containers.",
+        "Confusing namespace isolation with resource throttling: a process inside fresh namespaces can still fork-bomb or exhaust all host RAM unless cgroups v2 limits are also enforced."
+      ],
+      "whenToUse": "Inspect and manipulate Linux namespaces directly whenever debugging minimal or distroless containers, building sidecar patterns that intentionally share a `net` or `pid` namespace, or auditing isolation posture on Linux nodes.",
+      "whenNotToUse": "Do not rely on standard Linux namespaces alone for hostile multi-tenant workloads running untrusted third-party code; use microVM or user-space kernel sandboxes such as Kata Containers, Firecracker, or gVisor instead.",
+      "relatedTerms": [
+        {
+          "label": "Containers vs. Virtual Machines",
+          "href": "#docker-001",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "PID, Mount (mnt), UTS & IPC Namespaces Deep Dive",
+          "href": "#docker-062",
+          "relation": "Next"
+        },
+        {
+          "label": "Control Groups (cgroups v2)",
+          "href": "#docker-066",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 62,
+      "id": "docker-062",
+      "term": "PID, Mount (mnt), UTS & IPC Namespaces Deep Dive",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "These four foundational namespaces give a container the illusion of owning a dedicated Linux machine. The PID namespace assigns the container's entrypoint process ID 1 inside a nested process tree; the Mount namespace provides an isolated filesystem mount table; UTS isolates the hostname and NIS domain name; and IPC isolates System V message queues, semaphores, and POSIX shared memory segments. Together they let identical binaries run side by side with conflicting hostnames, `/tmp` mounts, and shared memory keys without colliding.",
+      "underTheHood": "PID namespaces are strictly hierarchical: a process created with `CLONE_NEWPID` receives PID 1 inside its new namespace while simultaneously holding a distinct host-level PID in every ancestor PID namespace, allowing the host to signal or inspect it while children cannot see upward. Mount namespaces (`CLONE_NEWNS`) clone the parent's VFS mount table and enforce mount propagation flags (`MS_SHARED`, `MS_PRIVATE`, `MS_SLAVE`, `MS_UNBINDABLE`) so mounts inside a container do not leak back to the host unless explicitly configured. UTS namespaces (`CLONE_NEWUTS`) virtualize `struct new_utsname` queried by `uname(2)` and modified by `sethostname(2)`, while IPC namespaces (`CLONE_NEWIPC`) partition `/dev/mqueue`, `/dev/shm`, and SysV IPC identifiers so processes in separate containers cannot attach to each other's shared memory segments.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Run a sidecar debugger sharing ONLY the target container's PID and IPC namespaces\ndocker run --rm -it \\\n  --pid=container:payments-api \\\n  --ipc=container:payments-api \\\n  --cap-add=SYS_PTRACE \\\n  nicolaka/netshoot sh -c 'ps -ef; ipcs -m'\n\n# Inspect mount propagation (rprivate vs rslave) and /proc/1/status NSpid mapping\ndocker inspect -f '{{json .HostConfig.Mounts}}' payments-api\ngrep -E '^(Pid|NSpid):' \"/proc/$(docker inspect -f '{{.State.Pid}}' payments-api)/status\"",
+      "productionUseCase": "In Kubernetes pods and Docker Compose sidecar architectures, co-located containers intentionally share a PID namespace so a lightweight log shipper or reloader can send `SIGHUP` to Nginx, or share an IPC namespace so high-throughput ML inference workers pass tensors via `/dev/shm` without TCP serialization overhead.",
+      "pitfalls": [
+        "Leaving `/dev/shm` at Docker's default 64 MB IPC tmpfs cap causes Chromium headless browsers, PostgreSQL parallel hash joins, and PyTorch DataLoader workers to crash with `SIGBUS` or `ENOSPC`.",
+        "Running a language runtime directly as PID 1 in a new PID namespace breaks default `SIGTERM` termination because the kernel strips default fatal signal dispositions from PID 1 unless explicit signal handlers are registered.",
+        "Mounting a host directory with `rshared` propagation into a privileged container allows mount events inside the container to mutate the host's root mount table."
+      ],
+      "whenToUse": "Share `pid` or `ipc` namespaces explicitly between tightly coupled sidecars (profilers, shared-memory ML workers, process reloaders) while keeping `mnt` and `uts` isolated per container by default.",
+      "whenNotToUse": "Avoid `--pid=host` or `--ipc=host` on multi-tenant nodes because exposing the host process tree or shared memory segments lets a compromised container read `/proc/<host-pid>/environ` secrets or tamper with host daemons.",
+      "relatedTerms": [
+        {
+          "label": "Linux Namespaces Overview",
+          "href": "#docker-061",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "PID 1 Signal Handling, SIGTERM Traps & Graceful Shutdown",
+          "href": "#docker-048",
+          "relation": "Related"
+        },
+        {
+          "label": "Orchestration Core Model: Pods & Shared Namespace Co-Location",
+          "href": "#docker-092",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 63,
+      "id": "docker-063",
+      "term": "Network Namespaces (netns), Virtual Ethernet (veth) Pairs & Linux Bridge",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Every bridged container receives its own independent Linux network stack—complete with loopback interface, routing table, ARP cache, sockets, and firewall rules—via a network namespace (`netns`). To connect that isolated island to the host and other containers, Docker creates a virtual Ethernet (`veth`) pair that acts like an in-kernel patch cable: packets transmitted into `eth0` inside the container emerge instantaneously from the peer `veth*` interface plugged into a virtual L2 switch (Linux bridge such as `docker0` or `br-<id>`) on the host.",
+      "underTheHood": "When `containerd` or `dockerd` configures bridge networking via libnetwork/CNI, it creates a `netns` (`CLONE_NEWNET`), instantiates a `veth` device pair via netlink (`RTM_NEWLINK`), moves one end into the container's `netns` renamed to `eth0`, and assigns it an IPv4/IPv6 address from the bridge subnet. The host-side peer remains in the root network namespace and is enslaved to the Linux bridge device (`ip link set vethX master br-XXXX`), which maintains a forwarding database (FDB) mapping MAC addresses to bridge ports. East-west traffic between containers on the same bridge is switched at Layer 2 in kernel space, whereas north-south traffic leaving the subnet is routed through the bridge's gateway IP via the host's IP forwarding table (`net.ipv4.ip_forward=1`).",
+      "exampleLabel": "Runtime",
+      "example": "# Locate the container's interface index (iflink) to find its host-side veth peer\nPID=$(docker inspect -f '{{.State.Pid}}' web-api)\nIFLINK=$(sudo nsenter -t \"$PID\" -n cat /sys/class/net/eth0/iflink)\nip -o link | grep \"^${IFLINK}:\"\n\n# Inspect bridge FDB MAC table, attached veth ports, and container routing table\nbridge fdb show br docker0\nip link show master docker0\nsudo nsenter -t \"$PID\" -n ip route show",
+      "productionUseCase": "When diagnosing asymmetric packet drops or unexpected latency spikes between microservices on the same Docker host, SREs map `eth0/iflink` to the exact host `veth` interface and run `tcpdump -i veth<id>` or `ethtool -S veth<id>` to verify whether frames are being dropped at the bridge, netfilter, or container socket layer.",
+      "pitfalls": [
+        "Exceeding the bridge's ARP/neighbor table limits (`net.ipv4.neigh.default.gc_thresh3`) on dense nodes running hundreds of short-lived containers causes intermittent `Destination Host Unreachable` drops.",
+        "Forgetting that `veth` pairs bypass physical NIC offloading quirks differently than hardware interfaces: mismatched TX/RX checksum offload or MTU between `eth0` and an encapsulated underlay silently drops oversized frames.",
+        "Assuming containers in separate user-defined bridges can talk directly; Docker installs `DOCKER-ISOLATION-STAGE-1/2` firewall chains specifically to drop cross-bridge Layer 3 forwarding."
+      ],
+      "whenToUse": "Use per-container `netns` with `veth` pairs and user-defined Linux bridges for standard microservice isolation, predictable IPAM subnets, and automatic embedded DNS resolution.",
+      "whenNotToUse": "Avoid `veth` + Linux bridge traversal for ultra-low-latency packet-processing workloads (such as high-frequency trading, telecom DPUs, or line-rate proxies) where `--network host`, macvlan/ipvlan, or SR-IOV VF passthrough eliminates bridge and NAT overhead.",
+      "relatedTerms": [
+        {
+          "label": "Default Bridge vs. User-Defined Bridge Networks",
+          "href": "#docker-028",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "iptables / nftables NAT Masquerading & Hairpin Port Forwarding",
+          "href": "#docker-064",
+          "relation": "Next"
+        },
+        {
+          "label": "Diagnosing DNS Timeouts, conntrack Races & MTU Packet Drops",
+          "href": "#docker-080",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 64,
+      "id": "docker-064",
+      "term": "iptables / nftables NAT Masquerading & Hairpin Port Forwarding",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Containers on a bridge network hold private RFC1918 IP addresses that upstream routers know nothing about. Docker bridges that gap by programming Linux netfilter (`iptables` or `nftables`) rules to translate addresses in both directions: outbound container traffic is source-NATted (MASQUERADE) to the host's IP, while inbound published ports (`-p 8080:80`) are destination-NATted (DNAT) to the container's private IP. Hairpin NAT adds a loopback translation rule so a container can reach its own or a sibling's published host port without packets looping endlessly.",
+      "underTheHood": "When a container starts with `-p 8080:80`, `dockerd` inserts a `DNAT` rule into the `DOCKER` chain hooked at `PREROUTING` (for external traffic) and `OUTPUT` (for host-local traffic) in the `nat` table, rewriting the destination to `<container-ip>:80`, plus a matching `ACCEPT` rule in the `filter` table's `DOCKER` chain. Every translated flow is recorded in the kernel's `nf_conntrack` state table so return packets are automatically reverse-translated (`ESTABLISHED,RELATED`). For outbound traffic leaving the bridge subnet, a `POSTROUTING` `MASQUERADE` rule rewrites the source IP to the egress host interface IP; when hairpinning occurs (a container calls `<host-ip>:8080`), `POSTROUTING` also SNATs the source to the bridge gateway so the target container replies through the bridge instead of sending an unexpected direct L2 reply that the caller would discard.",
+      "exampleLabel": "Runtime",
+      "example": "# Inspect Docker's NAT PREROUTING/POSTROUTING and DNAT port-forwarding rules\nsudo iptables -t nat -L DOCKER -n -v --line-numbers\nsudo iptables -t nat -L POSTROUTING -n -v\n\n# Check filter-table isolation and DOCKER-USER custom firewall hook\nsudo iptables -t filter -L DOCKER-USER -n -v\n\n# Inspect live conntrack entries for a published container port\nsudo conntrack -L --dport 8080 2>/dev/null | head -n 10",
+      "productionUseCase": "Security teams hardening internet-facing Docker hosts insert explicit allow/deny rules in the `DOCKER-USER` chain (which Docker guarantees to evaluate before its own `DOCKER` chain) so published container ports are restricted to corporate VPN CIDRs rather than accidentally bypassing host `INPUT` firewall policies like UFW.",
+      "pitfalls": [
+        "Publishing `-p 8080:80` on a host protected only by UFW or `INPUT` rules exposes the port publicly to the internet because Docker's `PREROUTING` DNAT routes packets through `FORWARD`, bypassing `INPUT` completely.",
+        "High connection churn (thousands of short-lived HTTP or DNS connections per second) can saturate `nf_conntrack_max`, causing the kernel to silently drop new SYN packets and log `nf_conntrack: table full, dropping packet`.",
+        "Disabling `userland-proxy` without enabling `net.bridge.bridge-nf-call-iptables` or hairpin mode breaks host-local and container-to-self calls to published ports."
+      ],
+      "whenToUse": "Rely on netfilter DNAT/MASQUERADE for standard bridge port publishing and place all custom host-level ingress restrictions inside the `DOCKER-USER` chain or bind published ports explicitly to `127.0.0.1:8080:80`.",
+      "whenNotToUse": "Do not rely on `iptables` linear rule chains when publishing thousands of services on a single node; switch to `nftables` sets, IPVS, or eBPF-based dataplanes (such as Cilium) to avoid O(n) per-packet rule traversal.",
+      "relatedTerms": [
+        {
+          "label": "Network Namespaces (netns), veth Pairs & Linux Bridge",
+          "href": "#docker-063",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Diagnosing DNS Timeouts, conntrack Races & MTU Packet Drops",
+          "href": "#docker-080",
+          "relation": "Next"
+        },
+        {
+          "label": "Host Network & None Network Modes",
+          "href": "#docker-029",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 65,
+      "id": "docker-065",
+      "term": "User Namespaces (userns-remap) & Rootless Docker Execution",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "By default, UID 0 (`root`) inside a container is the exact same UID 0 on the host kernel, meaning a container escape immediately grants full host root privileges. User namespaces break this equivalence by translating UIDs and GIDs at the kernel boundary: a process believes it is UID 0 inside the container (allowing it to install packages or bind ports), while the host kernel sees it as an unprivileged high-numbered UID like 100000. Rootless Docker takes this one step further by running `dockerd`, `containerd`, and `runc` themselves inside an unprivileged user namespace with zero root daemon on the host.",
+      "underTheHood": "User namespaces (`CLONE_NEWUSER`) maintain per-namespace translation tables written to `/proc/<pid>/uid_map` and `/proc/<pid>/gid_map`, backed by subordinate ranges allocated in `/etc/subuid` and `/etc/subgid` via `newuidmap`/`newgidmap`. Every VFS ownership check and capability evaluation translates container UIDs into host `kuid_t` values, and any capabilities held inside the user namespace (`CAP_NET_ADMIN`, `CAP_SYS_ADMIN`) are strictly scoped to resources owned by that namespace. In `userns-remap` mode, `dockerd` still runs as host root but spawns containers under the mapped subordinate range and uses ID-mapped mounts (`mount_setattr` on Linux 5.12+) or shifted overlay directories. In Rootless Docker, `rootlesskit` creates the user and network namespaces upfront and forwards packets from the host via `slirp4netns` or `pasta` (using a TAP device) since unprivileged users cannot create host `veth` bridges.",
+      "exampleLabel": "Config",
+      "example": "# /etc/subuid and /etc/subgid range delegated to dockremap\n# dockremap:100000:65536\n\n# /etc/docker/daemon.json enabling daemon-wide userns-remap\n{\n  \"userns-remap\": \"default\"\n}\n\n# Verify the UID mapping inside a running container (0 inside -> 100000 on host)\nPID=$(docker inspect -f '{{.State.Pid}}' app)\ncat \"/proc/${PID}/uid_map\"\n#          0     100000      65536",
+      "productionUseCase": "Multi-tenant CI build runners and university/enterprise shared Linux workstations deploy Rootless Docker so developers can build and run arbitrary Dockerfiles without ever being added to the `docker` group (which is otherwise equivalent to passwordless host `sudo`).",
+      "pitfalls": [
+        "Bind-mounting host directories owned by UID 1000 into a `userns-remap` container fails with `Permission denied` unless ID-mapped mounts are enabled or host ownership is shifted to the subordinate UID range (e.g., 101000).",
+        "Rootless Docker networking through `slirp4netns` introduces user-space packet copying overhead and hides original client source IPs unless switched to `pasta` or a configured proxy protocol.",
+        "Enabling `userns-remap` on an existing Docker daemon creates a separate `/var/lib/docker/<uid>.<gid>` storage root, making previously pulled images and volumes appear missing until migrated."
+      ],
+      "whenToUse": "Enable `userns-remap` or Rootless Docker on shared developer hosts, untrusted CI build fleets, and compliance-bound environments where eliminating root-daemon blast radius is mandatory.",
+      "whenNotToUse": "Avoid Rootless Docker when workloads require `--network host` with raw packet performance, privileged hardware device passthrough, or legacy kernel versions (< 5.11) lacking unprivileged overlayfs support.",
+      "relatedTerms": [
+        {
+          "label": "Least-Privilege Execution with Non-Root USER Directives",
+          "href": "#docker-043",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Seccomp System-Call Filtering Profiles",
+          "href": "#docker-074",
+          "relation": "Related"
+        },
+        {
+          "label": "Alternative OCI Runtimes & Sandboxes (gVisor, Kata & Firecracker)",
+          "href": "#docker-079",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 66,
+      "id": "docker-066",
+      "term": "Control Groups (cgroups v2): Memory, CPU, I/O & PIDs Controllers",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "If namespaces control what a container can see, cgroups v2 control how much hardware a container is allowed to consume. Unlike legacy cgroups v1—which scattered each resource controller across separate, hard-to-coordinate mount trees—cgroups v2 enforces a single unified hierarchy under `/sys/fs/cgroup`. Every container lives in its own leaf directory where simple text control files govern hard/soft memory ceilings, CFS CPU bandwidth quotas, block I/O throughput, and maximum process counts, preventing a single runaway container from starving the host.",
+      "underTheHood": "The kernel attaches each container's PIDs to a cgroup directory (e.g., `/sys/fs/cgroup/system.slice/docker-<id>.scope`) by writing PIDs to `cgroup.procs` and enabling controllers via `cgroup.subtree_control`. The `cpu` controller enforces `cpu.max` (`$QUOTA $PERIOD`, e.g., `200000 100000` for 2 vCPUs) using the Completely Fair Scheduler (CFS) bandwidth control; once a container exhausts its quota within a 100ms period, all its runnable threads are throttled until the next period and `nr_throttled` increments in `cpu.stat`. The `memory` controller unifies anonymous RAM, page cache, and kernel slab accounting under `memory.max` (hard OOM trigger) and `memory.high` (throttling reclaim pressure), while `io.max` throttles buffered and direct block writes (fixing v1's inability to account for async page-cache writeback) and `pids.max` caps `fork(2)`/`clone(2)` calls.",
+      "exampleLabel": "Runtime",
+      "example": "# Locate a container's unified cgroup v2 path on a systemd-managed Linux host\nCID=$(docker inspect -f '{{.Id}}' api-prod)\nCG=\"/sys/fs/cgroup/system.slice/docker-${CID}.scope\"\n\n# Inspect CPU quota and CFS throttling counters (nr_throttled & throttled_usec)\ncat \"${CG}/cpu.max\" \"${CG}/cpu.stat\"\n\n# Inspect unified memory ceiling, current usage, OOM events, and PID limits\ncat \"${CG}/memory.max\" \"${CG}/memory.current\" \"${CG}/memory.events\" \"${CG}/pids.max\"",
+      "productionUseCase": "When a Go or Node.js microservice exhibits mysterious 100ms p99 latency spikes despite average CPU utilization sitting below 40%, engineers inspect `cpu.stat` inside the container's cgroup v2 directory to discover high `nr_throttled` counts caused by bursty multi-threaded GC cycles burning through the 100ms CFS quota in 15ms.",
+      "pitfalls": [
+        "Setting a tight `--cpus` quota on multi-threaded runtimes (Go, JVM, Node.js libuv) without matching `GOMAXPROCS` or thread-pool size causes threads to burn the entire 100ms quota in milliseconds and stall for the remainder of the period.",
+        "Ignoring `memory.events` (`high` and `oom_kill`) while monitoring only RSS misses kernel page-cache pressure and silent cgroup-level OOM kills of worker subprocesses that do not immediately crash PID 1.",
+        "Leaving `pids.max` unset allows a buggy recursive spawn or fork bomb inside one container to exhaust the host's global `kernel.pid_max` table and lock out SSH recovery."
+      ],
+      "whenToUse": "Always inspect cgroups v2 control files and Pressure Stall Information (`cpu.pressure`, `memory.pressure`, `io.pressure`) when diagnosing throttling, OOM kills, or noisy-neighbor storage contention in production.",
+      "whenNotToUse": "Do not apply aggressive `memory.high` or low `cpu.max` hard quotas to latency-critical single-tenant databases without profiling burst characteristics; prefer `cpu.weight` (shares) and dedicated CPU pinning (`cpuset`) instead.",
+      "relatedTerms": [
+        {
+          "label": "Hard & Soft Memory Limits & OOM Killer Exit 137",
+          "href": "#docker-053",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Container-Aware GOMAXPROCS & Linux CFS CPU Throttling",
+          "href": "golang.html#golang-081",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "V8 Heap Sizing (--max-old-space-size) Inside Containers",
+          "href": "nodejs-patterns.html#nodejs-patterns-075",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 67,
+      "id": "docker-067",
+      "term": "OverlayFS / overlay2 Internals (lowerdir, upperdir, workdir & merged)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "OverlayFS (`overlay2`) is the union filesystem that makes a stack of immutable image layers look like a single normal read-write directory tree to a container. Picture stacking transparent acetate sheets (`lowerdir`) on a light table with one blank erasable sheet (`upperdir`) on top: reading a file looks down through the stack until the first sheet containing that path is found, while writing or editing always lands on the top sheet, leaving every lower image layer untouched and safely shared across hundreds of containers.",
+      "underTheHood": "When `containerd` or `dockerd` prepares a container rootfs, it issues a `mount(2)` call of type `overlay` specifying four parameters: `lowerdir` (a colon-separated list of up to 128 read-only image layer directories ordered topmost-first), `upperdir` (the container's private read-write directory under `/var/lib/docker/overlay2/<id>/diff`), `workdir` (an empty directory on the same backing filesystem used by the kernel for atomic rename/create staging before exposing entries in `upperdir`), and the target `merged` mountpoint. Because all containers running the same image reference the identical `lowerdir` inodes on the backing ext4/XFS filesystem, Linux shares a single copy of read-only binaries and shared libraries in the kernel page cache across every container instance.",
+      "exampleLabel": "Runtime",
+      "example": "# Inspect the exact overlay2 lowerdir, upperdir, workdir, and merged paths\ndocker inspect -f '{{json .GraphDriver.Data}}' api-prod | jq .\n\n# View the live kernel overlay mount options from /proc/mounts\nMOUNT_ID=$(docker inspect -f '{{.GraphDriver.Data.MergedDir}}' api-prod)\ngrep \"$MOUNT_ID\" /proc/mounts\n\n# Audit files modified at runtime inside the container's upperdir (ephemeral writes)\nUPPER=$(docker inspect -f '{{.GraphDriver.Data.UpperDir}}' api-prod)\nsudo find \"$UPPER\" -maxdepth 3 -ls",
+      "productionUseCase": "During forensic incident response after a suspected container intrusion, security engineers inspect the container's `UpperDir` directly from the host filesystem—even if the attacker deleted tools or trojanized `/bin/ls` inside the container—because every file added or tampered with after startup is isolated in `upperdir`.",
+      "pitfalls": [
+        "Formatting the backing XFS filesystem without `ftype=1` (`d_type` support) breaks `overlay2` directory entry type detection, causing silent whiteout failures or forcing Docker to fall back to slow storage drivers.",
+        "Placing `upperdir` and `workdir` on different filesystems or inside a non-empty `workdir` causes the `overlay` mount syscall to fail with `EINVAL`.",
+        "Writing heavy logs or temporary files into the container rootfs fills the host's `/var/lib/docker` partition because `upperdir` has no per-container size cap unless XFS project quotas (`pquota`) are enabled."
+      ],
+      "whenToUse": "Use `overlay2` on ext4 or XFS (`ftype=1`) as the default Linux snapshotter for fast container startup, page-cache deduplication across replicas, and low memory overhead.",
+      "whenNotToUse": "Never store write-heavy databases, WAL segments, or high-IOPS scratch files on the `overlay2` rootfs; mount a dedicated named volume or local block-backed PVC to bypass unionfs metadata overhead.",
+      "relatedTerms": [
+        {
+          "label": "Image Layers, Immutability & Copy-on-Write (CoW) Mechanics",
+          "href": "#docker-021",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Overlay2 Whiteout Files, Opaque Directories & copy_up Latency Spikes",
+          "href": "#docker-068",
+          "relation": "Next"
+        },
+        {
+          "label": "Immutable Runtime Hardening (--read-only Root Filesystem)",
+          "href": "#docker-044",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 68,
+      "id": "docker-068",
+      "term": "Overlay2 Whiteout Files, Opaque Directories & copy_up Latency Spikes",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Because `lowerdir` image layers are strictly read-only, `overlay2` cannot actually delete or edit a file in place inside a lower layer. Instead, deleting a file places a special zero-byte tombstone marker called a whiteout in `upperdir` to hide the lower file, and editing even a single byte of a lower-layer file triggers a `copy_up` operation that copies the entire file into `upperdir` first. That hidden copy explains why `chmod -R` or opening a 500 MB file for a 1-byte append inside a container can suddenly stall I/O and double disk usage.",
+      "underTheHood": "In Linux OverlayFS, a deleted file is represented in `upperdir` as a character device with major/minor `0/0` (e.g., `c 0, 0`), which the VFS interprets during lookup as `ENOENT` even though the file still exists in `lowerdir`. When an entire directory is deleted and recreated, OverlayFS attaches the extended attribute `trusted.overlay.opaque=\"y\"` to the new directory in `upperdir`, instructing the kernel to stop merging any entries from matching lower directories. Whenever a process opens a lower-layer file with `O_WRONLY` or `O_RDWR`, or mutates its inode metadata (`chown`, `chmod`, `touch`), the kernel synchronously copies the entire file's data blocks and xattrs from `lowerdir` into `workdir` and atomically renames it into `upperdir` before returning from `open(2)`—unless `metacopy=on` is enabled for metadata-only changes.",
+      "exampleLabel": "Runtime",
+      "example": "# Demonstrate whiteout (char 0,0) and opaque xattr inside a container's upperdir\ndocker run -d --name ovl-demo alpine sleep 300\ndocker exec ovl-demo sh -c 'rm /etc/hosts; rm -rf /etc/apk && mkdir /etc/apk'\n\nUPPER=$(docker inspect -f '{{.GraphDriver.Data.UpperDir}}' ovl-demo)\n# Inspect the 0,0 character device whiteout hiding /etc/hosts\nsudo ls -l \"${UPPER}/etc/hosts\"\n# Inspect the trusted.overlay.opaque=\"y\" xattr on the recreated /etc/apk dir\nsudo getfattr -d -m 'trusted.overlay.*' \"${UPPER}/etc/apk\"\ndocker rm -f ovl-demo",
+      "productionUseCase": "A Dockerfile that downloads a 1.5 GB model or database fixture in one `RUN` layer and runs `chown -R appuser:appuser /data` in a subsequent `RUN` layer doubles the final image size to 3 GB and causes multi-second build stalls because `overlay2` performs a full `copy_up` of every file; combining the download and `chown` in one layer (or using `COPY --chown`) eliminates the duplicate layer data entirely.",
+      "pitfalls": [
+        "Running `rm -rf /tmp/huge-installer` in a later Dockerfile `RUN` instruction does not shrink the image—it only writes a `0/0` whiteout in the new layer while the original gigabytes remain permanently stored in the lower layer.",
+        "Calling `open(O_RDWR)` or `chown` on large pre-baked files at container startup triggers synchronous `copy_up` I/O storms that stall startup probes and exhaust node disk space.",
+        "Checking `df` inside a container after deleting lower-layer files shows zero reclaimed disk space because whiteouts only mask visibility without freeing lower-layer blocks."
+      ],
+      "whenToUse": "Always inspect `upperdir` whiteouts and `docker history` when auditing bloated images or diagnosing unexplained startup latency spikes caused by `chown`/`chmod` or log-rotation writes against lower-layer files.",
+      "whenNotToUse": "Do not store mutable files, SQLite databases, or runtime caches in image layers where `copy_up` will duplicate them on first write; place mutable state on named volumes or `tmpfs` mounts instead.",
+      "relatedTerms": [
+        {
+          "label": "OverlayFS / overlay2 Internals",
+          "href": "#docker-067",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Layer Caching & Ordering Dockerfile Instructions",
+          "href": "#docker-022",
+          "relation": "Related"
+        },
+        {
+          "label": "Content-Addressable Storage (CAS) & Layer SHA256 DiffIDs",
+          "href": "#docker-069",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 69,
+      "id": "docker-069",
+      "term": "Content-Addressable Storage (CAS), Merkle DAGs & Layer SHA256 DiffIDs",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Container images are not stored by mutable names like `node:22`; internally they are Content-Addressable Storage (CAS) graphs—a Merkle DAG identical in spirit to Git's object model. Every layer blob, image config JSON, and manifest is addressed by the cryptographic SHA-256 hash of its exact bytes, and each higher-level object embeds the digests of its children. If even a single bit changes inside a layer, its hash cascades upward to a new config digest and manifest digest, guaranteeing tamper detection and effortless cross-image deduplication.",
+      "underTheHood": "Container runtimes distinguish three related SHA-256 digests for every layer. The **blob digest** (distribution digest) is the SHA-256 of the compressed tar+gzip (or zstd) archive transmitted over the registry wire. The **DiffID** is the SHA-256 of the uncompressed tar stream stored in the image config JSON's `rootfs.diff_ids` array, making image identity independent of gzip compression levels or gzip header variations. Finally, the **ChainID** recursively hashes each layer with its parent (`ChainID(L_n) = sha256(ChainID(L_{n-1}) + \" \" + DiffID(L_n))`) so snapshotters like `containerd`'s overlayfs plugin can uniquely cache and reuse an exact ordered stack of unpacked layers across completely different images.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Compare an image's immutable config digest, repo manifest digest, and layer DiffIDs\ndocker inspect alpine:3.20 --format '\nImage ID (Config Digest): {{.Id}}\nRepo Digests (Manifest):  {{json .RepoDigests}}\nUncompressed DiffIDs:     {{json .RootFS.Layers}}\n'\n\n# Inspect the remote manifest's compressed blob digests (wire digests != DiffIDs)\ndocker buildx imagetools inspect --raw alpine:3.20 | jq '.manifests[0]'\n\n# Verify deterministic ChainID / layer sharing across two images sharing the same base\ndocker image inspect nginx:alpine alpine:3.20 --format '{{.RepoTags}}: {{index .RootFS.Layers 0}}'",
+      "productionUseCase": "Production deployment pipelines pin base images and release manifests by full `@sha256:<digest>` rather than mutable tags so that every node in a fleet verifies the exact Merkle root on pull, preventing supply-chain tag-overwrites and ensuring bit-identical rollbacks.",
+      "pitfalls": [
+        "Confusing the compressed registry blob digest in a manifest with the uncompressed `DiffID` in `docker inspect .RootFS.Layers` leads to false-alarm integrity mismatches during custom auditing scripts.",
+        "Re-compressing the exact same tar layer with a different gzip implementation or timestamp changes the wire blob digest (forcing redundant registry pushes/pulls) even though the `DiffID` remains identical.",
+        "Deleting an image tag (`docker rmi repo:tag`) does not delete shared CAS blobs if another image or dangling manifest still references those layer digests in the Merkle DAG."
+      ],
+      "whenToUse": "Reference images by immutable `@sha256:` digests in production `FROM` lines and deployment manifests, and leverage shared base layer prefixes so fleets deduplicate CAS blobs across services.",
+      "whenNotToUse": "Do not embed volatile timestamps, build numbers, or random UUIDs into early Dockerfile layers, as doing so invalidates the `DiffID` and `ChainID` of every subsequent layer in the Merkle DAG.",
+      "relatedTerms": [
+        {
+          "label": "Tagging Strategies & Pinning Base Images by SHA256 Digest",
+          "href": "#docker-037",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "OCI Image Specification (Manifests, Config JSON & Layer Tar+Gzip)",
+          "href": "#docker-070",
+          "relation": "Next"
+        },
+        {
+          "label": "Git as a Content-Addressable Merkle DAG Filesystem",
+          "href": "git.html#git-061",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 70,
+      "id": "docker-070",
+      "term": "OCI Image Specification (Manifests, Config JSON & Layer Tar+Gzip)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "The OCI Image Specification is the universal contract that lets an image built with Docker BuildKit, Podman, or Kaniko be pulled by containerd, CRI-O, or AWS ECR without vendor lock-in. An OCI image is simply a small directory or registry graph of three JSON/tar artifacts: an **Image Manifest** (the table of contents), an **Image Config** (default `Env`, `Cmd`, `User`, `Architecture`, and `rootfs.diff_ids`), and an ordered stack of **Filesystem Layer Tarballs** containing additions and `.wh.` whiteout markers.",
+      "underTheHood": "An OCI image layout starts with `oci-layout` and an `index.json` pointing to one or more `application/vnd.oci.image.manifest.v1+json` descriptors. Each manifest contains a `config` descriptor (`application/vnd.oci.image.config.v1+json`) and a `layers` array (`application/vnd.oci.image.layer.v1.tar+gzip` or `+zstd`), where every descriptor carries `mediaType`, `digest`, and `size`. Unlike runtime OverlayFS `0/0` character devices, OCI layer tarballs encode file deletions portably as empty files prefixed with `.wh.<filename>` (or `.wh..wh..opq` for opaque directories), which the snapshotter translates into native filesystem whiteouts when unpacking the layer into `containerd`'s snapshot store.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Export a Docker image directly as an OCI image layout directory (without dockerd quirks)\ndocker buildx build --output type=oci,dest=./app-oci.tar .\nmkdir -p ./app-oci && tar -xf ./app-oci.tar -C ./app-oci\n\n# Inspect the OCI index.json -> manifest -> config JSON chain\ncat ./app-oci/index.json | jq .\nMANIFEST=$(jq -r '.manifests[0].digest | sub(\"sha256:\"; \"\")' ./app-oci/index.json)\ncat \"./app-oci/blobs/sha256/${MANIFEST}\" | jq '{schemaVersion, mediaType, config, layers}'",
+      "productionUseCase": "Air-gapped financial and defense environments transfer verified OCI layout tarballs (with attached SBOM and Cosign signature artifacts stored as OCI referrers) across security boundaries using `oras` or `skopeo` without ever running a Docker daemon on the transfer jump host.",
+      "pitfalls": [
+        "Assuming legacy Docker Manifest V2 Schema 2 media types (`application/vnd.docker.distribution.manifest.v2+json`) and OCI media types (`application/vnd.oci.image.manifest.v1+json`) are interchangeable; older registries or scanners may reject OCI image indexes or zstd-compressed layers.",
+        "Building images with `zstd` layer compression for faster pulls without verifying that every production node runs containerd >= 1.5 and a compatible registry, causing pull failures on older clusters.",
+        "Confusing `docker save` (legacy Docker tarball format with `manifest.json`) with `--output type=oci` (standard OCI layout with `oci-layout` and `index.json`)."
+      ],
+      "whenToUse": "Standardize on OCI image manifests and OCI layout exports when integrating multi-tool build/sign/scan pipelines (`buildx`, `skopeo`, `oras`, `cosign`, `trivy`) across heterogeneous registries and container runtimes.",
+      "whenNotToUse": "Avoid enabling non-default OCI layer compression (such as `zstd` or `estargz`) until you confirm full compatibility across every target registry, pull-through cache, and node runtime version.",
+      "relatedTerms": [
+        {
+          "label": "Content-Addressable Storage (CAS) & Layer SHA256 DiffIDs",
+          "href": "#docker-069",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "OCI Runtime Specification (config.json Bundle & Lifecycle Hooks)",
+          "href": "#docker-071",
+          "relation": "Next"
+        },
+        {
+          "label": "OCI Distribution Spec & Registry Chunked Blob Push/Pull Protocol",
+          "href": "#docker-081",
+          "relation": "Related"
+        }
+      ]
     }
   ]
 };
