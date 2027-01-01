@@ -2222,6 +2222,366 @@ window.GLOSSARY_TRACKS["nodejs-patterns"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 61,
+      "id": "nodejs-patterns-061",
+      "term": "libuv Event Loop Phases (Timers, Poll, Check, Close)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Think of the Node.js event loop as a deterministic multi-station assembly line managed by the C library libuv, rather than a single generic callback queue. On every revolution (tick), the loop visits distinct stations in a fixed order: expired timers, pending OS callbacks, I/O polling, immediate check handlers, and socket close callbacks. Between every single callback execution, Node.js pauses the assembly line to drain its high-priority microtask queues (process.nextTick and Promise jobs) before moving forward.",
+      "underTheHood": "Each iteration of uv_run() executes six internal phases: timers (min-heap of expired setTimeout/setInterval handles), pending callbacks (deferred TCP errors like ECONNREFUSED), idle/prepare (internal libuv bookkeeping), poll (blocks in epoll_wait, kqueue, or IOCP up to the nearest timer deadline to harvest ready I/O descriptors and run their callbacks), check (executes setImmediate callbacks), and close callbacks (handles like socket.on('close')). The poll phase dynamically computes its kernel wait timeout: it becomes zero if the check queue is non-empty or a timer is already expired, preventing unnecessary sleeping. Since Node.js v11, microtasks (nextTickQueue followed by V8's Promise microtask queue) are flushed immediately after each individual JavaScript callback finishes, not only at phase boundaries, aligning Node.js execution order with browser event loops.",
+      "exampleLabel": "Node.js",
+      "example": "import { readFile } from 'node:fs';\n\n// Inside an I/O poll callback, Check (setImmediate) always runs before Timers\nreadFile(import.meta.filename, () => {\n  setTimeout(() => console.log('4. timers phase (setTimeout 0)'), 0);\n  setImmediate(() => console.log('3. check phase (setImmediate)'));\n\n  // Microtasks flush before leaving the current poll callback\n  Promise.resolve().then(() => console.log('2. promise microtask'));\n  process.nextTick(() => console.log('1. nextTick microtask'));\n});\n\n// Top-level timer vs immediate ordering is non-deterministic\n// because process startup latency may exceed the 1ms timer floor.",
+      "productionUseCase": "Diagnosing subtle race conditions in custom HTTP servers and database drivers where a socket's 'close' event fires after a queued timer or where a resource cleanup hook scheduled with setTimeout(fn, 0) executes later than a setImmediate handler queued during an I/O callback. Understanding that the poll phase is where Node.js sleeps also explains why an idle server consumes near-zero CPU while waiting on tens of thousands of open keep-alive sockets.",
+      "pitfalls": [
+        "Assuming setTimeout(fn, 0) always runs before setImmediate(fn) at the top level; libuv clamps 0ms timers to 1ms, so OS scheduling jitter at startup makes their relative order non-deterministic outside an I/O callback.",
+        "Holding an unref-less active handle (such as an uncleaned setInterval or open net.Server) in the timers or poll phase prevents uv_loop_alive() from returning false, causing CLI tools and test runners to hang indefinitely.",
+        "Expecting close callbacks to run synchronously after calling socket.destroy(); libuv defers 'close' emission to the close callbacks phase of the loop, so listeners attached immediately after destroy() still fire."
+      ],
+      "whenToUse": "Apply phase-level reasoning when authoring low-level networking protocols, custom streams, graceful shutdown hooks, or diagnosing ordering bugs between timers, I/O completions, and close events.",
+      "whenNotToUse": "Do not build business logic that relies on fragile cross-phase timing races between setTimeout and setImmediate; express explicit causal dependencies using Promises, async/await, or event listeners instead.",
+      "relatedTerms": [
+        {
+          "label": "process.nextTick vs. setImmediate vs. setTimeout(fn, 0)",
+          "href": "#nodejs-patterns-016",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Microtask Queue Starvation (nextTick & Promise Recursion Trap)",
+          "href": "#nodejs-patterns-062",
+          "relation": "Next"
+        },
+        {
+          "label": "Network Poller (netpoller & Non-Blocking OS Multiplexing)",
+          "href": "golang.html#golang-064",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 62,
+      "id": "nodejs-patterns-062",
+      "term": "Microtask Queue Starvation (nextTick & Promise Recursion Trap)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Microtasks act like an express VIP lane that must empty completely before the event loop is allowed to move to the next timer or network packet. If a function recursively schedules another process.nextTick or resolved Promise without ever yielding to a macrotask phase, the VIP lane never empties. As a result, libuv can never reach the poll phase, effectively freezing all incoming HTTP requests, timers, and OS signals even though the code looks asynchronous.",
+      "underTheHood": "Node.js maintains two distinct microtask structures: its internal nextTickQueue (backed by a linked list in internal/process/task_queues.js) and V8's native MicrotaskQueue for Promise reactions and queueMicrotask(). Whenever the JS call stack unwinds back to C++, Node.js invokes processTicksAndRejections(), which loops until nextTickQueue is completely empty, then invokes V8's PerformMicrotaskCheckpoint(). If a Promise .then() callback enqueues another process.nextTick(), Node.js re-drains nextTickQueue before returning control to libuv. Because there is no iteration cap on draining these queues, infinite microtask recursion traps the thread inside the microtask checkpoint forever, starving epoll/kqueue I/O polling and causing health checks to time out.",
+      "exampleLabel": "Node.js",
+      "example": "// BAD: Recursively scheduling nextTick starves timers and I/O forever\nfunction starveLoop(remaining) {\n  if (remaining <= 0) return;\n  process.nextTick(() => starveLoop(remaining - 1));\n}\n\n// GOOD: Yield via setImmediate so libuv can service I/O and timers each tick\nfunction yieldSafely(remaining, onDone) {\n  if (remaining <= 0) return onDone();\n  // Do a small slice of work, then defer to the Check phase\n  setImmediate(() => yieldSafely(remaining - 1, onDone));\n}\n\nsetTimeout(() => console.log('Timer fires promptly!'), 10);\nyieldSafely(5000, () => console.log('Batch finished without starvation'));",
+      "productionUseCase": "Investigating an API gateway whose CPU sits at 100% and whose /healthz endpoint stops responding while processing a batch of cached records. A developer replaced a synchronous cache lookup with Promise.resolve(cachedValue) inside an unbounded recursive pagination loop; because every page hit the in-memory cache synchronously, the Promise microtask chain ran 100,000 iterations without yielding to libuv's poll phase.",
+      "pitfalls": [
+        "Assuming async/await automatically yields to the event loop; awaiting an already-resolved Promise or non-Promise value only schedules a microtask, which still runs before any I/O or timer callbacks.",
+        "Using process.nextTick() to break up recursive CPU work instead of setImmediate(); nextTick runs before I/O polling and will completely lock out network traffic until the recursion terminates.",
+        "Returning cached Promises inside an unbounded while-loop in an Express/Fastify handler, creating accidental microtask bursts when cache hit rates approach 100%."
+      ],
+      "whenToUse": "Use process.nextTick() strictly for tiny, bounded, single-hop deferrals—such as allowing callers to attach EventEmitter listeners before emitting an initial error or ready event—and prefer queueMicrotask() for standards-compliant microtasks.",
+      "whenNotToUse": "Never use process.nextTick(), queueMicrotask(), or tight resolved-Promise recursion to chunk iterative workloads, poll for state changes, or retry operations; use setImmediate() or timers instead.",
+      "relatedTerms": [
+        {
+          "label": "libuv Event Loop Phases (Timers, Poll, Check, Close)",
+          "href": "#nodejs-patterns-061",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Cooperative CPU Partitioning (setImmediate Slicing)",
+          "href": "#nodejs-patterns-066",
+          "relation": "Next"
+        },
+        {
+          "label": "Promises, Microtask Resolution & Promisification (util.promisify)",
+          "href": "#nodejs-patterns-010",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 63,
+      "id": "nodejs-patterns-063",
+      "term": "Event Loop Blocking Anti-Pattern (ReDoS, Sync Crypto & Large JSON)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Because a Node.js process serves all concurrent network connections from a single JavaScript main thread, any synchronous computation that takes 500 milliseconds stalls every other user for at least 500 milliseconds. Unlike a thread-per-request server where one slow request only ties up one worker thread, a single catastrophic regex, synchronous password hash, or giant JSON.parse() call in Node.js creates an immediate global outage for every in-flight socket on that instance.",
+      "underTheHood": "V8 executes JavaScript synchronously on the main thread without preemptive time-slicing between JS callbacks. When a callback executes a backtracking regular expression (exponential O(2^n) NFA backtracking in V8's Irregexp engine), a synchronous libuv/OpenSSL binding (fs.readFileSync, crypto.pbkdf2Sync, zlib.deflateSync), or a monolithic JSON.parse()/JSON.stringify() on a 50MB payload, libuv cannot return to epoll_wait/kqueue. Incoming TCP SYN/ACK packets sit unread in the kernel's accept and receive buffers, timers drift past their deadlines, and upstream load balancers mark the instance unhealthy and cascade traffic onto remaining peers.",
+      "exampleLabel": "Node.js",
+      "example": "import { pbkdf2 } from 'node:crypto';\nimport { promisify } from 'node:util';\n\nconst pbkdf2Async = promisify(pbkdf2);\n\n// BAD: Blocks the main JS thread for ~80ms per login, capping RPS at ~12\n// const hash = crypto.pbkdf2Sync(password, salt, 210_000, 32, 'sha256');\n\n// GOOD: Offloads hashing to the libuv C++ thread pool\nexport async function hashPassword(password, salt) {\n  const derivedKey = await pbkdf2Async(password, salt, 210_000, 32, 'sha256');\n  return derivedKey.toString('hex');\n}\n\n// GOOD: Guard regexes against ReDoS by capping input length and avoiding nested quantifiers\nexport function isSafeSlug(input) {\n  return input.length <= 128 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input);\n}",
+      "productionUseCase": "Mitigating a production p99 latency spike from 15ms to 4,200ms in a B2B webhook processor. CPU flamegraphs revealed that logging middleware called JSON.stringify() on raw 20MB webhook payloads on every request, while an email validation regex suffered catastrophic backtracking on malformed user-supplied headers.",
+      "pitfalls": [
+        "Assuming built-in JavaScript methods like JSON.parse(), JSON.stringify(), or Array.prototype.sort() are non-blocking; they run entirely synchronously on the main thread and scale linearly or worse with payload size.",
+        "Using *Sync filesystem or crypto APIs inside request handlers after startup; while fs.readFileSync() is acceptable during process boot before listening on a port, invoking it per request destroys concurrency.",
+        "Deploying user-facing regular expressions with overlapping or nested quantifiers (such as (a+)+$) without testing via linear-time engines (re2) or strict input length bounds."
+      ],
+      "whenToUse": "Audit for event loop blocking whenever p99 latency spikes under moderate concurrency, when adding regex parsers or schema validators, or when serializing large database result sets and audit logs.",
+      "whenNotToUse": "Do not prematurely offload sub-millisecond synchronous operations (like parsing a 2KB JSON body or running a simple string split) to Worker Threads, as structured-clone serialization overhead will exceed the compute cost.",
+      "relatedTerms": [
+        {
+          "label": "Non-Blocking I/O vs. Synchronous Blocking Calls",
+          "href": "#nodejs-patterns-002",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Event Loop Lag & Utilization Monitoring (perf_hooks)",
+          "href": "#nodejs-patterns-064",
+          "relation": "Next"
+        },
+        {
+          "label": "Head-of-Line (HoL) Blocking Across Network, Queues & Storage",
+          "href": "system-design.html#system-design-080",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 64,
+      "id": "nodejs-patterns-064",
+      "term": "Event Loop Lag & Utilization Monitoring (perf_hooks)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "CPU percentage alone is a misleading health metric for Node.js because a single-threaded event loop can be 100% saturated while an 8-core host reports only 12.5% total CPU usage. Event Loop Delay (lag) measures how late a scheduled timer fires compared to its target time, while Event Loop Utilization (ELU) measures the exact fraction of wall-clock time the loop spent actively executing JavaScript and callbacks versus waiting idly in the OS poller.",
+      "underTheHood": "The node:perf_hooks module exposes monitorEventLoopDelay({ resolution }) and performance.eventLoopUtilization(). Internally, monitorEventLoopDelay installs a high-resolution libuv timer at the requested millisecond interval, measures the actual delta via uv_hrtime(), and records the excess delay into an HDR (High Dynamic Range) histogram in C++ with minimal allocation overhead. performance.eventLoopUtilization(prev) reads libuv's uv_metrics_idle_time() counter, which accumulates nanoseconds spent blocked inside epoll_wait/kqueue/IOCP; subtracting idle time from elapsed wall-clock time yields active time and an accurate utilization ratio between 0.0 and 1.0 even inside CPU-throttled containers.",
+      "exampleLabel": "Node.js",
+      "example": "import { monitorEventLoopDelay, performance } from 'node:perf_hooks';\n\nconst histogram = monitorEventLoopDelay({ resolution: 20 });\nhistogram.enable();\nlet prevELU = performance.eventLoopUtilization();\n\nconst timer = setInterval(() => {\n  const elu = performance.eventLoopUtilization(prevELU);\n  prevELU = performance.eventLoopUtilization();\n  console.log(JSON.stringify({\n    p99LagMs: +(histogram.percentile(99) / 1e6).toFixed(2),\n    maxLagMs: +(histogram.max / 1e6).toFixed(2),\n    eluRatio: +elu.utilization.toFixed(3)\n  }));\n  histogram.reset();\n}, 5000);\ntimer.unref(); // Do not keep the process alive during shutdown",
+      "productionUseCase": "Feeding real-time p99 event loop delay and ELU ratios into Prometheus dashboards and Kubernetes autoscalers, as well as triggering HTTP 503 load shedding when ELU exceeds 0.85 or p99 lag crosses 100ms—long before upstream load balancers suffer TCP timeouts and cascading retries.",
+      "pitfalls": [
+        "Forgetting to call histogram.reset() after scraping metrics, which causes the histogram to accumulate stale historical spikes forever and masks whether an incident has recovered.",
+        "Setting monitorEventLoopDelay({ resolution: 1 }) in high-throughput services; a 1ms polling timer wakes the loop 1,000 times per second unnecessarily, whereas 10ms–20ms provides accurate p99 visibility at negligible cost.",
+        "Forgetting to call .unref() on the metrics reporting setInterval handle, preventing graceful shutdown from exiting cleanly once the HTTP server drains."
+      ],
+      "whenToUse": "Enable both monitorEventLoopDelay and eventLoopUtilization in every production Node.js HTTP/RPC service and export them alongside heap and request-latency metrics.",
+      "whenNotToUse": "Do not use event loop lag as the sole signal for I/O bottlenecks such as slow downstream SQL queries or DNS timeouts; a process waiting on slow network I/O exhibits near-zero ELU and low lag.",
+      "relatedTerms": [
+        {
+          "label": "Event Loop Blocking Anti-Pattern (ReDoS, Sync Crypto & Large JSON)",
+          "href": "#nodejs-patterns-063",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Load Shedding & Adaptive Admission Control Under Event-Loop Lag",
+          "href": "#nodejs-patterns-092",
+          "relation": "Next"
+        },
+        {
+          "label": "Tail Latency (p95, p99, p99.9) & Fan-Out Amplification",
+          "href": "system-design.html#system-design-004",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 65,
+      "id": "nodejs-patterns-065",
+      "term": "libuv Thread Pool Mechanics & UV_THREADPOOL_SIZE Tuning",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Although Node.js runs JavaScript on one main thread, the runtime quietly maintains a background C++ worker pool (defaulting to 4 threads) to handle OS operations that lack true non-blocking kernel interfaces. Every async filesystem call, dns.lookup(), zlib compression, and crypto.pbkdf2/scrypt/randomBytes call competes for those exact same 4 threads. If 4 slow DNS lookups or password hashes occupy the pool, every unrelated file read in your application queues up behind them.",
+      "underTheHood": "libuv initializes a fixed-size pool of pthreads (or Windows threads) lazily on the first uv_queue_work() call, reading process.env.UV_THREADPOOL_SIZE (default 4, maximum 1024). All queued work items share a single FIFO queue protected by a mutex (uv__work_submit). Crucially, network sockets (TCP/UDP) and dns.resolve*() bypass the thread pool entirely via non-blocking OS pollers (epoll/kqueue/IOCP) and c-ares, whereas dns.lookup() invokes the blocking POSIX getaddrinfo() syscall inside the thread pool. Because libuv caches the pool size upon first thread creation, mutating process.env.UV_THREADPOOL_SIZE after any fs, crypto, or DNS operation has already executed has zero effect.",
+      "exampleLabel": "Node CLI",
+      "example": "# Set UV_THREADPOOL_SIZE in the environment BEFORE Node.js starts\n# Size conservatively to match available vCPUs (e.g., 8–16), not 1024\nUV_THREADPOOL_SIZE=16 node --max-old-space-size=1536 dist/server.js\n\n# Quick diagnostic script to verify thread pool contention in staging:\n# 8 parallel scrypt calls take ~2x duration with default size=4,\n# and ~1x duration when UV_THREADPOOL_SIZE=8 on an 8-core machine.\nUV_THREADPOOL_SIZE=8 node -e \"\n  const { scrypt } = require('node:crypto');\n  const t0 = performance.now();\n  for (let i = 0; i < 8; i++) {\n    scrypt('pw', 'salt', 64, () => console.log(i, (performance.now() - t0).toFixed(1), 'ms'));\n  }\n\"",
+      "productionUseCase": "Resolving intermittent 5-second spikes on static file reads and TLS handshakes in a microservice that made heavy outbound HTTP calls via dns.lookup() while also compressing large gzip responses with zlib. Increasing UV_THREADPOOL_SIZE from 4 to 16 and caching DNS lookups eliminated head-of-line queuing across the shared pool.",
+      "pitfalls": [
+        "Setting process.env.UV_THREADPOOL_SIZE inside application code after importing a module that already touched the filesystem or DNS; once libuv spawns the pool, changes to the env var are silently ignored.",
+        "Blindly setting UV_THREADPOOL_SIZE=128 inside a 2-vCPU container, which causes severe Linux CFS CPU throttling, excessive context switching, and extra per-thread stack memory overhead.",
+        "Assuming dns.lookup() uses the non-blocking network poller; under slow corporate or Kubernetes CoreDNS servers, blocked getaddrinfo() calls will starve fs and crypto operations."
+      ],
+      "whenToUse": "Tune UV_THREADPOOL_SIZE upward (typically 8–32, matched to host vCPUs and I/O wait ratio) when profiling shows high latency on concurrent fs, zlib, crypto, or dns.lookup() workloads.",
+      "whenNotToUse": "Do not tune UV_THREADPOOL_SIZE to speed up pure TCP/HTTP network I/O or CPU-bound JavaScript loops; neither uses the libuv thread pool (use Worker Threads for JS CPU work).",
+      "relatedTerms": [
+        {
+          "label": "libuv Event Loop Phases (Timers, Poll, Check, Close)",
+          "href": "#nodejs-patterns-061",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Worker Threads & Bounded Worker Pool Pattern",
+          "href": "#nodejs-patterns-067",
+          "relation": "Next"
+        },
+        {
+          "label": "CPU Quotas, Shares & Pinning (--cpus, --cpu-shares & CFS Throttling)",
+          "href": "docker.html#docker-054",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 66,
+      "id": "nodejs-patterns-066",
+      "term": "Cooperative CPU Partitioning (setImmediate Slicing)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "When you have a moderately heavy JavaScript loop—such as transforming 50,000 in-memory records—and spawning Worker Threads is overkill or impossible due to closure state, you can voluntarily break the loop into small time slices. After processing each chunk (say 200 items or 5 milliseconds of work), the algorithm yields control back to the event loop with setImmediate(), letting Node.js flush pending HTTP responses and heartbeats before resuming the next slice.",
+      "underTheHood": "Cooperative partitioning leverages libuv's check phase via setImmediate() (or timers/promises setImmediate). When an async loop awaits setImmediate(), V8 suspends the async function, unwinds the stack, and lets libuv complete the current tick, run the poll phase for ready sockets, fire expired timers, and then re-enter the check phase to resume the loop. Using a time budget (checking performance.now() against a 5ms–10ms quantum) is more robust than a fixed item count because individual record processing times vary across inputs and CPU speeds. While total wall-clock time for the batch increases slightly due to interleaving, tail latency for concurrent requests stays flat.",
+      "exampleLabel": "Node.js",
+      "example": "import { setImmediate as yieldToLoop } from 'node:timers/promises';\n\n// Process a large array in <= 5ms slices so HTTP requests stay responsive\nexport async function transformWithYield(records, transformFn, signal) {\n  const results = new Array(records.length);\n  let sliceStart = performance.now();\n\n  for (let i = 0; i < records.length; i++) {\n    results[i] = transformFn(records[i]);\n\n    // Yield to libuv poll/timers phases once our time slice expires\n    if (performance.now() - sliceStart >= 5) {\n      signal?.throwIfAborted();\n      await yieldToLoop();\n      sliceStart = performance.now();\n    }\n  }\n  return results;\n}",
+      "productionUseCase": "Keeping an interactive analytics API responsive while compiling 100,000-row CSV exports or running in-memory graph traversals on a single-core container where adding Worker Threads would exceed the tight memory ceiling. Time-sliced yielding kept p99 health-check and API latencies under 15ms during export bursts.",
+      "pitfalls": [
+        "Yielding on every single iteration (await setImmediate() per element) instead of batching by time budget, which adds tens of milliseconds of scheduling overhead per thousand items.",
+        "Yielding with Promise.resolve() instead of setImmediate(); resolved Promises stay in the microtask queue and never allow libuv to enter the poll phase.",
+        "Mutating shared in-memory data structures across yield boundaries without guarding against concurrent requests reading half-updated state."
+      ],
+      "whenToUse": "Use setImmediate() time-slicing for infrequent, loop-structured JS tasks (10ms–200ms) that rely on existing main-thread closures or run in memory-constrained single-vCPU environments.",
+      "whenNotToUse": "Do not use cooperative slicing for sustained heavy CPU workloads (image processing, ML inference, AST compilation, crypto) on multi-core hosts; it still consumes 100% of a single core and cannot parallelize across cores like Worker Threads.",
+      "relatedTerms": [
+        {
+          "label": "Microtask Queue Starvation (nextTick & Promise Recursion Trap)",
+          "href": "#nodejs-patterns-062",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Worker Threads & Bounded Worker Pool Pattern",
+          "href": "#nodejs-patterns-067",
+          "relation": "Next"
+        },
+        {
+          "label": "Event Loop Lag & Utilization Monitoring (perf_hooks)",
+          "href": "#nodejs-patterns-064",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 67,
+      "id": "nodejs-patterns-067",
+      "term": "Worker Threads & Bounded Worker Pool Pattern",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Worker Threads give Node.js true multi-core JavaScript parallelism by running independent V8 isolates and libuv event loops inside OS threads of the same process. Because booting a new Worker Thread is expensive (tens of milliseconds and megabytes of V8 heap), production systems never spawn a worker per request; instead, they pre-allocate a bounded pool of reusable workers with a capped task queue that applies backpressure when saturated.",
+      "underTheHood": "Each node:worker_threads Worker instantiates its own V8 Isolate, heap, and libuv event loop on a dedicated OS thread, communicating with the parent thread via MessagePort channels serialized using the HTML Structured Clone algorithm (or zero-copy ArrayBuffer transfer lists). Spawning a Worker reloads module graphs and initializes V8 snapshots, costing ~20–60ms and ~10–30MB RSS per worker. A bounded worker pool (implemented directly or via battle-tested libraries like Piscina) keeps N workers warm (typically Math.max(1, os.availableParallelism() - 1)), dispatches tasks to idle workers, rejects or sheds tasks when maxQueue is reached, and replaces workers that crash with uncaught exceptions.",
+      "exampleLabel": "Node.js",
+      "example": "import { Worker } from 'node:worker_threads';\n\nexport class BoundedWorkerPool {\n  constructor(scriptPath, size, maxQueue = 100) {\n    this.idle = [];\n    this.queue = [];\n    this.maxQueue = maxQueue;\n    for (let i = 0; i < size; i++) this.idle.push(new Worker(scriptPath));\n  }\n  run(payload) {\n    if (this.queue.length >= this.maxQueue) {\n      return Promise.reject(new Error('Worker pool queue saturated'));\n    }\n    return new Promise((resolve, reject) => {\n      this.queue.push({ payload, resolve, reject });\n      this._dispatch();\n    });\n  }\n  _dispatch() {\n    if (!this.idle.length || !this.queue.length) return;\n    const worker = this.idle.pop();\n    const { payload, resolve, reject } = this.queue.shift();\n    worker.once('message', (res) => { this.idle.push(worker); resolve(res); this._dispatch(); });\n    worker.once('error', (err) => { reject(err); this._dispatch(); });\n    worker.postMessage(payload);\n  }\n}",
+      "productionUseCase": "Offloading PDF rendering, GraphQL query parsing, bcrypt/argon2 hashing, and JSON schema compilation in a high-throughput API server to a Piscina worker pool sized to container vCPUs, keeping the main HTTP event loop lag below 5ms while saturating all 4 allocated CPU cores.",
+      "pitfalls": [
+        "Spawning a new Worker inside every HTTP request handler, which exhausts container memory, triggers OOMKills, and burns more CPU on V8 isolate startup than on the actual computation.",
+        "Passing massive deeply-nested JavaScript objects via postMessage() without transfer lists or SharedArrayBuffer; structured cloning runs synchronously on both the sender and receiver threads and can itself block the main event loop.",
+        "Sizing the pool with os.cpus().length instead of os.availableParallelism() inside Docker/Kubernetes containers, oversubscribing cgroup CPU quotas and causing severe CFS throttling."
+      ],
+      "whenToUse": "Use a bounded Worker Thread pool for sustained CPU-intensive JavaScript workloads (compression, parsing, templating, image/PDF manipulation, crypto) that exceed ~5–10ms on the main thread.",
+      "whenNotToUse": "Do not use Worker Threads for I/O-bound tasks like database queries or HTTP fetches; Node.js's main libuv event loop handles thousands of concurrent I/O operations far more efficiently than extra V8 isolates.",
+      "relatedTerms": [
+        {
+          "label": "Cooperative CPU Partitioning (setImmediate Slicing)",
+          "href": "#nodejs-patterns-066",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Zero-Copy Shared Memory (SharedArrayBuffer, Atomics & MessageChannel)",
+          "href": "#nodejs-patterns-068",
+          "relation": "Next"
+        },
+        {
+          "label": "Bulkhead Isolation Pattern (Dedicated Pools & Concurrency Quotas)",
+          "href": "#nodejs-patterns-090",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 68,
+      "id": "nodejs-patterns-068",
+      "term": "Zero-Copy Shared Memory (SharedArrayBuffer, Atomics & MessageChannel)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "By default, sending data between the main thread and a Worker Thread copies the entire payload like mailing a photocopy. Node.js offers two zero-copy alternatives: ownership transfer (handing over an ArrayBuffer so the sender loses access instantly without copying bytes) and SharedArrayBuffer (placing a binary buffer in shared RAM that multiple threads read and write simultaneously, coordinated safely with hardware-level Atomics instructions).",
+      "underTheHood": "When postMessage(buf, [buf.buffer]) is called with a transferList, V8 detaches the BackingStore pointer from the sender's ArrayBuffer (setting its byteLength to 0) and attaches the same native memory pointer to a new ArrayBuffer in the receiver's Isolate in O(1) time. For true concurrent access, SharedArrayBuffer allocates a reference-counted off-heap backing store shared across isolates; typed array views (Int32Array, BigInt64Array) operate on it using Atomics.add, Atomics.compareExchange, Atomics.wait, and Atomics.notify, which compile down to CPU lock-prefixed/LL-SC atomic instructions and futex-based thread parking. MessageChannel creates paired MessagePort endpoints that can be transferred between workers to establish direct worker-to-worker pipes without routing through the main thread.",
+      "exampleLabel": "Node.js",
+      "example": "import { Worker, isMainThread, workerData } from 'node:worker_threads';\n\nif (isMainThread) {\n  // 4-byte shared slot for an atomic lock-free counter\n  const sab = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);\n  const view = new Int32Array(sab);\n  const worker = new Worker(import.meta.filename, { workerData: sab });\n\n  worker.on('exit', () => console.log('Final atomic count:', Atomics.load(view, 0)));\n} else {\n  const view = new Int32Array(workerData);\n  // Hardware-atomic increments prevent lost updates across threads\n  for (let i = 0; i < 10_000; i++) {\n    Atomics.add(view, 0, 1);\n  }\n}",
+      "productionUseCase": "Building a low-latency telemetry aggregator or binary video/audio frame processor where 4MB buffers flow between a main ingestion thread and a pool of compression workers at 500 frames per second without triggering gigabytes per second of structured-clone copies and GC pressure.",
+      "pitfalls": [
+        "Calling Atomics.wait() on the Node.js main thread, which blocks the event loop thread at the OS futex level (use Atomics.waitAsync() on the main thread instead).",
+        "Transferring a Node.js Buffer's underlying .buffer directly when the Buffer was allocated from Node's shared 8KB slab pool (Buffer.allocUnsafe), which accidentally detaches unrelated Buffers sharing the same pool slab.",
+        "Reading or writing multi-byte structures in a SharedArrayBuffer without Atomics synchronization or a lock-free ring buffer protocol, introducing subtle data races and CPU cache-visibility bugs."
+      ],
+      "whenToUse": "Use ArrayBuffer transfer lists for large one-way binary handoffs (>64KB) and SharedArrayBuffer with Atomics for high-frequency shared counters, ring buffers, or read-heavy lookup tables across workers.",
+      "whenNotToUse": "Do not use SharedArrayBuffer for small JSON payloads or infrequent RPC messages between workers; the complexity of manual binary encoding and lock-free synchronization far outweighs structured cloning cost.",
+      "relatedTerms": [
+        {
+          "label": "Worker Threads & Bounded Worker Pool Pattern",
+          "href": "#nodejs-patterns-067",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Buffer Internals, Off-Heap Memory & Buffer.allocUnsafe Hazards",
+          "href": "#nodejs-patterns-074",
+          "relation": "Related"
+        },
+        {
+          "label": "Lock Sharding & CPU Cache-Line Padding (False Sharing)",
+          "href": "golang.html#golang-092",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 69,
+      "id": "nodejs-patterns-069",
+      "term": "Implicit Context Propagation with AsyncLocalStorage",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "In a single-threaded async runtime, thousands of requests interleave on the same thread, so traditional Thread-Local Storage (TLS) does not work. AsyncLocalStorage provides request-scoped implicit context—like a transparent backpack attached to an execution chain—so that every Promise, timer, and database callback spawned during an HTTP request can automatically read the current requestId, tenantId, or trace span without threading a ctx parameter through twenty function signatures.",
+      "underTheHood": "AsyncLocalStorage in node:async_hooks hooks into V8's ContinuationPreservedEmbedderData (since Node.js 20+ via native V8 AsyncContextFrame optimizations) and libuv async resource lifecycles. Calling als.run(store, callback) binds the store object to the active asynchronous execution context; whenever a Promise reaction, setTimeout, fs callback, or EventEmitter tick is scheduled within that context, V8/Node snapshots the current store reference and restores it before invoking the continuation. This avoids the heavy per-hook JS callback overhead of legacy async_hooks.createHook(), reducing context propagation overhead to a few percent in modern Node.js LTS releases.",
+      "exampleLabel": "Node.js",
+      "example": "import { AsyncLocalStorage } from 'node:async_hooks';\nimport { randomUUID } from 'node:crypto';\nimport { createServer } from 'node:http';\n\nconst requestContext = new AsyncLocalStorage();\n\nfunction log(message) {\n  const store = requestContext.getStore();\n  console.log(JSON.stringify({ reqId: store?.reqId ?? 'none', message }));\n}\n\ncreateServer((req, res) => {\n  const store = { reqId: req.headers['x-request-id'] || randomUUID() };\n  requestContext.run(store, async () => {\n    log('Request started');\n    await new Promise((r) => setTimeout(r, 10)); // Context survives async hop\n    log('Request finished');\n    res.end('ok');\n  });\n}).listen(3000);",
+      "productionUseCase": "Automatically enriching every Pino structured log line, PostgreSQL query comment, and OpenTelemetry trace span with the active correlation ID, authenticated user ID, and feature-flag snapshot across a deeply layered modular monolith without polluting pure domain function signatures.",
+      "pitfalls": [
+        "Calling als.enterWith(store) instead of als.run(store, fn); enterWith mutates the current async context permanently for the rest of the execution turn and can leak context across unrelated sibling handlers.",
+        "Losing context across custom userland callback queues (such as manual connection pools or batching buffers) that invoke callbacks from a different async tick; wrap queued callbacks with AsyncResource.bind() to preserve the caller's store.",
+        "Storing large mutable objects (like entire HTTP req/res objects or large payloads) inside the ALS store, which keeps them strongly reachable in memory for the lifetime of every detached background timer or promise."
+      ],
+      "whenToUse": "Use AsyncLocalStorage for cross-cutting observability concerns—request correlation IDs, OpenTelemetry spans, structured logger bindings, and read-only tenant/auth metadata.",
+      "whenNotToUse": "Do not use AsyncLocalStorage as a hidden global service locator to pass core business inputs or mutable domain state; explicit function arguments remain far easier to test and reason about.",
+      "relatedTerms": [
+        {
+          "label": "Structured JSON Logging & Request Correlation IDs",
+          "href": "#nodejs-patterns-057",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "OpenTelemetry Auto-Instrumentation & Distributed Trace Propagation",
+          "href": "#nodejs-patterns-099",
+          "relation": "Next"
+        },
+        {
+          "label": "V8 Generational Garbage Collection (Scavenger & Mark-Sweep-Compact)",
+          "href": "#nodejs-patterns-070",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 70,
+      "id": "nodejs-patterns-070",
+      "term": "V8 Generational Garbage Collection (Scavenger & Mark-Sweep-Compact)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "V8's garbage collector is built around the generational hypothesis: most objects created during an HTTP request die within milliseconds, while a small minority (caches, config, connection pools) live for hours. V8 splits the heap into a small, fast Young Generation (New Space) swept frequently by a copying Scavenger, and a large Old Generation (Old Space) cleaned less often by an incremental, concurrent Mark-Sweep-Compact collector.",
+      "underTheHood": "New Space is divided into two equal semi-spaces (From-Space and To-Space, typically 1MB–64MB total). Allocations happen via ultra-fast bump-pointer arithmetic; when From-Space fills, a Minor GC (parallel Scavenger) copies surviving objects to To-Space and swaps the spaces in ~1–3ms. Objects surviving two Scavenge cycles are promoted to Old Space. Major GC cleans Old Space using tri-color concurrent marking (background threads trace object graphs while JS runs, assisted by write barriers), lazy sweeping, and selective compaction to eliminate fragmentation. Large objects (>256KB) bypass New Space entirely and allocate directly in Large Object Space, meaning they are never copied by Scavenger and only reclaimed during Major GC.",
+      "exampleLabel": "Node CLI",
+      "example": "# Trace Minor (Scavenge) and Major (Mark-Compact) GC pauses in staging\nnode --trace-gc --trace-gc-verbose dist/server.js\n\n# Increase New Space semi-space size (MB) for allocation-heavy APIs\n# so short-lived request objects die in Scavenge instead of promoting to Old Space\nnode --max-semi-space-size=64 --max-old-space-size=2048 dist/server.js\n\n# Programmatically inspect V8 heap space breakdown at runtime:\nnode -e \"\n  const v8 = require('node:v8');\n  console.table(v8.getHeapSpaceStatistics().map(s => ({\n    space: s.space_name,\n    usedMB: +(s.space_used_size / 1e6).toFixed(2),\n    limitMB: +(s.space_size / 1e6).toFixed(2)\n  })));\n\"",
+      "productionUseCase": "Eliminating 180ms p99 latency spikes in a GraphQL gateway that created large ephemeral ASTs per request. Running --trace-gc revealed premature promotion: New Space was too small, causing short-lived request objects to spill into Old Space and trigger frequent Major Mark-Compact pauses; raising --max-semi-space-size to 64MB kept them in fast Minor GCs.",
+      "pitfalls": [
+        "Ignoring premature promotion (tenuring) of request-scoped objects into Old Space, which forces frequent Major GC cycles and causes sawtooth heap graphs with multi-hundred-millisecond tail latency spikes.",
+        "Passing --expose-gc and calling global.gc() on a timer in production, which forces synchronous stop-the-world Major GC pauses that freeze the entire event loop.",
+        "Assuming heapUsed dropping slowly means a memory leak; V8 intentionally delays Major GC until Old Space approaches its dynamic allocation limit to maximize throughput."
+      ],
+      "whenToUse": "Profile GC behavior with --trace-gc and v8.getHeapStatistics() whenever p99 latency shows periodic spikes unrelated to downstream I/O or when tuning allocation-heavy gateways.",
+      "whenNotToUse": "Do not tweak V8 GC flags blindly without baseline benchmarks; overly large --max-semi-space-size values can increase Scavenge pause durations and waste container RAM.",
+      "relatedTerms": [
+        {
+          "label": "Memory Leak Anti-Patterns (Unbounded Caches, Closures, Timers, Listeners)",
+          "href": "#nodejs-patterns-071",
+          "relation": "Next"
+        },
+        {
+          "label": "V8 Heap Sizing (--max-old-space-size) Inside Containers",
+          "href": "#nodejs-patterns-075",
+          "relation": "Related"
+        },
+        {
+          "label": "Tri-Color Concurrent Mark-and-Sweep Garbage Collector",
+          "href": "golang.html#golang-070",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
