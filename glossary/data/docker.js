@@ -2922,6 +2922,366 @@ window.GLOSSARY_TRACKS["docker"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 81,
+      "id": "docker-081",
+      "term": "OCI Distribution Spec & Registry Chunked Blob Push/Pull Protocol",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Think of an OCI registry as a content-addressable HTTP object store split into two distinct planes: immutable binary blobs (layers and config JSONs) and mutable pointers (manifests and tags). Pushing an image is never a single giant tarball upload; it is a negotiated transaction where the client checks which layer digests already exist, streams only missing blobs in resumable chunks, and atomically publishes the manifest last so no reader ever sees a half-uploaded image.",
+      "underTheHood": "The OCI Distribution Specification v1.1 standardizes REST endpoints under /v2/<name>/. On push, the client issues HEAD /v2/<name>/blobs/<digest> to skip existing layers (or cross-repository mounts via POST ?mount=<digest>&from=<repo>). Missing blobs start a session via POST /v2/<name>/blobs/uploads/ returning a 202 Accepted with a Location UUID, followed by PATCH requests with Content-Range headers and a final PUT ?digest=sha256:... that triggers server-side SHA256 verification. Only after all layer and config blobs are committed does the client PUT /v2/<name>/manifests/<tag>, while OCI 1.1 also defines GET /v2/<name>/referrers/<digest> to attach SBOMs and signatures without mutating the image digest.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Authenticate and inspect an OCI registry manifest directly via curl\nTOKEN=$(curl -s \"https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/alpine:pull\" | jq -r .token)\n\n# 1. Fetch the OCI Image Index / Manifest List with strict Accept headers\ncurl -sH \"Authorization: Bearer $TOKEN\" \\\n  -H \"Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json\" \\\n  https://registry-1.docker.io/v2/library/alpine/manifests/3.20 | jq '.manifests[0]'\n\n# 2. Check blob existence (HEAD returns 200 without downloading payload)\ncurl -sI -H \"Authorization: Bearer $TOKEN\" \\\n  https://registry-1.docker.io/v2/library/alpine/blobs/sha256:<layer-digest>\n\n# 3. Query OCI 1.1 referrers API for attached SBOMs/signatures\ncurl -sH \"Authorization: Bearer $TOKEN\" \\\n  https://ghcr.io/v2/org/service/referrers/sha256:<manifest-digest> | jq '.manifests'",
+      "productionUseCase": "A platform team migrating 40 TB of container images between AWS ECR and Google Artifact Registry uses OCI cross-repository blob mounting and Skopeo copy pipelines rather than docker pull/push. Because Skopeo speaks the OCI Distribution API directly without unpacking layers to disk, the migration completes 6x faster and preserves original manifest digests and Cosign referrer signatures intact.",
+      "pitfalls": [
+        "Sending an outdated Accept header when querying /manifests/<tag> causes registries to synthesize a legacy Docker v2 schema 1 manifest on the fly, yielding a different SHA256 digest and breaking signature verification.",
+        "Configuring aggressive load-balancer timeouts or non-sticky routing in front of a self-hosted registry breaks multi-PATCH chunked uploads because upload session state is often scoped to a single registry backend instance.",
+        "Running garbage collection on a self-hosted OCI registry while active pushes are in flight can delete unreferenced blobs uploaded before their final manifest PUT if the registry is not placed in read-only mode or protected by a GC grace window."
+      ],
+      "whenToUse": "Use direct OCI Distribution API tooling (oras, crane, skopeo) whenever you need zero-daemon image promotion, registry-to-registry replication, or storing non-container artifacts like Helm charts, Wasm modules, and SBOMs alongside images.",
+      "whenNotToUse": "Do not hand-roll raw HTTP chunked upload scripts in CI when crane, skopeo, or oras already handle OAuth2 bearer token challenges, HTTP 307 S3/GCS presigned blob redirects, and retry backoff reliably.",
+      "relatedTerms": [
+        {
+          "label": "OCI Image Specification (Manifests, Config JSON & Layer Tar+Gzip)",
+          "href": "#docker-070",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Registry Pull-Through Caches, Mirrors & Avoiding Docker Hub Rate Limits",
+          "href": "#docker-082",
+          "relation": "Next"
+        },
+        {
+          "label": "Git as a Content-Addressable Merkle DAG Filesystem",
+          "href": "git.html#git-061",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 82,
+      "id": "docker-082",
+      "term": "Registry Pull-Through Caches, Mirrors & Avoiding Docker Hub Rate Limits",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Every node in a fleet pulling public base images directly from Docker Hub is both a reliability hazard and a NAT-gateway rate-limit magnet. A pull-through cache sits inside your private network (or VPC) as a transparent local proxy: the first pull fetches and caches the immutable blobs from upstream, and the next 500 nodes pull at local LAN speeds with zero upstream quota consumption.",
+      "underTheHood": "When containerd or dockerd is configured with a registry mirror (via /etc/containerd/certs.d/docker.io/hosts.toml or daemon.json registry-mirrors), pull requests route first to the mirror endpoint. On a cache miss, the mirror authenticates upstream using a single service account, streams the manifest and blobs to the client while persisting them to local object storage (S3/GCS), and records a manifest TTL. On subsequent pulls, the mirror serves blobs directly from regional storage and issues lightweight HEAD requests (which do not count against Docker Hub pull limits) or serves cached digests offline when upstream is degraded.",
+      "exampleLabel": "Config",
+      "example": "# /etc/containerd/certs.d/docker.io/hosts.toml\n# Configure containerd to route docker.io pulls through a private VPC mirror\nserver = \"https://registry-1.docker.io\"\n\n[host.\"https://mirror.internal.corp/v2/dockerhub\"]\n  # Allow pulling layers and resolving tags through the mirror\n  capabilities = [\"pull\", \"resolve\"]\n  # Skip fallback to public internet in air-gapped clusters if desired\n  override_path = true\n\n# Alternative: AWS ECR Pull-Through Cache prefix in Dockerfiles\n# FROM 123456789012.dkr.ecr.us-east-1.amazonaws.com/docker-hub/library/node:22-alpine@sha256:...\n# First pull caches upstream; subsequent cluster scale-outs stay inside VPC",
+      "productionUseCase": "During a Black Friday autoscaling surge, 120 Kubernetes nodes behind a single NAT Gateway simultaneously launch pods referencing public Docker Hub images and immediately hit HTTP 429 Too Many Requests. Deploying a regional Harbor/ECR pull-through cache eliminates the 429 outage, cuts NAT Gateway egress charges by 90%, and slashes image pull p99 from 28 seconds to 2.1 seconds.",
+      "pitfalls": [
+        "Assuming a pull-through cache protects you from upstream mutable tag deletion: if a mirror expires its tag metadata and upstream deletes or force-pushes a tag, new pulls will fail unless you mirror by immutable digest or replicate into a curated internal repo.",
+        "Forgetting that Docker Engine's registry-mirrors setting only mirrors Docker Hub (docker.io) by default, leaving pulls from ghcr.io, quay.io, and registry.k8s.io hitting the public internet unless explicitly configured in containerd hosts.toml.",
+        "Running a pull-through cache without upstream authentication credentials still subjects cache misses to anonymous IP rate limits, causing cold-cache storms after cache eviction."
+      ],
+      "whenToUse": "Always deploy a VPC-local pull-through cache (ECR Pull-Through Cache, Artifact Registry Remote Repo, or Harbor proxy cache) for any production cluster or CI farm with more than a handful of nodes.",
+      "whenNotToUse": "Do not rely solely on a pass-through cache when strict compliance requires vetting and freezing third-party base images before developers can consume them; use an explicit curated replication/promotion pipeline instead.",
+      "relatedTerms": [
+        {
+          "label": "OCI Distribution Spec & Registry Chunked Blob Push/Pull Protocol",
+          "href": "#docker-081",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Pulling, Pushing & Authenticating with Container Registries",
+          "href": "#docker-017",
+          "relation": "Related"
+        },
+        {
+          "label": "Content Delivery Networks (CDN: Push vs. Pull & Edge Caching)",
+          "href": "system-design.html#system-design-017",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 83,
+      "id": "docker-083",
+      "term": "Automated Image Vulnerability Scanning (Trivy, Grype & Docker Scout)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "A container image is a frozen bundle of OS packages and language dependencies that quietly ages into a security liability the day after it is built. Automated vulnerability scanners unpack image layers without executing the container, inventory every installed package version, and cross-reference them against continuously updated CVE advisories so broken dependencies are caught in CI and monitored in production.",
+      "underTheHood": "Scanners like Trivy, Grype, and Docker Scout parse the OCI manifest and walk each compressed tar layer in order, respecting overlay2 whiteout (.wh.*) files so deleted packages are not falsely reported. They extract OS package databases (/var/lib/dpkg/status, /lib/apk/db/installed, /var/lib/rpm/rpmdb.sqlite) alongside application lockfiles and Go/Rust compiled binary build-info sections (debug/buildinfo). Extracted package-version tuples (PURLs) are matched against normalized vulnerability databases (NVD, Alpine SecDB, Debian Security Tracker, OSV, GHSA) using ecosystem-specific version comparators, then filtered by severity and fix availability.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Scan a freshly built image in CI, failing only on fixable HIGH/CRITICAL CVEs\ntrivy image \\\n  --severity HIGH,CRITICAL \\\n  --ignore-unfixed \\\n  --exit-code 1 \\\n  --format table \\\n  --scanners vuln,secret \\\n  ghcr.io/acme/payments-api:sha-9f4c2a1\n\n# Export SARIF report for GitHub Security tab code-scanning alerts\ntrivy image --format sarif --output trivy-results.sarif \\\n  ghcr.io/acme/payments-api:sha-9f4c2a1\n\n# Compare against Docker Scout for base-image upgrade recommendations\ndocker scout recommendations ghcr.io/acme/payments-api:sha-9f4c2a1",
+      "productionUseCase": "A fintech CI pipeline runs Trivy on every pull request with --ignore-unfixed --severity CRITICAL to block merges introducing known-exploitable OpenSSL or glibc flaws, while a nightly registry-side continuous scanner re-evaluates already-deployed production digests against newly published zero-day CVEs and pages owners within 30 minutes of disclosure.",
+      "pitfalls": [
+        "Scanning only at build time creates a dangerous blind spot because an image with zero CVEs on Monday can inherit a critical zero-day CVE on Wednesday without a single line of code changing.",
+        "Blocking CI merges on unfixable or low-severity CVEs triggers alert fatigue and pushes developers to disable the scanner or add blanket ignore rules that hide real vulnerabilities.",
+        "Using full-OS base images (ubuntu:24.04) instead of distroless/alpine floods scan reports with hundreds of CVEs in unused utilities like perl, curl, or apt that your application never invokes."
+      ],
+      "whenToUse": "Run fast vulnerability scanning in both CI build gates (for immediate developer feedback) and continuously inside your container registry or cluster admission pipeline (to catch newly disclosed CVEs in running workloads).",
+      "whenNotToUse": "Do not treat raw CVE counts as a direct measure of runtime exploitability without layering in reachability analysis, VEX statements, and minimal base images to eliminate noise.",
+      "relatedTerms": [
+        {
+          "label": "Minimal Base Images Compared: Debian-Slim vs. Alpine (musl) vs. Distroless vs. Scratch",
+          "href": "#docker-042",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Distinguishing Exploitable CVEs (VEX) & Base-Image Patching Pipelines",
+          "href": "#docker-084",
+          "relation": "Next"
+        },
+        {
+          "label": "Secret Scanning, Pre-Receive Push Protection & Credential Helper Security",
+          "href": "git.html#git-093",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 84,
+      "id": "docker-084",
+      "term": "Distinguishing Exploitable CVEs (VEX) & Base-Image Patching Pipelines",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Knowing a CVE exists inside an image is only half the battle; most reported CVEs either sit in dead code paths or cannot be triggered under your runtime configuration. Vulnerability Exploitability eXchange (VEX) documents let security teams formally declare why a specific CVE is not_affected in an image, while automated base-image patching pipelines continuously rebuild and re-roll fleets when genuinely exploitable OS flaws land.",
+      "underTheHood": "VEX (standardized via OpenVEX, CycloneDX VEX, and CSAF) encodes machine-readable statements linking a product PURL/image digest, a CVE ID, a status (not_affected, affected, fixed, under_investigation), and a mandatory justification such as vulnerable_code_not_in_execute_path or inline_mitigations_already_exist. Scanners like Trivy (--vex) and Grype consume VEX documents to suppress verified false positives with an audit trail. For actionable OS-layer CVEs, automated patching combines Renovate/Dependabot digest bumps with in-place binary patching tools like Project Copacetic (copa), which uses BuildKit to mount the vulnerable image, apply only the patched OS packages as a thin new layer, and emit a remediated image without needing the original source repo.",
+      "exampleLabel": "Config",
+      "example": "# openvex.json: Machine-readable VEX attestation suppressing a non-reachable CVE\n{\n  \"@context\": \"https://openvex.dev/ns/v0.2.0\",\n  \"@id\": \"https://acme.corp/vex/payments-2026-01\",\n  \"author\": \"security-platform@acme.corp\",\n  \"statements\": [\n    {\n      \"vulnerability\": { \"name\": \"CVE-2024-12345\" },\n      \"products\": [{ \"@id\": \"pkg:oci/payments@sha256:9f4c2a1...\" }],\n      \"status\": \"not_affected\",\n      \"justification\": \"vulnerable_code_not_in_execute_path\",\n      \"impact_statement\": \"Service disables HTTP/2 Cleartext (h2c) listener\"\n    }\n  ]\n}\n# Apply VEX in CI: trivy image --vex openvex.json ghcr.io/acme/payments@sha256:9f4c2a1...",
+      "productionUseCase": "When a critical zlib CVE drops across 400 microservices, a platform team cannot wait weeks for every product squad to manually bump Dockerfiles. Their golden-base-image pipeline publishes a patched distroless digest within 15 minutes, Renovate opens auto-merging PRs for active services, and Copacetic patches legacy vendor images on the fly while OpenVEX documents suppress non-exploitable CVEs for compliance auditors.",
+      "pitfalls": [
+        "Writing blanket .trivyignore entries without expiration dates or VEX justifications creates permanent security blind spots that outlive the original architecture and fail SOC 2 or FedRAMP audits.",
+        "Using in-place layer patching (Copacetic) as a permanent substitute for source rebuilds leaves application-level dependencies (npm/Go modules) unpatched and can cause subtle drift from the declared Dockerfile.",
+        "Triggering fleet-wide automated base-image rebuilds simultaneously across hundreds of repos without staged canary rollouts can amplify a subtle glibc or CA-certificate regression into an org-wide outage."
+      ],
+      "whenToUse": "Adopt OpenVEX attestations when you operate regulated workloads or high-noise scanners where triaged false positives must be auditable, and automate golden base-image rebuilds whenever you manage more than 10 container repositories.",
+      "whenNotToUse": "Do not invest in complex VEX authoring workflows for CVEs that can be eliminated in two minutes by upgrading a base image or switching to a distroless image—always prefer fixing over justifying.",
+      "relatedTerms": [
+        {
+          "label": "Automated Image Vulnerability Scanning (Trivy, Grype & Docker Scout)",
+          "href": "#docker-083",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Generating Software Bills of Materials (SBOM: SPDX & CycloneDX)",
+          "href": "#docker-085",
+          "relation": "Next"
+        },
+        {
+          "label": "Zero-Downtime Deployments (Rolling, Blue/Green, Canary & Feature Flags)",
+          "href": "system-design.html#system-design-060",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 85,
+      "id": "docker-085",
+      "term": "Generating Software Bills of Materials (SBOM: SPDX & CycloneDX)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "An SBOM is the nutrition label and ingredient manifest for a container image: a machine-readable graph of every OS library, language package, license, and transitive dependency baked inside. Instead of scrambling to grep 300 repositories during the next Log4Shell-style incident, you query your centralized SBOM index in seconds to find every affected digest running in production.",
+      "underTheHood": "BuildKit natively generates SBOM attestations at build time (--sbom=true) by running a sandboxed Syft scanner directly over the build graph before final layer squashing, capturing both build-stage and runtime dependencies. The resulting document is formatted in either SPDX (Linux Foundation ISO/IEC 59620 standard, strong on licensing and file-level provenance) or CycloneDX (OWASP standard, optimized for dependency graphs, PURLs, and VEX security integration). BuildKit attaches the SBOM as an in-toto attestation manifest linked inside the OCI Image Index or via the OCI 1.1 Referrers API so it travels atomically with the image digest.",
+      "exampleLabel": "Docker CLI",
+      "example": "# 1. Build, push, and attach an OCI SBOM attestation directly via Buildx\ndocker buildx build \\\n  --platform linux/amd64,linux/arm64 \\\n  --sbom=true \\\n  --provenance=mode=max \\\n  --push -t ghcr.io/acme/billing:sha-4d8e1b2 .\n\n# 2. Generate a standalone CycloneDX JSON SBOM for an existing image with Syft\nsyft ghcr.io/acme/billing:sha-4d8e1b2 \\\n  -o cyclonedx-json=billing-sbom.cdx.json\n\n# 3. Scan the archived SBOM offline later without re-pulling the image\ngrype sbom:./billing-sbom.cdx.json --fail-on high\n\n# 4. Inspect attached BuildKit SBOM attestation from the registry\ndocker buildx imagetools inspect ghcr.io/acme/billing:sha-4d8e1b2 --format '{{json .SBOM}}'",
+      "productionUseCase": "An enterprise SaaS vendor selling to healthcare and government customers attaches BuildKit SPDX SBOMs to every release image and ingests them into Dependency-Track. When a critical vulnerability is announced in an obscure transitive npm or Go package, security engineers query Dependency-Track and produce an exact blast-radius inventory across 1,200 container images in under 10 seconds.",
+      "pitfalls": [
+        "Generating an SBOM only by scanning the final distroless or static-binary image can miss C/C++ libraries statically linked at compile time unless you capture build-time SBOMs via BuildKit or compiler metadata.",
+        "Pushing BuildKit SBOM attestations to legacy registries that do not understand OCI Image Indexes or unknown/unknown attestation platforms can break older deployment tools that expect a single flat manifest.",
+        "Generating SBOMs and dumping them as ephemeral CI build artifacts without ingesting them into a searchable store or attaching them to the OCI registry makes them useless during an active incident."
+      ],
+      "whenToUse": "Enable --sbom=true in Buildx CI pipelines for all production services to decouple vulnerability scanning from image pulling, satisfy enterprise compliance (EO 14028, EU CRA), and enable instant zero-day blast-radius queries.",
+      "whenNotToUse": "Do not generate multi-megabyte full-file-hash SPDX SBOMs on local developer inner-loop builds where they add unnecessary build latency and nobody consumes the output.",
+      "relatedTerms": [
+        {
+          "label": "Automated Image Vulnerability Scanning (Trivy, Grype & Docker Scout)",
+          "href": "#docker-083",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "SLSA Build Provenance Attestations & Cryptographic Image Signing (Cosign)",
+          "href": "#docker-086",
+          "relation": "Next"
+        },
+        {
+          "label": "Managing Database Migrations, Lockfiles & Generated Code in Git",
+          "href": "git.html#git-097",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 86,
+      "id": "docker-086",
+      "term": "SLSA Build Provenance Attestations & Cryptographic Image Signing (Cosign)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "A container image digest proves what bytes you are running, but not who built them or from which Git commit. Cryptographic signing with Sigstore Cosign and SLSA provenance attestations act like a tamper-proof notarized receipt: your cluster can cryptographically prove that an image was compiled by your trusted CI workflow from a specific signed Git commit, rather than pushed by a compromised developer laptop.",
+      "underTheHood": "Traditional signing required managing long-lived private keys that were frequently leaked or rotated poorly. Sigstore keyless signing eliminates static keys: the CI runner (e.g., GitHub Actions) requests a short-lived OIDC JWT asserting its exact repo, workflow ref, and commit SHA, sends it with an ephemeral ECDSA public key to Fulcio (a certificate authority), and receives a 10-minute X.509 signing certificate. Cosign signs the image digest (never a mutable tag) and in-toto SLSA v1.0 provenance predicate, records the signature and certificate in the Rekor append-only Merkle transparency log for timestamp verification after cert expiry, and pushes the signature artifact to the OCI registry.",
+      "exampleLabel": "Docker CLI",
+      "example": "# 1. Keyless-sign an immutable image digest in GitHub Actions (uses OIDC + Fulcio + Rekor)\ncosign sign --yes \\\n  ghcr.io/acme/checkout@sha256:7a9b3c4d5e6f...\n\n# 2. Attach and sign a SLSA v1.0 provenance attestation predicate\ncosign attest --yes \\\n  --predicate provenance.slsa.json \\\n  --type slsaprovenance1 \\\n  ghcr.io/acme/checkout@sha256:7a9b3c4d5e6f...\n\n# 3. Verify image signature strictly matches expected CI workflow & OIDC issuer\ncosign verify \\\n  --certificate-identity-regexp \"^https://github.com/acme/checkout/.github/workflows/release.yml@refs/tags/v.*\" \\\n  --certificate-oidc-issuer \"https://token.actions.githubusercontent.com\" \\\n  ghcr.io/acme/checkout@sha256:7a9b3c4d5e6f...",
+      "productionUseCase": "A cloud payments provider enforces SLSA Level 3 provenance across all production namespaces using Kyverno. Even if an attacker steals registry push credentials and overwrites an image tag, the cluster admission controller rejects the deployment immediately because the digest lacks a Rekor-logged Cosign signature issued to the official GitHub Actions release workflow.",
+      "pitfalls": [
+        "Signing a mutable tag (app:v1.2) instead of the resolved @sha256:... digest creates a Time-of-Check to Time-of-Use (TOCTOU) race where an attacker can swap the tag between build and signing.",
+        "Verifying only that an image has a valid Cosign signature without constraining --certificate-identity and --certificate-oidc-issuer allows anyone with a public GitHub account to sign a malicious image and pass verification.",
+        "Forgetting that public Sigstore Rekor logs are globally readable: signing internal private image names with public Rekor leaks repository names and workflow paths unless you run a private Sigstore instance or use key-based KMS signing."
+      ],
+      "whenToUse": "Use Cosign keyless signing and SLSA provenance attestations on every production build pipeline to close supply-chain tampering vectors between Git, CI, and container registries.",
+      "whenNotToUse": "Do not use the public Sigstore Fulcio/Rekor infrastructure if your organization's threat model prohibits leaking internal image names or email identities to a public transparency log; deploy private Sigstore or AWS KMS / GCP KMS keys instead.",
+      "relatedTerms": [
+        {
+          "label": "Generating Software Bills of Materials (SBOM: SPDX & CycloneDX)",
+          "href": "#docker-085",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Admission Controllers & Policy-as-Code Gates (OPA Gatekeeper / Kyverno)",
+          "href": "#docker-099",
+          "relation": "Next"
+        },
+        {
+          "label": "Cryptographic Commit & Tag Signing (SSH Keys, GPG & Sigstore Gitsign)",
+          "href": "git.html#git-090",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 87,
+      "id": "docker-087",
+      "term": "Distributed CI Build Caching (Registry Cache & GitHub Actions Cache Backends)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Ephemeral CI runners start every job with a blank disk, throwing away Docker's local layer cache and forcing full 10-minute dependency rebuilds on every commit. Distributed BuildKit cache backends externalize those cached layers and intermediate build stages into a container registry, GitHub Actions Cache, or S3 bucket so any stateless runner in the fleet can warm its build graph in seconds.",
+      "underTheHood": "BuildKit represents every Dockerfile as a Low-Level Builder (LLB) DAG where each vertex has a content-based cache key derived from inputs, commands, and parent digests. With --cache-from and --cache-to, BuildKit exports this DAG metadata and layer blobs to an external backend: type=registry stores cache layers as a dedicated OCI manifest in your registry; type=gha uses the GitHub Actions Cache HTTP API; type=s3 writes blobs directly to object storage. Crucially, mode=min exports only layers present in the final runtime image, whereas mode=max exports all intermediate builder-stage layers (including compilers and package caches), which is essential for multi-stage Dockerfiles.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Multi-stage CI build using Registry Cache with mode=max & zstd compression\ndocker buildx build \\\n  --builder ci-container-builder \\\n  --platform linux/amd64 \\\n  --cache-from type=registry,ref=ghcr.io/acme/api:buildcache \\\n  --cache-to type=registry,ref=ghcr.io/acme/api:buildcache,mode=max,compression=zstd,oci-mediatypes=true \\\n  --push \\\n  -t ghcr.io/acme/api:sha-8b1e9c2 .\n\n# Alternative for GitHub Actions (fast intra-region cache, 10 GB repo cap)\ndocker buildx build \\\n  --cache-from type=gha,scope=api-main \\\n  --cache-to type=gha,scope=api-main,mode=max \\\n  -t ghcr.io/acme/api:pr-412 .",
+      "productionUseCase": "A monorepo running 1,500 daily GitHub Actions builds saw Rust and Node.js multi-stage Docker builds averaging 14 minutes on ephemeral runners. Switching to Buildx with --cache-to type=registry,mode=max and dedicated per-branch cache scopes dropped median CI build duration to 1 minute 40 seconds while keeping pull requests isolated from polluting the main branch cache.",
+      "pitfalls": [
+        "Using the default mode=min (or inline cache) on multi-stage Dockerfiles fails to cache the builder stage entirely, causing npm ci, cargo build, or go build to re-run from scratch on every CI job.",
+        "Overwriting a single shared buildcache tag from feature branches causes cache thrashing where experimental dependency edits evict the main branch cache for every other developer.",
+        "Enabling mode=max with type=gha on large monorepos quickly exhausts GitHub's 10 GB per-repository cache limit, triggering constant LRU evictions that make builds slower than using type=registry or type=s3."
+      ],
+      "whenToUse": "Always configure remote BuildKit cache backends (type=registry or type=s3 with mode=max) on ephemeral CI runners for any multi-stage image that takes longer than 60 seconds to build.",
+      "whenNotToUse": "Avoid remote registry caching when the network transfer time to upload/download multi-gigabyte cache layers exceeds the time to rebuild locally on persistent stateful CI runners with attached NVMe volumes.",
+      "relatedTerms": [
+        {
+          "label": "BuildKit Architecture & Parallel Build Graph Execution",
+          "href": "#docker-050",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Custom Buildx Builders (docker-container Driver) & Bake Files (docker buildx bake)",
+          "href": "#docker-078",
+          "relation": "Related"
+        },
+        {
+          "label": "High-Availability Git Hosting, Geo-Mirrors & CI Cache Mirrors",
+          "href": "git.html#git-098",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 88,
+      "id": "docker-088",
+      "term": "CI Container Builds: Docker-in-Docker (DinD) vs. Docker-outside-of-Docker vs. Kaniko/BuildKit",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Building a container image from inside a containerized CI runner creates a chicken-and-egg dilemma: how do you build containers without handing the CI job root access to the host node? You have three distinct architectures—mounting the host socket (DooD), running a nested privileged daemon (DinD), or using daemonless/rootless builders (rootless BuildKit, Kaniko)—each trading build speed and compatibility against blast radius.",
+      "underTheHood": "Docker-outside-of-Docker (DooD) bind-mounts /var/run/docker.sock into the CI pod, which grants instant host cache reuse but gives any untrusted PR script full root control over the host node and sibling jobs. Docker-in-Docker (DinD) runs a nested dockerd sidecar with privileged: true so it can create cgroups and overlay2 mounts inside the pod—isolating the host daemon's state while still risking container escape via the privileged flag. Rootless BuildKit (moby/buildkit:rootless) uses Linux user namespaces and fuse-overlayfs (or kernel 5.11+ unprivileged overlayfs) to build OCI images without privileged mode, while Kaniko unpacks base layers in userspace and snapshots filesystem diffs without any daemon or namespaces at all.",
+      "exampleLabel": "Config",
+      "example": "# Kubernetes CI Pod running rootless BuildKit (no privileged: true, no docker.sock)\napiVersion: v1\nkind: Pod\nmetadata:\n  name: ci-buildkit-rootless\nspec:\n  containers:\n    - name: buildkit\n      image: moby/buildkit:v0.16.0-rootless\n      args: [\"--oci-worker-no-process-sandbox\"] # When seccomp blocks nested clone()\n      securityContext:\n        runAsUser: 1000\n        runAsGroup: 1000\n        allowPrivilegeEscalation: false\n      command: [\"buildctl-daemonless.sh\"]\n      # Run: buildctl build --frontend dockerfile.v0 --output type=image,name=...,push=true",
+      "productionUseCase": "A multi-tenant SaaS engineering org running GitLab Runners on EKS migrated away from DooD after a red-team exercise showed a compromised npm postinstall script could mount the host root filesystem via /var/run/docker.sock and steal node IAM credentials. Adopting a dedicated fleet of rootless BuildKit pods with remote registry caching eliminated privileged containers while preserving full Dockerfile BuildKit features like --mount=type=cache and --mount=type=secret.",
+      "pitfalls": [
+        "Using Docker-outside-of-Docker (DooD) on shared Kubernetes CI nodes allows any build job to inspect environment variables, secrets, and filesystems of every other pod scheduled on that node.",
+        "Running Kaniko on huge images with thousands of small files (like node_modules) suffers severe userspace filesystem snapshotting overhead and lacks full support for advanced BuildKit syntax such as --mount=type=cache.",
+        "Assuming rootless BuildKit works out of the box under strict default seccomp and AppArmor profiles without configuring either user-namespace delegation or --oci-worker-no-process-sandbox."
+      ],
+      "whenToUse": "Default to rootless BuildKit (or managed remote BuildKit pools) for Kubernetes-based CI because it delivers full BuildKit speed, caching, and secret mounts without requiring privileged pods or host socket exposure.",
+      "whenNotToUse": "Avoid DinD and DooD on multi-tenant or untrusted-PR CI clusters; only use DinD inside ephemeral, single-tenant microVMs (like GitHub-hosted runners or Firecracker VMs) where the VM boundary contains the privileged daemon.",
+      "relatedTerms": [
+        {
+          "label": "The /var/run/docker.sock Root-Equivalence Hazard & Safer Proxies",
+          "href": "#docker-057",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Distributed CI Build Caching (Registry Cache & GitHub Actions Cache Backends)",
+          "href": "#docker-087",
+          "relation": "Related"
+        },
+        {
+          "label": "User Namespaces (userns-remap) & Rootless Docker Execution",
+          "href": "#docker-065",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 89,
+      "id": "docker-089",
+      "term": "Lazy Image Pulling & Startup Acceleration (eStargz & AWS SOCI)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Traditional container startup is bottlenecked by downloading and decompressing 100% of an image's layers before PID 1 can even execute, even though typical services read less than 6% of their files during boot. Lazy pulling turns image layers into remote on-demand filesystems: the container starts in milliseconds while individual files are fetched over HTTP Range requests only when the application actually opens them.",
+      "underTheHood": "Standard gzip tarballs cannot be randomly sought because decompression depends on every preceding byte. eStargz (extended Seekable tar.gz) repacks layers into independently compressed chunks with a footer Table of Contents (TOC) JSON so the stargz-snapshotter FUSE filesystem in containerd can fetch exact byte ranges via HTTP Range requests, optionally prefetching hot startup files listed in a landmark manifest. AWS SOCI (Seekable OCI) avoids modifying or re-digesting the original image at all: it generates an external zstd/gzip checkpoint index stored as an OCI 1.1 referrer artifact alongside the standard image, letting the soci-snapshotter mount layers lazily while preserving original image signatures.",
+      "exampleLabel": "Docker CLI",
+      "example": "# 1. Build an eStargz-formatted image using Buildx (modifies layer compression format)\ndocker buildx build \\\n  --output type=image,name=ghcr.io/acme/ml-inference:v2,push=true,compression=estargz,oci-mediatypes=true,force-compression=true .\n\n# 2. Alternatively, generate a non-invasive AWS SOCI index without altering image digests\nsoci create --min-layer-size 10485760 \\\n  123456789012.dkr.ecr.us-east-1.amazonaws.com/ml-inference:v2\n\n# 3. Push the SOCI index as an OCI referrer artifact alongside the original image\nsoci push 123456789012.dkr.ecr.us-east-1.amazonaws.com/ml-inference:v2\n\n# Result: containerd with soci-snapshotter starts the 4.5 GB PyTorch container in ~4s instead of ~75s",
+      "productionUseCase": "An AI inference platform serving 6 GB CUDA and Python container images on AWS Fargate and EKS struggled with 90-second autoscaling cold starts during traffic spikes. Generating AWS SOCI indexes in CI cut container boot latency to 11 seconds without touching Dockerfiles or invalidating existing Cosign image signatures.",
+      "pitfalls": [
+        "Expecting eStargz or SOCI to eliminate total I/O: if your application scans the entire filesystem or imports hundreds of Python packages spread across layers at boot, thousands of small HTTP Range round-trips can actually be slower than a sequential pull.",
+        "Using eStargz without realizing it re-compresses layers and changes the image SHA256 digest, which breaks workflows that require preserving upstream vendor image digests and signatures (where SOCI is superior).",
+        "Relying on lazy pulling over high-latency or unreliable registry links causes runtime I/O stalls or SIGBUS errors mid-request when an uncached shared library is paged in for the first time."
+      ],
+      "whenToUse": "Use SOCI or eStargz for large (>500 MB) ML, JVM, or Python images that scale rapidly on cold nodes (serverless containers, spot-instance autoscaling) where download-and-extract dominates startup time.",
+      "whenNotToUse": "Do not add lazy-pulling snapshotter complexity for small (<100 MB) static Go/Rust distroless images where standard parallel layer pulls already finish in under two seconds.",
+      "relatedTerms": [
+        {
+          "label": "containerd, containerd-shim & Daemonless Container Persistence",
+          "href": "#docker-072",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Horizontal Pod/Container Autoscaling & Cold-Start Image Pull Bottlenecks",
+          "href": "#docker-097",
+          "relation": "Next"
+        },
+        {
+          "label": "Capacity Planning, Auto-Scaling Lag & Cost-Performance Architecture",
+          "href": "system-design.html#system-design-100",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 90,
+      "id": "docker-090",
+      "term": "Immutable Release Tagging (Git Commit SHA vs. SemVer Tag Promotion)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Mutable tags like :latest, :prod, or even :v1.4 are pointers that can silently move beneath a running cluster, leaving Node A running yesterday's code and Node B running today's code under the exact same label. Immutable release tagging builds an artifact once, identifies it permanently by its Git commit SHA and OCI SHA256 digest, and promotes that exact digest across staging and production without ever rebuilding.",
+      "underTheHood": "In an immutable promotion pipeline, CI compiles the image once on merge to main, tags it with the full or short Git SHA (e.g., sha-9f4c2a1), and captures the registry-returned immutable digest (@sha256:...). Promoting to staging or production never runs docker build again; instead, it either updates a GitOps manifest to reference the exact @sha256:... digest or uses an OCI registry alias command (crane tag) to attach a SemVer tag (v2.3.1) to the already-verified digest. Registries like ECR and Artifact Registry also support tag-immutability policies that return HTTP 400 if any client attempts to overwrite an existing tag.",
+      "exampleLabel": "Docker CLI",
+      "example": "# 1. Build once in CI and capture the immutable OCI digest\nGIT_SHA=$(git rev-parse --short=12 HEAD)\ndocker buildx build --push \\\n  --iidfile /tmp/iid.txt \\\n  --metadata-file /tmp/meta.json \\\n  -t ghcr.io/acme/orders:sha-${GIT_SHA} .\n\nDIGEST=$(jq -r '.\"containerimage.digest\"' /tmp/meta.json)\nIMMUTABLE_REF=\"ghcr.io/acme/orders:sha-${GIT_SHA}@${DIGEST}\"\n\n# 2. Promote the EXACT tested bytes to SemVer release without rebuilding\ncrane tag \"ghcr.io/acme/orders@${DIGEST}\" v2.4.0\n\n# 3. Deploy by pinned digest in GitOps manifests (zero tag-mutation drift)\necho \"image: ${IMMUTABLE_REF}\"",
+      "productionUseCase": "After an incident where rebuilding an image for production pulled a newly broken minor npm dependency that was not present in staging, a fintech team enforces ECR Tag Immutability and digest-pinned GitOps manifests. Every production pod traces deterministically back to the exact Git commit SHA, CI run, SBOM, and staging test suite that validated those exact bytes.",
+      "pitfalls": [
+        "Rebuilding the Dockerfile separately for dev, staging, and prod (e.g., baking environment variables via ARG into the image) destroys build-once-deploy-many guarantees and introduces unverified dependency drift between environments.",
+        "Deploying with a Git SHA tag alone without enforcing registry-level tag immutability still permits a malicious actor or misconfigured CI re-run to overwrite that tag unless manifests pin the @sha256:... digest.",
+        "Creating floating major/minor convenience tags (:v2, :stable) without documenting that production clusters must never deploy them leads teams to accidentally couple autoscaling events to unannounced upstream updates."
+      ],
+      "whenToUse": "Always build once, tag with the Git commit SHA, enable registry tag immutability, and deploy by @sha256:... digest (or immutable SHA tag) for every production workload.",
+      "whenNotToUse": "Mutable convenience tags (:v2, :main) are acceptable only for developer documentation, local sandbox tooling, or base-image consumption pipelines that resolve and pin the underlying digest via Renovate.",
+      "relatedTerms": [
+        {
+          "label": "Tagging Strategies & Pinning Base Images by Immutable SHA256 Digest",
+          "href": "#docker-037",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Release Branching, Hotfix Backporting & Tag Immutability Hygiene",
+          "href": "git.html#git-060",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Conventional Commits & Automated Changelog / SemVer Tooling",
+          "href": "git.html#git-054",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
