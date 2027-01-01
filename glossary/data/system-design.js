@@ -1502,6 +1502,366 @@ window.GLOSSARY_TRACKS["system-design"] = {
           "relation": "Related"
         }
       ]
+    },
+    {
+      "index": 41,
+      "id": "system-design-041",
+      "term": "Message Queues (RabbitMQ / BullMQ) vs. Append-Only Event Logs (Kafka)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Traditional message queues like RabbitMQ and BullMQ act as transient task mailboxes: the broker routes a job to one competing worker and deletes it once acknowledged. Append-only event logs like Apache Kafka act as durable, partitioned journals: events stay on disk for a retention window, and independent consumer groups track their own read offsets to replay or fan out the same stream without disturbing one another.",
+      "underTheHood": "RabbitMQ implements AMQP exchanges (direct, topic, fanout, headers) that route messages into per-queue structures backed by Erlang processes, tracking per-message delivery tags and redelivering unacknowledged items to other consumers. BullMQ builds on Redis lists, sorted sets, and Lua scripts to coordinate delayed jobs, priority queues, and stalled-job locks in memory with AOF/RDB persistence. Kafka partitions each topic into ordered, immutable segment files on disk, appends batches sequentially using OS page cache and zero-copy sendfile() transfers, and delegates offset tracking to consumers via the internal __consumer_offsets topic rather than mutating broker state per acknowledgment.",
+      "exampleLabel": "Architecture",
+      "example": "# Work Queue (RabbitMQ / BullMQ): Per-message ACK deletes job\nProducer --> [ Exchange / Queue: email.send ]\n                 |---> Worker A (msg 1) --ACK--> deleted\n                 |---> Worker B (msg 2) --NACK-> requeued / DLQ\n\n# Append-Only Event Log (Kafka): Immutable partitions, independent offsets\nProducer --> Topic: orders.events (retention: 7d)\n  Partition 0: [0][1][2][3][4]  <-- Group: billing   (offset=4)\n  Partition 1: [0][1][2][3]     <-- Group: analytics (offset=2, replaying)\n  Partition 2: [0][1][2][3][4]  <-- Group: fraud     (offset=4)",
+      "productionUseCase": "An e-commerce checkout platform uses Kafka to publish immutable order.placed events so billing, warehouse fulfillment, fraud scoring, and a Snowflake analytics pipeline can each consume and replay the same stream independently. For sending transactional PDF receipts with per-job delays and exponential retries, the notification service uses BullMQ so individual slow SMTP jobs do not block newer tasks.",
+      "pitfalls": [
+        "Using Kafka as a per-message work queue with arbitrary per-item retries forces either blocking a partition on a single failing record or building complex retry-topic machinery that RabbitMQ or BullMQ provides natively.",
+        "Using a traditional queue for multi-team event fan-out requires creating and maintaining separate bound queues per consumer upfront and loses historical replay if a new downstream service is added next quarter.",
+        "Under-provisioning RabbitMQ memory alarms or letting unacknowledged queues grow unbounded triggers disk paging and flow-control blocks across all publishers sharing the broker."
+      ],
+      "whenToUse": "Choose RabbitMQ or BullMQ for task distribution, per-message routing, delayed/priority jobs, and independent per-item acknowledgments. Choose Kafka for high-throughput event streaming, strict per-key ordering, multi-consumer fan-out, and historical replay.",
+      "whenNotToUse": "Avoid operating a full Kafka cluster for low-volume background email or webhook jobs where a managed queue or Redis-backed BullMQ is far simpler. Avoid RabbitMQ when you need multi-day event retention, log compaction, or hundreds of megabytes per second of sequential throughput.",
+      "relatedTerms": [
+        {
+          "label": "Delivery Semantics: At-Most-Once, At-Least-Once & Effectively-Once",
+          "href": "#system-design-042",
+          "relation": "Next"
+        },
+        {
+          "label": "Consumer Groups, Partition Ordering & Rebalance Storms (Kafka)",
+          "href": "#system-design-045",
+          "relation": "Related"
+        },
+        {
+          "label": "Background Job Queues & Competing Consumers (BullMQ / Redis)",
+          "href": "nodejs-patterns.html#nodejs-patterns-083",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 42,
+      "id": "system-design-042",
+      "term": "Delivery Semantics: At-Most-Once, At-Least-Once & Effectively-Once",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Over an unreliable network where packets drop and processes crash mid-flight, a distributed messaging pipeline cannot magically execute a side effect strictly once across two independent systems. Instead, you choose between at-most-once (fire-and-forget, possible data loss), at-least-once (retry until acknowledged, possible duplicates), or effectively-once (at-least-once delivery paired with idempotent consumers or atomic state-plus-offset commits).",
+      "underTheHood": "At-most-once commits the consumer offset or acknowledges the message before executing business logic, so a crash after ACK permanently drops the record. At-least-once executes the side effect first and commits the offset afterward; if the worker crashes between the database commit and the broker ACK, the broker redelivers the message on recovery. Kafka's transactional APIs (idempotent producers with Producer ID + sequence numbers and read_committed isolation) guarantee atomic writes across Kafka topics, but crossing an external boundary (PostgreSQL, Stripe, email) still requires storing the processed event ID or offset inside the same database transaction as the domain mutation.",
+      "exampleLabel": "Architecture",
+      "example": "# 1. At-Most-Once: ACK before work -> crash drops message\nBroker --msg--> Consumer --ACK--> [CRASH before DB write] => LOST\n\n# 2. At-Least-Once: Work before ACK -> crash causes duplicate\nBroker --msg--> Consumer --DB write OK--> [CRASH before ACK]\nBroker --redeliver msg--> Consumer --DB write AGAIN--> DUPLICATE\n\n# 3. Effectively-Once: Atomic state + deduplication guard\nBEGIN TX;\n  INSERT INTO processed_events(event_id) VALUES ($1) ON CONFLICT DO NOTHING;\n  -- Only apply domain mutation if row was newly inserted\n  UPDATE accounts SET balance = balance - $2 WHERE id = $3;\nCOMMIT; -- Safe to ACK broker after commit",
+      "productionUseCase": "A payment ledger ingests settlement events from Kafka using at-least-once delivery with manual offset commits disabled until after the PostgreSQL transaction commits. Each consumer records the event_id in a unique-indexed processed_events table inside the same ACID transaction as the balance update, achieving effectively-once accounting even across worker crashes and partition rebalances.",
+      "pitfalls": [
+        "Enabling Kafka enable.auto.commit=true with periodic background commits silently degrades a service to at-most-once whenever processing takes longer than the commit interval and the pod crashes.",
+        "Assuming Kafka's exactly-once semantics (EOS) protects external HTTP APIs or relational databases leads to duplicate charges because EOS only spans Kafka-to-Kafka read-process-write transactions.",
+        "Ignoring producer-side duplicates when a client retries after a network timeout causes two distinct broker messages with different offsets to represent the same business action."
+      ],
+      "whenToUse": "Use at-most-once for high-volume ephemeral telemetry, metrics, or live typing indicators where occasional loss is preferable to latency. Use at-least-once plus idempotent handlers (effectively-once) for payments, orders, inventory, and state mutations.",
+      "whenNotToUse": "Do not pay the throughput and coordination tax of Kafka transactions or distributed deduplication tables for stateless cache invalidations or loss-tolerant clickstream analytics where simple at-most-once or natural idempotency already suffices.",
+      "relatedTerms": [
+        {
+          "label": "Message Queues (RabbitMQ / BullMQ) vs. Append-Only Event Logs (Kafka)",
+          "href": "#system-design-041",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "End-to-End Idempotency & Idempotency Key Storage",
+          "href": "#system-design-043",
+          "relation": "Next"
+        },
+        {
+          "label": "Idempotent API & Consumer Pattern (Idempotency Keys & Atomic Upserts)",
+          "href": "nodejs-patterns.html#nodejs-patterns-087",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 43,
+      "id": "system-design-043",
+      "term": "End-to-End Idempotency & Idempotency Key Storage",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Idempotency guarantees that applying the same operation multiple times produces the exact same system state and client-visible outcome as applying it once. Because mobile clients lose cellular signal and load balancers time out after a server has already committed a write, non-idempotent endpoints like POST /charges require a client-generated Idempotency-Key persisted atomically alongside the business mutation.",
+      "underTheHood": "When a request arrives with an Idempotency-Key header (typically a UUIDv4 or ULID), the server starts a database transaction and attempts to insert the key with status IN_PROGRESS and a SHA-256 fingerprint of the request payload into an idempotency_keys table constrained by a UNIQUE index on (tenant_id, idempotency_key). On a conflict, the server checks the existing row: if IN_PROGRESS, it returns HTTP 409 Conflict (or waits briefly); if COMPLETED and the payload hash matches, it replays the stored status code and response JSON without re-executing side effects; if the payload hash differs, it rejects with HTTP 422 to catch client key-reuse bugs.",
+      "exampleLabel": "SQL",
+      "example": "-- Idempotency key table stored in the same ACID database as domain state\nCREATE TABLE idempotency_keys (\n  tenant_id       UUID        NOT NULL,\n  idem_key        TEXT        NOT NULL,\n  request_hash    CHAR(64)    NOT NULL, -- SHA-256 of canonical request body\n  state           TEXT        NOT NULL CHECK (state IN ('in_progress', 'completed')),\n  response_status INT,\n  response_body   JSONB,\n  locked_until    TIMESTAMPTZ NOT NULL, -- Lease expiry for crashed workers\n  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),\n  PRIMARY KEY (tenant_id, idem_key)\n);\n-- Background job purges keys older than 24-72 hours via created_at index\nCREATE INDEX idx_idem_created_at ON idempotency_keys (created_at);",
+      "productionUseCase": "A Stripe-style checkout API requires an Idempotency-Key header on every POST /v1/payments request. When an iOS client retries a timed-out checkout over flaky 4G, the server detects the completed key, verifies the payload fingerprint, and returns the original 201 Created receipt instead of charging the customer's card twice.",
+      "pitfalls": [
+        "Checking for an idempotency key with a SELECT before an INSERT without a UNIQUE constraint creates a TOCTOU race condition where two concurrent retries both pass the check and execute double writes.",
+        "Storing idempotency keys only in an ephemeral Redis cache with LRU eviction allows a late retry to bypass deduplication if memory pressure evicts the key before the client's retry window expires.",
+        "Forgetting to include a lease expiration (locked_until) on IN_PROGRESS rows permanently deadlocks a key if the worker crashes before marking the row completed."
+      ],
+      "whenToUse": "Enforce explicit idempotency keys on all non-idempotent state-changing APIs (payments, order creation, ledger transfers, webhook ingestion) and on message consumers processing at-least-once queues.",
+      "whenNotToUse": "Do not build an idempotency-key ledger for naturally idempotent operations such as pure GET reads, DELETE by resource ID, or full-state PUT replacements with optimistic version checks (ETag/If-Match).",
+      "relatedTerms": [
+        {
+          "label": "Delivery Semantics: At-Most-Once, At-Least-Once & Effectively-Once",
+          "href": "#system-design-042",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "RESTful Resource Modeling, Idempotent Verbs & Status Semantics",
+          "href": "#system-design-024",
+          "relation": "Related"
+        },
+        {
+          "label": "Idempotent Retries with Exponential Backoff & Full Jitter",
+          "href": "golang.html#golang-088",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 44,
+      "id": "system-design-044",
+      "term": "Dead-Letter Queues (DLQ), Retry Topics & Poison-Pill Handling",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "A poison-pill message is a malformed payload or unrecoverable business-rule failure that crashes or fails a consumer every single time it is processed. Without isolation, a single poison pill can block an entire Kafka partition or burn 100% of worker CPU in an infinite retry loop; Dead-Letter Queues (DLQs) and tiered retry topics quarantine failing messages after bounded attempts so healthy traffic keeps flowing.",
+      "underTheHood": "In RabbitMQ, a queue configures x-dead-letter-exchange and x-dead-letter-routing-key so messages that exceed x-delivery-limit, expire via TTL, or are negatively acknowledged with requeue=false route automatically to a DLQ. In Kafka, where brokers do not natively support per-message delayed redelivery, consumers publish transient failures to tiered delay topics (e.g., orders.retry.1m, orders.retry.10m) with retry-count and original-error headers; after max attempts or on permanent deserialization errors (4xx/schema mismatch), the record is written to orders.dlq and the main partition offset advances.",
+      "exampleLabel": "Architecture",
+      "example": "# Non-blocking retry topology + DLQ isolation\norders.events --> [Main Consumer]\n                     |-- Transient 5xx/timeout (attempt 1) --> orders.retry.30s\n                     |-- Transient 5xx/timeout (attempt 2) --> orders.retry.5m\n                     |-- Deserialization / 4xx / max retries -> orders.dlq\n\n# Required DLQ metadata headers for forensic triage & safe replay\n# x-original-topic: orders.events\n# x-original-partition: 4 | x-original-offset: 981204\n# x-exception-class: SchemaValidationError\n# x-retry-count: 3 | x-failed-at: 2026-04-12T18:42:11Z",
+      "productionUseCase": "A webhook ingestion pipeline receives a malformed JSON payload from a third-party shipping partner. Rather than halting all shipment updates on partition 3, the consumer classifies the JSON parse failure as non-retryable, routes the raw bytes plus exception headers to webhooks.dlq, emits a PagerDuty/Slack alert on DLQ depth > 0, and provides an admin replay CLI once the parser bug is patched.",
+      "pitfalls": [
+        "Routing messages to a DLQ without alerting on DLQ ingress turns the dead-letter queue into a silent black hole where lost customer orders accumulate unnoticed for weeks.",
+        "Retrying permanent errors like schema validation failures or HTTP 400 responses wastes worker capacity and delays alerting when they should be fast-tracked directly to the DLQ.",
+        "Using non-blocking retry topics on streams that require strict per-key ordering can let a newer update for order #42 overtake an older failed event for order #42 unless per-key ordering or version checks are enforced."
+      ],
+      "whenToUse": "Always pair asynchronous queues and event consumers with a DLQ, clear retryable vs. non-retryable error classification, forensic error headers, alerting, and a tested redrive/replay runbook.",
+      "whenNotToUse": "Do not move messages to a non-blocking retry topic or DLQ when strict sequential state transitions per entity cannot tolerate out-of-order execution; instead pause the specific key/partition or enforce monotonic sequence numbers on the consumer.",
+      "relatedTerms": [
+        {
+          "label": "Consumer Groups, Partition Ordering & Rebalance Storms (Kafka)",
+          "href": "#system-design-045",
+          "relation": "Next"
+        },
+        {
+          "label": "Retries, Exponential Backoff, Full Jitter & Retry Budgets",
+          "href": "#system-design-048",
+          "relation": "Related"
+        },
+        {
+          "label": "Dead-Letter Queues (DLQ) & Poison-Pill Message Isolation",
+          "href": "nodejs-patterns.html#nodejs-patterns-086",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 45,
+      "id": "system-design-045",
+      "term": "Consumer Groups, Partition Ordering & Rebalance Storms (Kafka)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Kafka achieves horizontal scaling by splitting a topic into N ordered partitions and assigning each partition to at most one consumer instance inside a consumer group. Ordering is strictly guaranteed only within a single partition (by hashing a partition key like user_id), which also means you cannot scale active consumers in a group beyond the partition count and any membership churn triggers a rebalance.",
+      "underTheHood": "The broker acting as Group Coordinator tracks live members via background heartbeats (session.timeout.ms) and application poll loops (max.poll.interval.ms). Under legacy eager rebalancing, any pod restart or slow batch that exceeds max.poll.interval.ms revokes all partitions across the entire group (stop-the-world), halting consumption until JoinGroup/SyncGroup completes. Modern Kafka deployments combine CooperativeStickyAssignor (incremental rebalancing that only moves affected partitions) or KIP-848 server-side protocol with Static Group Membership (group.instance.id) so rolling deployments avoid unnecessary partition shuffles.",
+      "exampleLabel": "Config",
+      "example": "# Production Kafka consumer tuning to prevent rebalance storms\ngroup.id=billing-settlement-workers\n# Incremental rebalance avoids stop-the-world partition revocation\npartition.assignment.strategy=org.apache.kafka.clients.consumer.CooperativeStickyAssignor\n# Static membership keeps partition ownership across brief pod restarts\ngroup.instance.id=${POD_NAME}\nsession.timeout.ms=45000\nheartbeat.interval.ms=3000\n# Keep batch small enough to always finish inside max.poll.interval.ms\nmax.poll.records=100\nmax.poll.interval.ms=300000\nenable.auto.commit=false",
+      "productionUseCase": "A real-time fraud scoring service consumes a 24-partition transactions topic keyed by card_id so all events for a card arrive in order. During a slow downstream database incident, batches took 6 minutes against a 5-minute max.poll.interval.ms, kicking healthy pods out of the group and triggering a cascading rebalance storm until engineers lowered max.poll.records from 500 to 50 and enabled CooperativeStickyAssignor.",
+      "pitfalls": [
+        "Setting max.poll.records too high causes slow per-record processing to exceed max.poll.interval.ms, making the coordinator evict the healthy worker and repeatedly rebalance the same slow batch onto other pods.",
+        "Choosing a skewed partition key (such as a high-volume enterprise tenant_id or null) concentrates traffic onto one hot partition while the remaining consumers sit idle.",
+        "Adding partitions to an existing keyed topic changes hash(key) % num_partitions, temporarily breaking per-key ordering for in-flight events across old and new partitions."
+      ],
+      "whenToUse": "Use Kafka consumer groups with deterministic entity keys when you need horizontal read parallelism alongside strict per-entity event ordering and independent multi-service fan-out.",
+      "whenNotToUse": "Avoid scaling concurrency solely by creating thousands of partitions per topic (which increases broker metadata, file descriptors, and leader-election latency); for I/O-bound workloads where strict per-key ordering is not needed, decouple fetching from bounded worker pools or use a task queue.",
+      "relatedTerms": [
+        {
+          "label": "Message Queues (RabbitMQ / BullMQ) vs. Append-Only Event Logs (Kafka)",
+          "href": "#system-design-041",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Backpressure, Bounded Queues & Load Shedding",
+          "href": "#system-design-046",
+          "relation": "Next"
+        },
+        {
+          "label": "Hot Keys, Celebrity Partitions & Key Salting / Splitting",
+          "href": "#system-design-079",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 46,
+      "id": "system-design-046",
+      "term": "Backpressure, Bounded Queues & Load Shedding",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Every system has a finite processing rate; when ingress traffic exceeds service capacity, work either piles up in unbounded memory until the process OOM-kills, or the system applies backpressure to slow producers down. When upstream callers cannot slow down (such as public HTTP users), the service must enforce bounded queues and shed excess load immediately with HTTP 503 or 429 so accepted requests stay fast.",
+      "underTheHood": "According to Little's Law (L = lambda * W), allowing an unbounded queue to grow increases waiting time W linearly until requests time out after the server already spent CPU processing them (goodput collapses to zero). Bounded queues cap in-flight concurrency and queue depth; in streaming protocols (TCP sliding windows, HTTP/2 WINDOW_UPDATE frames, reactive pull streams), consumers explicitly signal credit to upstream senders. For synchronous APIs, adaptive load shedding tracks queue wait time or uses Controlled Delay (CoDel) / LIFO queueing to drop stale requests early and preserve p99 latency for fresh, high-priority traffic.",
+      "exampleLabel": "Architecture",
+      "example": "# Bounded admission control + priority load shedding\nClient Traffic (12,000 RPS)\n   |\n   v\n[ Admission Gate: max_inflight=200, max_queue=100, max_wait=50ms ]\n   |-- Queue full or wait > 50ms --> Reject fast: HTTP 503 + Retry-After: 2\n   |-- Priority: checkout (P0)   --> Reserved 60% capacity\n   |-- Priority: recs     (P2)   --> Shed first under saturation\n   v\n[ Worker Pool (200 slots) ] --> Downstream DB (protected from collapse)",
+      "productionUseCase": "During a flash sale, an e-commerce API gateway caps in-flight requests per backend instance and sheds low-priority recommendation and review-count requests first when event-loop lag or queue wait exceeds 40 ms. Checkout and payment endpoints remain at 99.95% success and sub-150 ms p99 latency instead of all pods OOM-crashing under queued requests.",
+      "pitfalls": [
+        "Using unbounded in-memory channels, thread-pool queues (like Java's default LinkedBlockingQueue), or buffered streams turns a transient downstream slowdown into a fleet-wide Out-Of-Memory crash.",
+        "Shedding load using FIFO queues during a spike serves the oldest, already-timed-out requests first while dropping fresh requests that could have succeeded (goodput collapse).",
+        "Returning HTTP 503 without priority tiers causes critical health checks, login, or checkout traffic to be dropped at the same rate as non-essential analytics beacons."
+      ],
+      "whenToUse": "Enforce explicit queue bounds, concurrency limits, and priority-aware load shedding at every ingress boundary, worker pool, and asynchronous pipeline in production services.",
+      "whenNotToUse": "Do not reject traffic with hard 503 load shedding on asynchronous batch pipelines where durable disk-backed queues (Kafka, SQS) can safely absorb bursts and apply pull-based backpressure without losing work.",
+      "relatedTerms": [
+        {
+          "label": "Latency vs. Throughput & Little's Law",
+          "href": "#system-design-003",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Circuit Breaker & Adaptive Concurrency Limiting",
+          "href": "#system-design-047",
+          "relation": "Next"
+        },
+        {
+          "label": "In-Process Backpressure, Bounded Queues & Load Shedding",
+          "href": "golang.html#golang-083",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 47,
+      "id": "system-design-047",
+      "term": "Circuit Breaker & Adaptive Concurrency Limiting",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "A circuit breaker is an automated electrical switch wrapped around a remote dependency: when downstream failures or timeouts cross a threshold, it trips Open and fails fast locally so callers stop piling onto a dying service. Adaptive concurrency limiting complements this by dynamically resizing the maximum in-flight request limit using real-time latency gradients (similar to TCP congestion control) without relying on brittle static thresholds.",
+      "underTheHood": "A classic circuit breaker runs a three-state machine over a sliding time or count window: Closed (requests pass through while tracking error rate), Open (all calls fail immediately for a cooldown window to let the dependency recover), and Half-Open (a small number of probe requests test recovery; consecutive successes close the circuit, while any failure re-opens it). Adaptive concurrency limiters such as Netflix's Concurrency Limits (Vegas or Gradient2 algorithms) continuously compare current short-window RTT against a long-window no-load baseline RTT: when queuing delay rises, the concurrency limit shrinks multiplicatively; when latency stays flat near baseline, it probes upward additively.",
+      "exampleLabel": "Architecture",
+      "example": "# Circuit Breaker State Machine (per downstream dependency)\n[ CLOSED ] --(err_rate > 50% over >=20 reqs in 10s)--> [ OPEN ]\n    ^                                                      |\n    |                                         (cooldown: 30s elapsed)\n    |                                                      v\n(3 probe reqs succeed) <-- [ HALF-OPEN ] --(any probe fails)--> [ OPEN ]\n\n# Adaptive Concurrency (Gradient2): Dynamic limit without static guessing\n# gradient = clamp(baseline_rtt / current_rtt, 0.5, 1.0)\n# new_limit = current_limit * gradient + queue_allowance",
+      "productionUseCase": "A product-detail service calls a third-party shipping-estimate API that suffers a 15-second brownout. The circuit breaker trips Open after 50% timeouts across 30 requests, immediately returning a cached flat-rate estimate in 2 ms instead of exhausting all HTTP worker sockets waiting on dead upstream connections.",
+      "pitfalls": [
+        "Tripping a circuit breaker on client-caused HTTP 4xx errors (like 404 Not Found or 422 Validation Error) causes invalid user input to falsely take down traffic for every healthy customer.",
+        "Setting a minimum request volume too low causes a single transient timeout during low-traffic overnight hours to trip the breaker Open unnecessarily.",
+        "Opening a circuit breaker without a defined fallback or graceful degradation path simply converts slow 504 errors into fast 503 errors without improving user experience."
+      ],
+      "whenToUse": "Wrap every synchronous outbound call to flaky third-party APIs or non-critical internal microservices in a circuit breaker, and use adaptive concurrency limiters on high-throughput services whose capacity fluctuates with traffic mix and autoscaling.",
+      "whenNotToUse": "Avoid wrapping ultra-low-latency local cache lookups or critical database primaries in aggressive circuit breakers without careful threshold tuning, as a false trip can self-inflict an outage when the dependency only had a brief 500 ms failover.",
+      "relatedTerms": [
+        {
+          "label": "Backpressure, Bounded Queues & Load Shedding",
+          "href": "#system-design-046",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Retries, Exponential Backoff, Full Jitter & Retry Budgets",
+          "href": "#system-design-048",
+          "relation": "Next"
+        },
+        {
+          "label": "Circuit Breaker Pattern (Closed, Open & Half-Open State Machine)",
+          "href": "nodejs-patterns.html#nodejs-patterns-089",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 48,
+      "id": "system-design-048",
+      "term": "Retries, Exponential Backoff, Full Jitter & Retry Budgets",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Retries mask brief transient blips like packet loss or a rolling pod restart, but naive immediate retries amplify a partial outage into a self-inflicted DDoS attack called a retry storm. Production retries combine exponential backoff (waiting longer each attempt), full jitter (randomizing sleep durations so clients do not synchronize into thundering waves), and a client-side retry budget that caps total retry volume.",
+      "underTheHood": "With exponential backoff alone, 10,000 clients that fail at t=0 all retry simultaneously at t=1s, t=2s, and t=4s, hammering the recovering server in lockstep spikes. Full Jitter replaces the deterministic delay with random(0, min(cap, base * 2^attempt)), spreading traffic evenly across time and reducing server contention. A retry budget (popularized by Finagle and Envoy) tracks the ratio of retries to normal requests over a sliding window (for example, allowing retries only up to 10-20% of active traffic plus a small minimum per second), automatically suppressing retries during a widespread outage while still healing isolated single-request glitches.",
+      "exampleLabel": "Config",
+      "example": "# Envoy / service-mesh style retry policy with budget and jitter\nretry_policy:\n  retry_on: \"5xx,reset,connect-failure,retriable-4xx\" # Never retry 400/401/403\n  num_retries: 3\n  per_try_timeout: 400ms\n  retry_back_off:\n    base_interval: 50ms        # Full jitter picks uniform(0, min(max, base * 2^n))\n    max_interval: 1000ms\n  # Cap fleet-wide retry amplification during brownouts\n  retry_budget:\n    budget_percent: 20.0       # At most 20% of active requests may be retries\n    min_retry_concurrency: 3   # Allow retries even at very low RPS",
+      "productionUseCase": "In a four-hop microservice call chain (Gateway -> Orders -> Inventory -> Warehouse), each hop originally retried 3 times, creating up to 4^3 = 64x traffic amplification during a Warehouse database blip. Enforcing a 10% retry budget, full jitter, and restricting retries to the single outermost idempotent hop eliminated retry storms during subsequent failovers.",
+      "pitfalls": [
+        "Retrying at every layer of a deep microservice call graph multiplies load exponentially (R^depth), keeping a degraded backend pinned at 100% CPU long after the original trigger clears.",
+        "Retrying non-idempotent POST operations without an idempotency key causes duplicate orders, duplicate emails, or double billing whenever the server processed the request but the response timed out.",
+        "Using deterministic exponential backoff without jitter creates synchronized thundering-herd waves that repeatedly knock over a service mid-recovery."
+      ],
+      "whenToUse": "Apply bounded retries with full jitter and retry budgets for idempotent operations failing with transient transport errors, HTTP 429 (honoring Retry-After), or HTTP 502/503/504 responses.",
+      "whenNotToUse": "Never retry deterministic client errors (HTTP 400, 401, 403, 404, 422), non-idempotent mutations lacking idempotency keys, or requests whose remaining caller deadline is already too short to complete another attempt.",
+      "relatedTerms": [
+        {
+          "label": "Circuit Breaker & Adaptive Concurrency Limiting",
+          "href": "#system-design-047",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Cascading Failures & Retry-Induced Amplification Storms",
+          "href": "#system-design-077",
+          "relation": "Related"
+        },
+        {
+          "label": "Retry Pattern with Exponential Backoff & Full Jitter",
+          "href": "nodejs-patterns.html#nodejs-patterns-088",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 49,
+      "id": "system-design-049",
+      "term": "Bulkhead Isolation & Thread/Connection Pool Partitioning",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Named after the watertight compartments in a ship's hull, bulkhead isolation partitions shared resources—thread pools, HTTP connection pools, database pools, or dedicated service deployments—so a slow or failing dependency floods only its own compartment instead of sinking the entire application. Even if one downstream integration hangs completely, unrelated endpoints keep serving traffic at full speed.",
+      "underTheHood": "Bulkheads operate at three granularities: in-process semaphores (capping concurrent in-flight calls per dependency with zero thread-switching overhead), dedicated thread/connection pools (isolating blocking I/O and socket descriptors per target host or tenant tier), and infrastructure-level deployment pools (separate Kubernetes deployments or database read-replica pools for latency-sensitive APIs vs. heavy batch reports). When a compartment reaches its concurrency cap, new calls for that dependency fail fast immediately rather than starving global worker threads or PgBouncer connections needed by healthy routes.",
+      "exampleLabel": "Config",
+      "example": "# Partitioned resource pools preventing noisy-neighbor starvation\nhttp_client_bulkheads:\n  payments_provider:  { max_conns: 40, max_queue: 20, timeout: 1500ms }\n  shipping_rates_api: { max_conns: 15, max_queue: 10, timeout: 800ms }\n  recommendations:    { max_conns: 10, max_queue: 0,  timeout: 250ms }\n\ndb_connection_bulkheads:\n  oltp_checkout_pool: { pool_size: 30, statement_timeout: 2000ms }\n  admin_export_pool:  { pool_size: 5,  statement_timeout: 30000ms } # Isolated",
+      "productionUseCase": "A SaaS analytics platform previously shared a single 50-connection PostgreSQL pool across live dashboard APIs and CSV export jobs. When two enterprise customers triggered heavy 20-second exports, all 50 connections saturated and took down user login; splitting the pool into a 40-connection interactive bulkhead and a 10-connection export bulkhead completely isolated login and dashboard latency.",
+      "pitfalls": [
+        "Over-partitioning into dozens of tiny static pools wastes idle memory and causes false rejections during traffic shifts because unused capacity in Pool A cannot help a burst in Pool B.",
+        "Isolating application worker pools while leaving a shared downstream database connection limit or NAT gateway port pool unpartitioned merely moves the single shared bottleneck one hop deeper.",
+        "Forgetting to bound the wait queue in front of a bulkhead semaphore still allows callers to pile up in memory and time out."
+      ],
+      "whenToUse": "Use bulkheads whenever a single service calls multiple downstream dependencies with different latency/reliability profiles, or mixes latency-critical interactive traffic with heavy background or multi-tenant workloads.",
+      "whenNotToUse": "Avoid excessive micro-bulkheads inside small single-purpose microservices that talk to only one database and handle homogeneous traffic, where a single well-tuned pool and global concurrency limit are simpler and achieve higher utilization.",
+      "relatedTerms": [
+        {
+          "label": "Circuit Breaker & Adaptive Concurrency Limiting",
+          "href": "#system-design-047",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Timeouts, Deadline Propagation & Fail-Fast Cascading Guards",
+          "href": "#system-design-050",
+          "relation": "Next"
+        },
+        {
+          "label": "Bulkhead Isolation Pattern (Dedicated Pools & Concurrency Quotas)",
+          "href": "nodejs-patterns.html#nodejs-patterns-090",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 50,
+      "id": "system-design-050",
+      "term": "Timeouts, Deadline Propagation & Fail-Fast Cascading Guards",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Every network call without a timeout is a latent resource leak waiting for a silent packet drop to freeze your server forever. While per-hop timeouts bound individual calls, deadline propagation passes the original caller's remaining time budget across every downstream hop so a deep backend service immediately aborts work whose result the user has already timed out waiting for.",
+      "underTheHood": "An HTTP or RPC client should configure distinct connect, TLS handshake, response-header, and overall request timeouts so hung TCP half-open sockets fail promptly. With deadline propagation—built natively into gRPC via the grpc-timeout header and Go's context.WithDeadline, or carried over HTTP via a remaining-budget header—each hop subtracts elapsed wall-clock time (never raw unsynchronized absolute timestamps across hosts without care) before invoking the next dependency. If remaining budget drops to zero (or below a minimum viable threshold), the service short-circuits before issuing expensive SQL queries, canceling in-flight DB statements via context cancellation.",
+      "exampleLabel": "Architecture",
+      "example": "# End-to-end deadline budget = 500ms (propagated across hops)\nClient (deadline: 500ms)\n  --> API Gateway   (uses 40ms,  forwards budget: 460ms)\n        --> Order Svc (uses 120ms, forwards budget: 340ms)\n              --> Inventory Svc (uses 350ms -> EXCEEDED!)\n                    X-- Cancels SQL query; skips Pricing Svc call\n# Without propagation, Pricing Svc would still execute a 300ms query\n# for a request the API Gateway already returned 504 on.",
+      "productionUseCase": "A search aggregator fans out to 6 ranking microservices under a strict 400 ms user SLA. By propagating gRPC deadlines into PostgreSQL statement_timeout and Redis command contexts, slow ranking shards abort mid-query at 400 ms instead of running zombie 10-second queries that previously saturated database CPU after every traffic spike.",
+      "pitfalls": [
+        "Leaving default infinite timeouts on HTTP clients or database drivers causes a single stalled downstream TCP peer to exhaust all worker goroutines or sockets indefinitely.",
+        "Configuring an inner downstream timeout larger than the outer API gateway timeout wastes server CPU completing work that the gateway has already abandoned with a 504 Gateway Timeout.",
+        "Propagating absolute UTC wall-clock timestamps across servers with NTP clock skew can cause a receiving host whose clock is 200 ms fast to immediately reject valid requests as expired; propagate relative remaining durations instead."
+      ],
+      "whenToUse": "Mandate explicit connect and end-to-end timeouts on every network client and propagate remaining deadlines across all synchronous RPC and HTTP microservice call chains.",
+      "whenNotToUse": "Do not propagate short user-facing HTTP deadlines into intentionally detached asynchronous background work (such as spawning a post-checkout audit event or fire-and-forget cache warm); detach the context explicitly for background jobs.",
+      "relatedTerms": [
+        {
+          "label": "Tail Latency (p95, p99, p99.9) & Fan-Out Amplification",
+          "href": "#system-design-004",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Bulkhead Isolation & Thread/Connection Pool Partitioning",
+          "href": "#system-design-049",
+          "relation": "Related"
+        },
+        {
+          "label": "Hardened net/http Server & Timeout Configuration",
+          "href": "golang.html#golang-047",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
