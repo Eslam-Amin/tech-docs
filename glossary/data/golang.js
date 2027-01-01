@@ -782,6 +782,366 @@ window.GLOSSARY_TRACKS["golang"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 21,
+      "id": "golang-021",
+      "term": "Slice Header Internals, Backing Array Aliasing & Full Slice Expressions",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Think of a Go slice not as a container that owns its elements, but as a tiny three-field window frame looking onto a contiguous array in memory. Passing or reslicing a slice copies only that 24-byte frame, leaving both windows staring at the exact same underlying floorboards. Full slice expressions (s[low:high:max]) act like installing a physical wall at the end of your window so future appends are forced to allocate a fresh array rather than overwriting a neighbor's elements.",
+      "underTheHood": "At runtime on 64-bit architectures, every slice is represented by a 24-byte descriptor (runtime.slice / unsafe.SliceData) consisting of three machine words: a pointer to the first visible element in the backing array, an int length (len), and an int capacity (cap). Standard two-index slicing s[low:high] computes Data = basePtr + low*sizeof(T), Len = high - low, and Cap = oldCap - low, retaining full write access to trailing capacity up to oldCap. A three-index full slice expression s[low:high:max] explicitly sets Cap = max - low (where low <= high <= max <= cap(s)). When subsequent append calls exceed that restricted capacity, runtime.growslice allocates a brand-new heap array and copies the elements, severing aliasing with the original backing store.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tbase := []int{10, 20, 30, 40}\n\t// 3-index slice caps capacity at 2 (max - low = 2 - 0)\n\tsafeView := base[0:2:2]\n\t// Capacity is full (len==2, cap==2), so append allocates a new array\n\tbranched := append(safeView, 99)\n\tfmt.Println(\"base:\", base)         // [10 20 30 40] (untouched)\n\tfmt.Println(\"branched:\", branched) // [10 20 99]\n}",
+      "productionUseCase": "In high-throughput log ingestion and protocol parsers, services often slice a small 32-byte correlation ID out of a 64 KB network read buffer. Without copying those 32 bytes into a fresh slice—or bounding capacity when handing sub-slices to plugins—retaining the tiny slice pins the entire 64 KB backing buffer in heap memory and prevents the garbage collector from reclaiming it, causing severe memory bloat across millions of active sessions.",
+      "pitfalls": [
+        "Pinning large backing arrays in memory by storing a tiny sub-slice (such as a header token sliced from a multi-megabyte HTTP payload) in an in-memory cache; copy into a freshly allocated slice using bytes.Clone or slices.Clone instead.",
+        "Silent data corruption when two goroutines or caller/callee functions append to two-index sub-slices derived from the same parent slice without realizing their spare capacities overlap on identical memory addresses.",
+        "Assuming mutating a slice parameter inside a function updates the caller's length: element mutations within len are visible to the caller, but a growslice reallocation produces a new pointer that the caller never sees unless returned."
+      ],
+      "whenToUse": "Use sub-slicing for zero-allocation windowing over sequential buffers during synchronous parsing, and apply full slice expressions s[low:high:max] whenever returning a sub-slice view whose callers must not accidentally overwrite trailing elements via append.",
+      "whenNotToUse": "Do not retain a sub-slice of a large short-lived buffer in long-lived structs, caches, or channel payloads; allocate an independent copy with slices.Clone(sub) or copy(make([]T, len(sub)), sub) so the oversized backing array can be garbage-collected.",
+      "relatedTerms": [
+        {
+          "label": "#011 Arrays vs. Slices (Fixed Storage vs. Dynamic Descriptors)",
+          "href": "#golang-011",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#012 Slice Operations (append, len, cap & Slicing Expressions)",
+          "href": "#golang-012",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#022 make vs. new (Runtime Descriptor Init vs. Zeroed Allocation)",
+          "href": "#golang-022",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 22,
+      "id": "golang-022",
+      "term": "make vs. new (Runtime Descriptor Init vs. Zeroed Allocation)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Think of new(T) as buying an empty, zeroed plot of land and getting back its street address (*T), whereas make(T, args...) constructs and wires up the plumbing for Go's three built-in reference descriptors: slices, maps, and channels. Because slices, maps, and channels rely on internal runtime data structures (backing arrays, hash buckets, ring buffers), zeroing their outer descriptor with new leaves them uninitialized or nil, whereas make returns a ready-to-use value of type T.",
+      "underTheHood": "Calling new(T) lowers to a zeroed allocation of sizeof(T) bytes (via runtime.newobject on the heap if escape analysis proves the pointer escapes, or directly on the stack frame otherwise) and returns *T pointing to all-zero bytes. In contrast, make is a compiler intrinsic restricted exclusively to slices, maps, and channels that dispatches to runtime.makeslice, runtime.makemap, or runtime.makechan. Those runtime constructors allocate and wire up internal structures—backing storage for slices, bucket arrays and hash seeds for hmap, or circular buffers and mutexes for hchan—and return the initialized descriptor value T directly rather than a pointer *T.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\nfunc main() {\n\t// make initializes backing array (len=0, cap=64) and hash buckets\n\tids := make([]int, 0, 64)\n\tindex := make(map[string]int, 64)\n\tindex[\"alpha\"] = 1\n\tids = append(ids, index[\"alpha\"])\n\n\t// new allocates a zeroed int64 and returns *int64\n\tcounterPtr := new(int64)\n\tfmt.Println(ids, *counterPtr) // [1] 0\n}",
+      "productionUseCase": "When hydrating 10,000 database rows into an API response DTO, pre-sizing slices with make([]Order, 0, rowCount) and maps with make(map[string]Order, rowCount) eliminates roughly a dozen geometric slice reallocations and map bucket evacuations per request. That single upfront allocation dramatically lowers p99 latency and reduces garbage collection allocation churn under heavy query traffic.",
+      "pitfalls": [
+        "Using make([]T, n) instead of make([]T, 0, n) and then calling append(s, item): because length starts at n zeroed elements rather than 0, append places new items at index n, leaving n unintended zero-value elements at the front.",
+        "Using new(map[string]int) and attempting (*m)[\"k\"] = 1, which immediately triggers a runtime panic (assignment to entry in nil map) because new only zeroes the map pointer to nil without allocating an underlying hmap table.",
+        "Overusing new(MyStruct) in idiomatic Go when &MyStruct{} composite literal syntax is clearer, supports inline field initialization, and undergoes identical compiler escape analysis."
+      ],
+      "whenToUse": "Use make whenever initializing slices, maps, or channels—especially with known capacity hints to prevent reallocations—and reserve new(T) primarily for obtaining a pointer to a primitive zero value (such as new(int) in generic code or optional pointer fields).",
+      "whenNotToUse": "Do not use new(T) for slices, maps, or channels, and prefer &StructType{Field: val} composite literals over new(StructType) for struct pointer construction so fields can be explicitly initialized in one expression.",
+      "relatedTerms": [
+        {
+          "label": "#005 Zero Values & Memory Initialization Guarantees",
+          "href": "#golang-005",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#021 Slice Header Internals, Backing Array Aliasing & Full Slice Expressions",
+          "href": "#golang-021",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#066 Compiler Escape Analysis (-gcflags=\"-m\")",
+          "href": "#golang-066",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 23,
+      "id": "golang-023",
+      "term": "Struct Embedding, Method Promotion & Composition",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Go intentionally omits classical class inheritance and virtual base hierarchies in favor of composition through struct embedding. When you embed an anonymous type inside an outer struct, the embedded type's fields and methods are promoted to the outer struct's namespace for ergonomic access, while the embedded struct still remains a distinct inner component rather than a polymorphic base class.",
+      "underTheHood": "An embedded field is stored inline at a fixed byte offset inside the outer struct's contiguous memory layout (unless embedded as a pointer *Inner, which stores an 8-byte pointer). At compile time, the Go compiler synthesizes wrapper methods on the outer type's method set that forward calls to outer.Inner.Method(), meaning the receiver inside the promoted method is always the inner embedded value or pointer—never the outer struct. If the outer struct defines a method with the same name, it shadows (does not virtually override) the inner method; if two sibling embedded structs promote the same method name at the same nesting depth, the compiler rejects ambiguous calls unless explicitly disambiguated via outer.InnerA.Method().",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\n\t\"log/slog\"\n\t\"os\"\n)\n\ntype BaseWorker struct{ *slog.Logger } // Embedded logger promotes Info, Error, etc.\ntype BillingWorker struct {\n\tBaseWorker\n\tRegion string\n}\n\nfunc main() {\n\tlogger := slog.New(slog.NewTextHandler(os.Stdout, nil))\n\tw := BillingWorker{BaseWorker: BaseWorker{logger}, Region: \"eu-west-1\"}\n\tw.Info(\"billing batch started\", \"region\", w.Region) // Promoted method call\n}",
+      "productionUseCase": "In HTTP middleware and net/http response instrumentation, engineers wrap http.ResponseWriter in a custom struct that embeds http.ResponseWriter and overrides only WriteHeader(code int) to capture the HTTP status code for Prometheus metrics. Every other method on the underlying writer remains promoted automatically, avoiding manual boilerplate forwarding while preserving composition.",
+      "pitfalls": [
+        "Embedding sync.Mutex directly as an exported or unexported field on a public API struct exposes Lock() and Unlock() on the outer type's public method set, leaking internal locking details to callers who can accidentally deadlock your package.",
+        "Expecting OOP dynamic dispatch ('self/this polymorphism'): when a promoted method on EmbeddedA calls another sibling method on EmbeddedA, it always invokes EmbeddedA's version, completely ignoring any shadowing method defined on the outer struct.",
+        "Embedding multiple structs with JSON tags or overlapping field names in encoding/json models: conflicting sibling field names silently cancel each other out during JSON marshaling unless one carries an explicit json struct tag."
+      ],
+      "whenToUse": "Use struct embedding to compose capabilities, decorate interfaces by overriding one or two methods while promoting the rest, or share common operational boilerplate across closely related internal types without inheritance hierarchies.",
+      "whenNotToUse": "Do not embed types solely to save typing a field name when doing so leaks methods onto your exported API (like embedding sync.Mutex or *sql.DB on a repository struct); use a named unexported field such as mu sync.Mutex instead.",
+      "relatedTerms": [
+        {
+          "label": "#014 Structs & Composite Literals",
+          "href": "#golang-014",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#017 Methods: Value Receivers vs. Pointer Receivers",
+          "href": "#golang-017",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#024 Implicit Interface Satisfaction & Consumer-Defined Contracts",
+          "href": "#golang-024",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 24,
+      "id": "golang-024",
+      "term": "Implicit Interface Satisfaction & Consumer-Defined Contracts",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "In Go, a type never declares 'implements SomeInterface'; if a type possesses the exact method signatures an interface asks for, it satisfies that interface automatically. This flips traditional dependency direction upside down: instead of a massive database package exporting a 30-method interface that every caller must import and mock, each consumer package defines a tiny 1-to-2 method interface describing only the behavior it actually needs.",
+      "underTheHood": "A non-empty interface value is represented at runtime by a two-word struct (runtime.iface): an itab pointer and an unsafe.Pointer to the concrete data word. The itab caches the concrete type metadata (_type), the interface type descriptor, and a sorted function-pointer table matching each required interface method to the concrete type's compiled method address. Method-set rules are strictly enforced when constructing an itab: a value of type T exposes only value-receiver methods, whereas a pointer *T exposes both value-receiver and pointer-receiver methods (because the compiler can auto-dereference *T, whereas an interface holding an unaddressable copy of T cannot safely take its address).",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\n\t\"context\"\n\t\"fmt\"\n)\n\n// Consumer defines a narrow 1-method contract right where it is needed\ntype UserFinder interface {\n\tFindEmail(ctx context.Context, id int64) (string, error)\n}\ntype MemoryStore struct{ emails map[int64]string }\nfunc (m *MemoryStore) FindEmail(_ context.Context, id int64) (string, error) { return m.emails[id], nil }\n\nfunc main() {\n\tvar finder UserFinder = &MemoryStore{emails: map[int64]string{42: \"sre@example.com\"}}\n\temail, _ := finder.FindEmail(context.Background(), 42)\n\tfmt.Println(\"sending alert to:\", email)\n}",
+      "productionUseCase": "In a payment checkout service talking to AWS S3 or Stripe SDKs, third-party client structs often expose 150+ methods without shipping an upstream interface. By defining a two-method ObjectUploader interface inside the checkout domain package, the production binary passes the real *s3.Client directly without wrapper glue, while unit tests inject a 10-line in-memory stub with zero external mocking frameworks.",
+      "pitfalls": [
+        "Prematurely exporting fat producer-side interfaces (like a 25-method UserRepository interface next to PostgresUserRepository) that force every unit test to stub 24 unused methods; return concrete structs and accept small interfaces at consumption boundaries.",
+        "Passing a struct value T to an interface variable when one of the required methods has a pointer receiver (*T): compilation fails because T inside an interface box is not addressable, requiring you to pass &T.",
+        "Accidental drift where a concrete struct silently stops implementing an optional stdlib interface (like fmt.Stringer or json.Marshaler) after a refactor; guard critical contracts with a zero-cost compile-time check: var _ MyInterface = (*MyType)(nil)."
+      ],
+      "whenToUse": "Define narrow 1-to-3 method interfaces in the consuming package to decouple domain logic from I/O, external SDKs, clocks, or network transports, and follow the Go proverb: accept interfaces, return concrete structs.",
+      "whenNotToUse": "Do not create single-implementation interfaces ahead of time for pure in-memory data transformations or domain helpers that have no I/O boundary or polymorphism need; extra indirection hampers inlining and forces heap escapes.",
+      "relatedTerms": [
+        {
+          "label": "#017 Methods: Value Receivers vs. Pointer Receivers",
+          "href": "#golang-017",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#067 Interface Runtime Representation (iface, eface & itab)",
+          "href": "#golang-067",
+          "relation": "Next"
+        },
+        {
+          "label": "Node.js #026 Adapter Pattern (Normalizing Third-Party SDKs & Drivers)",
+          "href": "nodejs-patterns.html#nodejs-patterns-026",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 25,
+      "id": "golang-025",
+      "term": "Empty Interface (any), Type Assertions & Type Switches",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Introduced as a built-in alias in Go 1.18, any is identical to interface{}—an interface requiring zero methods, which every Go type satisfies automatically. Think of any as a sealed shipping crate with a shipping label attached: it can hold any value, but before you can perform type-specific operations on the contents, you must unbox and verify the label at runtime using a comma-ok type assertion or a type switch.",
+      "underTheHood": "Unlike method-bearing interfaces (runtime.iface), an empty interface uses runtime.eface, a two-word struct containing a direct *_type pointer to the concrete dynamic type descriptor and an unsafe.Pointer to the boxed value in memory (small scalar constants or zero-sized types optimize away allocation, while variable values typically escape to the heap unless proven non-escaping). A comma-ok assertion v, ok := x.(T) compares x._type directly against T's compile-time *_type pointer (or builds/looks up an itab if T is another interface) in O(1) time without panicking on mismatch. A type switch (switch v := x.(type)) compiles down to fast pointer/hash comparisons over the dynamic *_type metadata and binds v to each case's exact static type.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\nfunc formatMetric(val any) string {\n\tswitch v := val.(type) { // Type switch narrows val into strongly typed v\n\tcase int, int64:\n\t\treturn fmt.Sprintf(\"counter=%d\", v)\n\tcase float64:\n\t\treturn fmt.Sprintf(\"gauge=%.2f\", v)\n\tdefault:\n\t\treturn fmt.Sprintf(\"other(%T)=%v\", v, v)\n\t}\n}\n\nfunc main() {\n\tfmt.Println(formatMetric(42), formatMetric(99.95))\n}",
+      "productionUseCase": "Structured logging pipelines (like log/slog attribute bags), dynamic JSON webhook payload routers, and SQL driver parameter binders must ingest heterogeneous values whose schemas are only known at runtime. Using type switches lets serialization layers dispatch fast zero-reflection encoders for common primitives (string, int64, bool, time.Time) before falling back to slower reflection only for arbitrary user structs.",
+      "pitfalls": [
+        "Performing single-value unchecked type assertions v := x.(string) on untrusted context values or decoded JSON maps: a dynamic type mismatch triggers an immediate panic instead of returning a recoverable error—always prefer v, ok := x.(string).",
+        "Grouping multiple types in one type-switch case (case int, int64:) and expecting v to have a numeric type: when a case lists multiple types, v retains the static type of the input expression (any) inside that branch.",
+        "Reaching for any in homogeneous collection helpers or caches where Go 1.18+ generics ([T any]) preserve compile-time type safety and avoid per-element heap boxing overhead."
+      ],
+      "whenToUse": "Use any with comma-ok type assertions or type switches when crossing genuinely heterogeneous runtime boundaries such as unstructured JSON (map[string]any), context.Context value bags, variadic logging APIs, or wire-protocol decoders.",
+      "whenNotToUse": "Do not use any as a substitute for union-like domain modeling or generic data structures; prefer type parameters ([T Constraint]) for type-safe containers or narrow behavior interfaces when all variants share a common operation.",
+      "relatedTerms": [
+        {
+          "label": "#024 Implicit Interface Satisfaction & Consumer-Defined Contracts",
+          "href": "#golang-024",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#026 The Typed-Nil Interface Trap",
+          "href": "#golang-026",
+          "relation": "Next"
+        },
+        {
+          "label": "#027 Generics, Type Parameters & Type Constraints (comparable, ~T)",
+          "href": "#golang-027",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 26,
+      "id": "golang-026",
+      "term": "The Typed-Nil Interface Trap",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "An interface value in Go is a two-slot envelope holding both a dynamic type tag and a dynamic value pointer, and the envelope itself equals nil ONLY when BOTH slots are empty. If you place a nil concrete pointer (like var err *ValidationError = nil) inside an error interface envelope, the type slot now reads '*ValidationError', so checking err != nil evaluates to true even though the underlying pointer inside is nil!",
+      "underTheHood": "In the Go runtime, both runtime.iface (tab *itab, data unsafe.Pointer) and runtime.eface (_type *_type, data unsafe.Pointer) evaluate equality against untyped nil exclusively by testing whether the first word (tab or _type) is zero (0x0). When a function declares a concrete pointer var p *MyError = nil and returns p as an error interface, the compiler packs an iface whose tab points to the (*MyError, error) itab while data is 0x0. Because tab != nil, the caller's if err != nil branch triggers, and any method invocation on err that dereferences the receiver immediately faults with a nil-pointer dereference SIGSEGV.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\ntype ValidationError struct{ Field string }\nfunc (e *ValidationError) Error() string { return \"invalid: \" + e.Field }\n\n// SAFE: return explicit untyped `nil` (never a nil `*ValidationError` variable)\nfunc validateAge(age int) error {\n\tif age < 0 {\n\t\treturn &ValidationError{Field: \"age\"}\n\t}\n\treturn nil // Both itab and data words in error interface are zeroed\n}\n\nfunc main() {\n\tfmt.Println(\"err == nil:\", validateAge(25) == nil) // true\n}",
+      "productionUseCase": "In HTTP and gRPC request validators, developers frequently declare var apiErr *APIError at the top of a handler, populate it conditionally, and return apiErr as a standard error interface at the end. When valid traffic hits production, every 200 OK request falsely triggers the middleware's if err != nil failure path and crashes with a nil-pointer panic when logging err.Error(), causing total outage until explicit return nil guards are restored.",
+      "pitfalls": [
+        "Declaring a concrete error pointer variable (var customErr *MyErr) and returning it directly from a function returning error; always declare the accumulator as var err error or explicitly return nil on the success path.",
+        "Passing a nil concrete struct pointer (*MockLogger = nil) into a constructor accepting a Logger interface that uses if logger == nil { logger = defaultLogger }: the nil check is bypassed and later logging calls panic.",
+        "Attempting to recover using reflect.ValueOf(i).IsNil() without checking reflect.ValueOf(i).Kind() first, since IsNil() itself panics if the dynamic value inside the interface is a non-pointer struct or primitive."
+      ],
+      "whenToUse": "Understand this mechanic constantly whenever assigning concrete pointers, slices, maps, functions, or channels into interface types—especially error, io.Reader, and dependency-injected service interfaces—and always return literal nil for absence.",
+      "whenNotToUse": "Never return a concrete pointer type directly from helper functions meant to satisfy the error philosophy (for instance func check() *MyError assigned into err = check()); helper validation functions should always declare error as their return signature.",
+      "relatedTerms": [
+        {
+          "label": "#009 The error Interface & Explicit Error Handling",
+          "href": "#golang-009",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#024 Implicit Interface Satisfaction & Consumer-Defined Contracts",
+          "href": "#golang-024",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#067 Interface Runtime Representation (iface, eface & itab)",
+          "href": "#golang-067",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 27,
+      "id": "golang-027",
+      "term": "Generics, Type Parameters & Type Constraints (comparable, ~T)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Generics let you write functions and data structures parameterized over types without forfeiting compile-time type safety or paying reflection penalties. Type constraints act as compile-time admission tickets specifying which set of types may fill a parameter T—whether any type at all (any), types supporting == and != (comparable), or any custom defined type sharing an underlying primitive representation via the approximation token (~string, ~int64).",
+      "underTheHood": "The Go compiler implements generics using GCShape stenciling combined with runtime dictionaries. Concrete types sharing the exact same memory layout and garbage-collector pointer bitmap (their 'GCShape'—for example, all pointer types *User and *Order share a single pointer GCShape, while int64 and float64 have distinct scalar shapes) share one compiled machine-code instantiation, preventing binary bloat. Where operations depend on exact type metadata or interface methods, the caller passes a hidden static dictionary pointer as an implicit register argument. Constraints themselves are extended interfaces expressing type sets: ~int matches both int and defined types like type UserID int, while comparable permits map-key and equality operations.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\ntype AccountID string\n\n// ~string matches string and custom string types; map[T] requires comparable\nfunc Unique[T ~string](items []T) []T {\n\tseen, out := make(map[T]struct{}, len(items)), make([]T, 0, len(items))\n\tfor _, item := range items {\n\t\tif _, ok := seen[item]; !ok {\n\t\t\tseen[item], out = struct{}{}, append(out, item)\n\t\t}\n\t}\n\treturn out\n}\n\nfunc main() { fmt.Println(Unique([]AccountID{\"acc_1\", \"acc_2\", \"acc_1\"})) }",
+      "productionUseCase": "Backend services routinely deduplicate domain identifiers (type TenantID string, type OrderID int64), paginate typed SQL results into Page[T], or build thread-safe generic LRU caches Cache[K comparable, V any]. Before Go 1.18, teams either duplicated boilerplate per entity or boxed everything into any with slow runtime assertions; generics eliminate heap boxing for value slices while catching type mismatches at compile time.",
+      "pitfalls": [
+        "Omitting the tilde approximation operator (~) in constraints (writing [T string | int64] instead of [T ~string | ~int64]), which blocks callers from passing strongly typed domain wrappers like type CustomerID string.",
+        "Instantiating a generic constraint comparable with an interface type (such as Set[any]) and inserting a non-comparable dynamic value like a slice []byte: compilation succeeds for comparable interfaces, but equality comparison panics at runtime.",
+        "Replacing clean behavioral interfaces with over-engineered generic type parameters (func Process[R io.Reader](r R)) when a normal interface parameter (func Process(r io.Reader)) is simpler to read and compiles faster without dictionary overhead."
+      ],
+      "whenToUse": "Use generics for container data structures (sets, caches, queues, result wrappers), slice/map algorithms (like standard packages slices and maps), and utilities operating uniformly across primitive or underlying-type families (~int | ~float64).",
+      "whenNotToUse": "Do not add a type parameter [T MyInterface] when a regular function accepting MyInterface suffices and the return type does not need to preserve the caller's exact concrete type T.",
+      "relatedTerms": [
+        {
+          "label": "#024 Implicit Interface Satisfaction & Consumer-Defined Contracts",
+          "href": "#golang-024",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#025 Empty Interface (any), Type Assertions & Type Switches",
+          "href": "#golang-025",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#013 Maps (Initialization, Comma-Ok Idiom & Random Iteration)",
+          "href": "#golang-013",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 28,
+      "id": "golang-028",
+      "term": "panic & recover (Stack Unwinding vs. Value Errors)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Unlike Java, Python, or JavaScript where exceptions handle routine network or validation errors, Go treats ordinary failures as explicit error return values and reserves panic strictly for unrecoverable programmer invariants or corrupt process state. When a panic fires, execution halts in the current function and unwinds the current goroutine's stack frame by frame, running deferred functions along the way until either a deferred recover() intercepts it or the entire OS process crashes.",
+      "underTheHood": "Invoking panic(v) allocates a runtime._panic record linked onto the active goroutine's gp._panic chain and walks the goroutine's deferred call stack (gp._defer, using open-coded defers where possible) in LIFO order. Calling recover() returns a non-nil value and clears gp._panic ONLY when invoked directly inside a deferred function executing on the exact same goroutine that is currently unwinding—calling recover() directly inside a normal frame or inside a nested helper called by a defer (one extra frame deeper than allowed) has no effect or fails to catch. Importantly, fatal runtime throws (such as concurrent map writes, out-of-memory, or stack exhaustion via runtime.throw) bypass recover() altogether and terminate the process unconditionally.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\nfunc safeExecute(task func()) (err error) {\n\tdefer func() { // Catches panics on THIS goroutine and converts to error\n\t\tif r := recover(); r != nil {\n\t\t\terr = fmt.Errorf(\"recovered panic: %v\", r)\n\t\t}\n\t}()\n\ttask()\n\treturn nil\n}\n\nfunc main() {\n\tfmt.Println(safeExecute(func() { panic(\"unexpected nil config\") }))\n}",
+      "productionUseCase": "In production HTTP or gRPC servers, a single bug causing an index-out-of-range panic inside one customer's obscure edge-case request would crash the entire container and drop thousands of healthy concurrent requests on sibling goroutines. Top-level recovery middleware wraps each request handler with defer recover(), logs the full runtime/debug.Stack() trace for alerting, returns HTTP 500 Internal Server Error, and keeps the server process alive.",
+      "pitfalls": [
+        "Expecting a parent goroutine's defer recover() to catch a panic inside a child goroutine spawned with go worker(): every goroutine owns an independent call stack, so an unrecovered panic in any background goroutine crashes the entire binary.",
+        "Swallowing panics silently with recover() in internal business logic without logging stack traces or releasing poisoned state, which can leave held mutexes unlocked or half-mutated structs corrupted in memory.",
+        "Calling panic(nil): prior to Go 1.21, recover() returned nil for panic(nil), making it indistinguishable from no panic; in Go 1.21+, the runtime automatically wraps panic(nil) in a *runtime.PanicNilError."
+      ],
+      "whenToUse": "Use panic only during startup initialization for impossible-to-continue misconfigurations (like template.Must or regexp.MustCompile), or deep inside recursive parsers (like encoding/json internals) that recover at the package boundary and return a clean error.",
+      "whenNotToUse": "Never use panic and recover as general control-flow try/catch exceptions for expected I/O timeouts, database misses, or user input validation, and never allow panics to cross exported package boundaries.",
+      "relatedTerms": [
+        {
+          "label": "#009 The error Interface & Explicit Error Handling",
+          "href": "#golang-009",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#018 The defer Statement (LIFO Stack & Resource Cleanup)",
+          "href": "#golang-018",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Node.js #019 Error Classification: Operational Errors vs. Programmer Bugs",
+          "href": "nodejs-patterns.html#nodejs-patterns-019",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 29,
+      "id": "golang-029",
+      "term": "Goroutines (Lightweight Concurrent Execution)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A goroutine is an independently executing function launched with the go keyword that costs roughly a thousand times less memory to start than an operating-system thread. Instead of asking the OS kernel to schedule heavy multi-megabyte threads, Go's own user-space scheduler multiplexes hundreds of thousands of tiny 2 KB goroutines across a small pool of OS threads matching your CPU cores.",
+      "underTheHood": "The statement go fn(args) evaluates fn and args eagerly on the caller's stack, then invokes runtime.newproc to allocate or reuse a runtime.g descriptor equipped with a 2 KB contiguous heap-allocated stack and places it onto the current logical processor P's local run queue. Under the GMP model (G = goroutine, M = OS kernel thread, P = logical processor token, defaulting to GOMAXPROCS), M executes Gs without kernel context switches. When a goroutine blocks on network I/O, Go's netpoller (epoll/kqueue/IOCP) parks the G and immediately schedules another runnable G on the same M; if a goroutine exceeds its 2 KB stack, the compiler's function prologue triggers runtime.morestack to allocate and copy into a doubled contiguous stack.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\n\t\"fmt\"\n\t\"sync\"\n)\n\nfunc main() {\n\tvar wg sync.WaitGroup\n\tfor i := 1; i <= 3; i++ {\n\t\twg.Add(1)\n\t\tgo func(workerID int) { // Multiplexed onto GMP scheduler threads\n\t\t\tdefer wg.Done()\n\t\t\tfmt.Printf(\"worker %d executing concurrently\\n\", workerID)\n\t\t}(i)\n\t}\n\twg.Wait() // Block main() until all 3 goroutines finish\n}",
+      "productionUseCase": "An API aggregator gateway serving a mobile home-screen request must fetch user profile, recommendation feed, and unread notifications from three separate microservices. Spawning three coordinated goroutines fans out all three network RPCs simultaneously so total latency drops from the sum of all three calls (45 ms + 60 ms + 40 ms = 145 ms) down to the slowest single call (60 ms).",
+      "pitfalls": [
+        "Fire-and-forget goroutines without an exit path, timeout, or WaitGroup tracking: if main() returns it kills all goroutines abruptly, and in long-lived servers blocked orphan goroutines leak stack memory and heap references forever.",
+        "Unbounded goroutine spawning (go handleItem(msg) inside a tight Kafka or HTTP loop without a semaphore or worker pool), which under traffic spikes can spawn millions of goroutines, exhaust container RAM, and trigger an OOM kill.",
+        "In Go toolchains older than Go 1.22, capturing a for-loop variable directly inside a goroutine closure caused every goroutine to read the mutated final loop value; always enforce go.mod >= 1.22 or pass loop arguments explicitly."
+      ],
+      "whenToUse": "Use goroutines whenever executing independent I/O calls concurrently, parallelizing CPU-bound batches across cores, or running well-scoped background maintenance loops with clear cancellation lifecycles.",
+      "whenNotToUse": "Do not spawn a goroutine without knowing explicitly how and when it will terminate, and avoid spawning goroutines for sub-microsecond in-memory arithmetic where scheduling and synchronization overhead dwarf the work itself.",
+      "relatedTerms": [
+        {
+          "label": "#034 sync.WaitGroup (Coordinating Concurrent Lifecycles)",
+          "href": "#golang-034",
+          "relation": "Next"
+        },
+        {
+          "label": "#061 GMP Scheduler Architecture (G, M, P State Machine)",
+          "href": "#golang-061",
+          "relation": "Next"
+        },
+        {
+          "label": "Node.js #001 The Reactor Pattern & Single-Threaded Event Loop Mental Model",
+          "href": "nodejs-patterns.html#nodejs-patterns-001",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 30,
+      "id": "golang-030",
+      "term": "Unbuffered Channels (Synchronous Rendezvous & Happens-Before)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "An unbuffered channel (make(chan T)) has zero storage capacity, acting like a physical baton handoff between two relay runners. Neither runner can proceed alone: the sender pauses until a receiver arrives to take the baton, and the receiver pauses until a sender arrives, combining data transfer and strict execution synchronization into one atomic handshake.",
+      "underTheHood": "An unbuffered channel allocates a runtime.hchan struct with dataqsiz == 0 and no ring buffer, maintaining only two linked queues of parked goroutine descriptors (sendq and recvq of runtime.sudog) guarded by an internal spin/futex lock. When goroutine G1 sends on an unbuffered channel where G2 is already waiting in recvq, runtime.chansend copies the value directly from G1's stack into G2's stack memory (bypassing extra heap buffering) and marks G2 runnable via goready. Crucially, under the Go Memory Model, a send on a channel happens-before the corresponding receive completes—and for an unbuffered channel, the start of the receive also happens-before the send completes—guaranteeing full CPU cache visibility of prior memory writes without separate locks.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\nfunc main() {\n\t// Zero capacity: synchronous rendezvous channel\n\tdone := make(chan string)\n\n\tgo func() {\n\t\t// All memory writes before this send are guaranteed visible after receive\n\t\tdone <- \"snapshot-persisted\"\n\t}()\n\n\tstatus := <-done // Blocks until the child goroutine reaches the send\n\tfmt.Println(\"handoff complete:\", status)\n}",
+      "productionUseCase": "During graceful service startup and shutdown sequences, a background listener or transaction coordinator uses an unbuffered ready or ack channel to signal the supervisor goroutine that socket binding or WAL flushing has finished. Because the handoff is synchronous, the supervisor has a cryptographic-grade happens-before guarantee that the port or file state is completely initialized before accepting external traffic.",
+      "pitfalls": [
+        "Sending on an unbuffered channel inside a request-scoped child goroutine when the parent goroutine returns early on a timeout or error: with no receiver left, the child goroutine blocks forever in sendq, creating a permanent goroutine leak.",
+        "Sending and receiving on the same unbuffered channel within the same single goroutine (ch := make(chan int); ch <- 1), which immediately deadlocks that goroutine—and crashes the process if all other goroutines are asleep.",
+        "Sending or receiving on a nil channel (var ch chan int; ch <- 1), which blocks the calling goroutine forever rather than panicking."
+      ],
+      "whenToUse": "Use unbuffered channels when you want strict 1:1 lockstep backpressure, ownership handoff of mutable pointers between goroutines, or synchronous completion acknowledgments with strong happens-before guarantees.",
+      "whenNotToUse": "Do not use an unbuffered channel to return a single async result from a background goroutine whose caller might abandon waiting on context cancellation; use a 1-buffered channel (make(chan Result, 1)) so the sender can exit cleanly without leaking.",
+      "relatedTerms": [
+        {
+          "label": "#029 Goroutines (Lightweight Concurrent Execution)",
+          "href": "#golang-029",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "#031 Buffered Channels (Decoupled Queues & Capacity Sizing)",
+          "href": "#golang-031",
+          "relation": "Next"
+        },
+        {
+          "label": "#069 Channel Runtime Internals (hchan Struct & sudog Queues)",
+          "href": "#golang-069",
+          "relation": "Next"
+        }
+      ]
     }
   ]
 };
