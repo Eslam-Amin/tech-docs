@@ -1862,6 +1862,366 @@ window.GLOSSARY_TRACKS["nodejs-patterns"] = {
           "relation": "Related"
         }
       ]
+    },
+    {
+      "index": 51,
+      "id": "nodejs-patterns-051",
+      "term": "God Service & Anemic Domain Anti-Patterns",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "A God Service is a single sprawling UserService or OrderService file that grows to 2,500 lines and knows how to hash passwords, send emails, charge credit cards, generate PDFs, and query six database tables. Its twin, the Anemic Domain anti-pattern, strips all business rules out of domain objects so they become dumb property bags while procedural services duplicate validation checks everywhere. Together they create brittle codebases where changing one rule breaks unrelated features and every pull request collides in the same giant file.",
+      "underTheHood": "God Services emerge organically when teams organize code strictly by entity noun (UserService) instead of cohesive use cases or bounded capabilities, causing fan-out coupling to grow quadratically as every new feature injects another dependency into the same constructor. Anemic domain models force invariant enforcement (such as verifying an order can only be cancelled before shipment) into every caller that mutates the object, meaning any missed check silently corrupts database state. Remediation splits bloated services into focused use-case modules (for example, RegisterUser, ResetPassword, SuspendAccount) and moves pure state-invariant checks onto cohesive domain functions or entity classes so invalid states cannot be constructed.",
+      "exampleLabel": "Node.js",
+      "example": "// Rich domain invariant object instead of an anemic bag + God Service\nexport class Subscription {\n  constructor({ id, status, cancelAtPeriodEnd = false }) {\n    this.id = id;\n    this.status = status;\n    this.cancelAtPeriodEnd = cancelAtPeriodEnd;\n  }\n\n  scheduleCancellation() {\n    // Invariant lives with the domain model, not duplicated across services\n    if (this.status !== 'ACTIVE') {\n      throw new Error(`Cannot cancel subscription in state: ${this.status}`);\n    }\n    this.cancelAtPeriodEnd = true;\n  }\n}",
+      "productionUseCase": "Growing SaaS teams refactor God Services during scaling inflection points when merge conflicts, slow test suites, and accidental cross-domain regressions slow delivery. Moving core billing, entitlement, and state-transition invariants into cohesive domain models and single-purpose use-case handlers makes code ownership clear and enables safe extraction into modular monolith boundaries.",
+      "pitfalls": [
+        "Splitting a 2,000-line God Service mechanically into five helper files that still share the exact same 12 mutable dependencies merely hides the coupling without creating real boundaries.",
+        "Over-correcting anemic models by putting database queries or HTTP calls directly inside domain entity methods (Active Record bloat) re-couples pure business rules to infrastructure.",
+        "Allowing controllers or repositories to mutate domain fields directly (order.status = 'CANCELLED') bypasses domain methods and reintroduces inconsistent state transitions."
+      ],
+      "whenToUse": "Refactor away from God Services and anemic models whenever a service exceeds ~5–6 injected collaborators, multiple unrelated teams edit the same service file weekly, or business invariants are duplicated across multiple endpoints.",
+      "whenNotToUse": "Do not invent heavyweight DDD aggregate roots and value-object class hierarchies for simple CRUD reference tables (like tags or country codes) that have no complex state transitions or invariants.",
+      "relatedTerms": [
+        {
+          "label": "Service Layer Pattern",
+          "href": "#nodejs-patterns-050",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Modular Monolith Architecture",
+          "href": "#nodejs-patterns-060",
+          "relation": "Next"
+        },
+        {
+          "label": "Data Mapper Pattern",
+          "href": "#nodejs-patterns-053",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 52,
+      "id": "nodejs-patterns-052",
+      "term": "Data Transfer Object (DTO) & Boundary Validation Pattern",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Think of a DTO as a customs declaration form at the border of your service: untrusted data from the internet must be inspected, stripped of contraband fields, and normalized into a strict shape before entering your domain. Similarly, outbound DTOs control the exact fields leaving your API so internal columns like passwordHash, internalNotes, or stripeCustomerId never accidentally leak to clients. By validating and transforming at the boundary, internal services can trust the shape and types of every input they receive.",
+      "underTheHood": "In Node.js, boundary validation combines runtime schema parsers (such as Zod, Valibot, or compiled JSON Schema via Ajv) with explicit projection mappers. Ajv compiles JSON Schemas into specialized JavaScript validator functions ahead of time—used natively by Fastify for both request validation and fast-json-stringify response serialization—avoiding repeated reflection per request. Crucially, schemas should strip or reject unknown properties (additionalProperties: false or .strict()/.strip()) to prevent mass-assignment vulnerabilities where an attacker injects role: 'admin' into a profile-update payload.",
+      "exampleLabel": "Node.js",
+      "example": "// Boundary input validation + explicit outbound DTO projection\nexport function parseCreateUserDto(raw) {\n  if (!raw || typeof raw !== 'object') throw new ValidationError('Body must be an object');\n  const email = typeof raw.email === 'string' ? raw.email.trim().toLowerCase() : '';\n  const name = typeof raw.name === 'string' ? raw.name.trim() : '';\n  if (!email.includes('@') || name.length < 2) {\n    throw new ValidationError('Valid email and name (>= 2 chars) are required');\n  }\n  // Only whitelisted fields cross the boundary (prevents mass assignment)\n  return Object.freeze({ email, name });\n}\n\nexport function toPublicUserDto(user) {\n  return { id: user.id, email: user.email, name: user.name, createdAt: user.createdAt };\n}",
+      "productionUseCase": "Every production REST, GraphQL, and message-queue boundary uses input and output DTOs to enforce API contracts, generate OpenAPI documentation, prevent mass-assignment exploits, and decouple public JSON payloads from internal database schema refactors. Outbound DTOs also ensure PII and secret tokens are never serialized accidentally when a new column is added to a table.",
+      "pitfalls": [
+        "Passing req.body directly into an ORM's update(id, req.body) call without DTO whitelisting enables mass-assignment privilege escalation attacks.",
+        "Returning raw database rows or ORM entities directly from HTTP handlers couples external API clients to internal column names and risks leaking sensitive fields added in future migrations.",
+        "Re-validating the exact same input schema across every internal layer wastes CPU; validate untrusted data once at the system boundary and rely on internal contracts afterward."
+      ],
+      "whenToUse": "Always apply DTO validation and projection at every untrusted boundary—HTTP requests/responses, webhook payloads, queue messages, and third-party API responses.",
+      "whenNotToUse": "Avoid creating redundant intermediate DTO copies between two internal functions inside the same trusted module when the data shape has already been validated at the boundary.",
+      "relatedTerms": [
+        {
+          "label": "Service Layer Pattern",
+          "href": "#nodejs-patterns-050",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Data Mapper Pattern",
+          "href": "#nodejs-patterns-053",
+          "relation": "Next"
+        },
+        {
+          "label": "API Versioning & Schema Compatibility",
+          "href": "system-design.html#system-design-026",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 53,
+      "id": "nodejs-patterns-053",
+      "term": "Data Mapper Pattern (Decoupling Domain Models from DB Rows)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Think of a Data Mapper as a bilingual translator sitting between your application's domain model and your database's storage tables. SQL tables favor flat snake_case columns, join tables, and integer cents, whereas your JavaScript domain favors rich nested objects, camelCase properties, and value types. The Data Mapper translates bidirectionally between database records and domain entities so neither layer has to distort its design to match the other.",
+      "underTheHood": "Unlike the Active Record pattern—where model classes inherit directly from an ORM base class with .save() and .delete() methods—the Data Mapper pattern keeps domain models completely persistence-ignorant. Dedicated mapper functions (toDomain(row) and toPersistence(entity)) handle column renaming, type coercion (such as converting Postgres BIGINT strings or numeric decimals into JS BigInt/integer cents), JSONB parsing, and assembling joined rows into cohesive aggregates. Because mappers are pure, deterministic functions with zero I/O, they execute in nanoseconds and can be exhaustively unit-tested against edge-case database nulls and legacy schema shapes.",
+      "exampleLabel": "Node.js",
+      "example": "// Pure Data Mapper translating snake_case SQL rows <-> camelCase domain model\nexport const OrderMapper = {\n  toDomain(row) {\n    if (!row) return null;\n    return {\n      id: row.order_id,\n      customerId: row.customer_id,\n      // Postgres BIGINT/NUMERIC often arrives as string; normalize explicitly\n      totalCents: Number(row.total_cents),\n      status: row.status,\n      createdAt: new Date(row.created_at),\n    };\n  },\n  toPersistence(order) {\n    return {\n      order_id: order.id,\n      customer_id: order.customerId,\n      total_cents: order.totalCents,\n      status: order.status,\n    };\n  },\n};",
+      "productionUseCase": "Teams use Data Mappers with raw SQL drivers (pg, mysql2), query builders (Knex, Kysely), or Drizzle/Prisma when evolving legacy databases or normalizing multi-table joins into clean domain objects. It allows renaming database columns, splitting tables, or migrating from SQL to document stores without rewriting business logic.",
+      "pitfalls": [
+        "Silently coercing PostgreSQL 64-bit BIGINT values with Number() loses precision above Number.MAX_SAFE_INTEGER (2^53 - 1); keep large IDs or ledger sums as strings or BigInt.",
+        "Embedding database queries inside a mapper (for example, lazy-loading child rows per parent row) turns a pure translator into an N+1 query generator.",
+        "Forgetting to handle nullable columns or timezone-naive timestamps in toDomain() causes NaN math or shifted UTC dates in downstream services."
+      ],
+      "whenToUse": "Use Data Mapper when your database schema differs from your domain model, when you use raw SQL/query builders, or when you want domain logic completely isolated from ORM/driver details.",
+      "whenNotToUse": "For rapid prototypes or tiny CRUD admin tools where table columns map 1:1 to JSON payloads and persistence coupling is acceptable, a thin query layer or ORM model directly is faster to ship.",
+      "relatedTerms": [
+        {
+          "label": "DTO & Boundary Validation Pattern",
+          "href": "#nodejs-patterns-052",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Repository Pattern",
+          "href": "#nodejs-patterns-054",
+          "relation": "Next"
+        },
+        {
+          "label": "Adapter Pattern",
+          "href": "#nodejs-patterns-026",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 54,
+      "id": "nodejs-patterns-054",
+      "term": "Repository Pattern (Storage-Agnostic Collection Abstraction)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Think of a Repository as an in-memory collection facade (like a smart Map or Set) dedicated to one domain aggregate, hiding all SQL statements, query builders, and connection-pool plumbing behind domain-meaningful methods like findActiveByEmail or save. Services ask the repository for domain objects rather than crafting SELECT queries or ORM joins. This isolates persistence technology to a single layer and makes unit-testing services with an in-memory Map repository effortless.",
+      "underTheHood": "A Repository encapsulates a database client or query builder alongside a Data Mapper, exposing intention-revealing methods tailored to actual domain access patterns instead of generic query-everything APIs. Every method accepts an optional transaction handle (tx) so it can participate in a broader Unit of Work without knowing how the transaction was started. Under the hood, repositories translate driver-specific error codes (like PostgreSQL 23505 unique_violation) into semantic domain errors (DuplicateEmailError) so upstream services remain insulated from SQL dialects.",
+      "exampleLabel": "Node.js",
+      "example": "// Storage-agnostic Repository wrapping pg SQL + Data Mapper + error translation\nexport function createUserRepository(pool, mapper) {\n  return {\n    async findByEmail(email, db = pool) {\n      const { rows } = await db.query('SELECT * FROM users WHERE email = $1', [email]);\n      return mapper.toDomain(rows[0]);\n    },\n    async insert(user, db = pool) {\n      const row = mapper.toPersistence(user);\n      try {\n        await db.query(\n          'INSERT INTO users (id, email, name) VALUES ($1, $2, $3)',\n          [row.id, row.email, row.name]\n        );\n      } catch (err) {\n        if (err.code === '23505') throw new DomainError('DUPLICATE_EMAIL');\n        throw err;\n      }\n    },\n  };\n}",
+      "productionUseCase": "Production Node.js backends use repositories to centralize parameterized SQL queries, enforce tenant-isolation WHERE clauses consistently, instrument query latency per domain aggregate, and swap between PostgreSQL in production and fast in-memory repositories in unit tests.",
+      "pitfalls": [
+        "Building an overly generic BaseRepository with dynamic filter objects leaks SQL/ORM abstractions into services and encourages inefficient unindexed queries.",
+        "Returning ORM-tracked proxy objects or query builders from repository methods instead of plain domain objects causes persistence details to bleed into services and views.",
+        "Forgetting to thread an optional transaction client (db = pool) into repository methods makes it impossible to execute multi-repository updates atomically."
+      ],
+      "whenToUse": "Use the Repository pattern for core domain aggregates in services that need clean separation between business rules and SQL/NoSQL persistence, deterministic unit tests, and centralized query tuning.",
+      "whenNotToUse": "For complex analytical dashboards, full-text search, or cross-domain reporting views, bypass entity repositories and use dedicated read-model query functions (CQRS-lite) directly against SQL.",
+      "relatedTerms": [
+        {
+          "label": "Data Mapper Pattern",
+          "href": "#nodejs-patterns-053",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Unit of Work Pattern",
+          "href": "#nodejs-patterns-055",
+          "relation": "Next"
+        },
+        {
+          "label": "database/sql Pooling in Go",
+          "href": "golang.html#golang-051",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 55,
+      "id": "nodejs-patterns-055",
+      "term": "Unit of Work Pattern (Coordinating Multi-Repository Transactions)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Imagine transferring money while also recording a ledger entry and queuing an outbox notification: either all three writes commit together, or none of them happen. Individual repositories do not know about each other, so without a coordinator they each commit on separate pooled connections, risking partial corruption on failure. The Unit of Work pattern checks out a single database connection, begins one transaction, shares that transaction context across all participating repositories, and guarantees an atomic COMMIT or ROLLBACK.",
+      "underTheHood": "In Node.js with PostgreSQL (pg) or MySQL, a Unit of Work exposes a run(fn) boundary that acquires one dedicated client from the connection pool via pool.connect(), executes BEGIN, and passes the client (explicitly as tx or implicitly via AsyncLocalStorage) into the callback. If the callback resolves, Unit of Work executes COMMIT; if any error is thrown, it runs ROLLBACK inside a catch block before rethrowing; in all cases, a finally block calls client.release() so the connection never leaks back into the pool in an open transaction state. Production implementations also support configurable isolation levels (for example, SERIALIZABLE) and bounded retry loops for transient serialization conflicts (SQLSTATE 40001).",
+      "exampleLabel": "Node.js",
+      "example": "// Unit of Work coordinating atomic multi-repository SQL transactions\nexport function createUnitOfWork(pool) {\n  return {\n    async run(work, { isolation = 'READ COMMITTED' } = {}) {\n      const client = await pool.connect();\n      try {\n        await client.query(`BEGIN TRANSACTION ISOLATION LEVEL ${isolation}`);\n        const result = await work(client); // Pass shared tx to all repositories\n        await client.query('COMMIT');\n        return result;\n      } catch (err) {\n        await client.query('ROLLBACK').catch(() => {}); // Preserve original error\n        throw err;\n      } finally {\n        client.release(); // Always return connection to pool\n      }\n    },\n  };\n}",
+      "productionUseCase": "Financial ledgers, e-commerce order placement (decrementing inventory + creating order + inserting transactional outbox row), and multi-tenant user provisioning rely on Unit of Work to guarantee strict ACID atomicity across multiple repositories without leaking SQL BEGIN/COMMIT mechanics into business services.",
+      "pitfalls": [
+        "Making external HTTP calls (Stripe, SendGrid, webhook POSTs) inside an open Unit of Work transaction holds a pooled database connection and row locks for seconds, rapidly exhausting the connection pool under load.",
+        "Forgetting to pass the tx client to one of several repository calls inside uow.run() silently executes that query on a different pool connection outside the transaction, breaking atomicity and risking self-deadlocks.",
+        "Not releasing the client in a finally block—or releasing a broken connection back to the pool without passing the error flag when ROLLBACK fails—poisons the connection pool."
+      ],
+      "whenToUse": "Use Unit of Work whenever a single business use case must atomically mutate two or more repositories or tables (especially when writing domain state plus a Transactional Outbox event).",
+      "whenNotToUse": "Do not wrap single-statement reads or single-row idempotent writes in explicit BEGIN/COMMIT transactions; single SQL statements are already atomic and avoid two extra network round-trips.",
+      "relatedTerms": [
+        {
+          "label": "Repository Pattern",
+          "href": "#nodejs-patterns-054",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Transactional Outbox Pattern",
+          "href": "#nodejs-patterns-093",
+          "relation": "Next"
+        },
+        {
+          "label": "ACID Transactions & Durability",
+          "href": "system-design.html#system-design-029",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 56,
+      "id": "nodejs-patterns-056",
+      "term": "Plugin Architecture & Encapsulated Scope Pattern (Fastify Model)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Think of an encapsulated plugin system like a tree of rooms with one-way glass: a child room inherits everything installed in the lobby (database pool, logger, config), but decorations, hooks, and routes added inside the Admin room stay strictly isolated from the Public API room. In traditional flat Express apps, every middleware and app.locals mutation is global, causing unexpected collisions as the codebase grows. The Fastify-style encapsulated plugin tree makes every subsystem—auth, billing, v1 routes, v2 routes—a self-contained unit with deterministic loading order.",
+      "underTheHood": "Under the hood, encapsulation uses JavaScript prototype inheritance (Object.create(parentScope)) whenever a plugin is registered via register(pluginFn, opts). Child scopes read parent decorators and hooks through the prototype chain in O(1) without mutating the parent, while sibling scopes get distinct child objects and cannot see each other's registrations. When a plugin truly intends to share a capability upward (such as a database pool or auth helper), it explicitly opts out of encapsulation (like fastify-plugin setting Symbol.for('skip-override') = true). Plugins load asynchronously in declaration order through an internal boot queue (avvio), ensuring all dependencies finish initializing before the server starts listening.",
+      "exampleLabel": "Node.js",
+      "example": "// Encapsulated scope tree illustrating Fastify-style plugin isolation\nexport function createScope(parent = null) {\n  const decorators = parent ? Object.create(parent.decorators) : Object.create(null);\n  const hooks = parent ? [...parent.hooks] : [];\n  return {\n    decorators,\n    hooks,\n    decorate(key, value) { decorators[key] = value; },\n    addHook(fn) { hooks.push(fn); },\n    async register(plugin, opts = {}) {\n      // Explicit opt-out shares upward; default isolates inside child scope\n      const target = plugin.skipOverride ? this : createScope(this);\n      await plugin(target, opts);\n      return target;\n    },\n  };\n}",
+      "productionUseCase": "Large Node.js API gateways and modular monoliths use encapsulated plugins to isolate authentication schemes (JWT for /app, API keys for /webhooks, mTLS for /internal), mount versioned route prefixes cleanly, and bundle reusable infrastructure modules (Postgres, Redis, OpenTelemetry) across microservices.",
+      "pitfalls": [
+        "Mutating an inherited parent object or array in place inside a child plugin breaks isolation and leaks side effects to sibling plugins; always clone arrays or attach new properties on the child scope.",
+        "Overusing skip-override on feature plugins flattens the scope tree back into global mutable state, reintroducing hook ordering collisions across unrelated routes.",
+        "Failing to await plugin readiness before binding the listening port can serve requests before database pools or route schemas finish registering."
+      ],
+      "whenToUse": "Use an encapsulated Plugin Architecture when building extensible Node.js servers with multiple route domains, distinct auth/middleware policies per prefix, or reusable internal platform packages.",
+      "whenNotToUse": "Avoid building a custom plugin loader from scratch for a tiny single-endpoint service or script; use either an established framework with built-in encapsulation (Fastify) or simple explicit module wiring.",
+      "relatedTerms": [
+        {
+          "label": "Middleware Pipeline Pattern",
+          "href": "#nodejs-patterns-045",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Modular Monolith Architecture",
+          "href": "#nodejs-patterns-060",
+          "relation": "Next"
+        },
+        {
+          "label": "IoC Containers vs. Service Locator",
+          "href": "#nodejs-patterns-049",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 57,
+      "id": "nodejs-patterns-057",
+      "term": "Structured JSON Logging & Request Correlation IDs",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Plain-text console.log lines are like sticky notes scattered across a busy newsroom—impossible to search or stitch together when 500 requests run concurrently on the same event loop. Structured JSON logging writes every event as a machine-parseable record with consistent fields (timestamp, level, service, msg, err, durationMs), and attaches a unique Request Correlation ID (reqId / traceId) to every log line emitted during that request. In production log aggregators, one filter on reqId reconstructs the complete timeline of a failing request across services.",
+      "underTheHood": "High-throughput Node.js loggers like Pino avoid synchronous string formatting and heavy regexes on the main thread by serializing structured objects directly into newline-delimited JSON (NDJSON) written to stdout, optionally offloading formatting or transport delivery to worker threads. Child loggers (logger.child({ reqId, tenantId })) pre-serialize static bindings once per request so subsequent log calls pay minimal overhead. Combining child loggers with AsyncLocalStorage lets deep repositories and adapters automatically include the active correlation ID without threading a logger argument through every single function signature. Sensitive fields (authorization headers, passwords, tokens) are stripped deterministically via configured redaction paths before serialization.",
+      "exampleLabel": "Node.js",
+      "example": "// Structured JSON logger with pre-bound correlation ID and field redaction\nconst REDACT_KEYS = new Set(['password', 'authorization', 'token', 'cookie']);\n\nfunction sanitize(obj) {\n  return Object.fromEntries(\n    Object.entries(obj).map(([k, v]) => [k, REDACT_KEYS.has(k.toLowerCase()) ? '[REDACTED]' : v])\n  );\n}\n\nexport function createLogger(bindings = {}) {\n  const write = (level, fields, msg) => {\n    const entry = { ts: new Date().toISOString(), level, ...bindings, ...sanitize(fields), msg };\n    process.stdout.write(`${JSON.stringify(entry)}\\n`);\n  };\n  return {\n    child: (extra) => createLogger({ ...bindings, ...sanitize(extra) }),\n    info: (fields, msg) => write('info', fields, msg),\n    error: (fields, msg) => write('error', fields, msg),\n  };\n}",
+      "productionUseCase": "Production Node.js services emit NDJSON logs to stdout so container runtimes and log shippers (Fluent Bit, Datadog, OpenTelemetry Collector) can index fields like reqId, userId, httpStatus, and latencyMs without brittle regex parsing. Propagating X-Request-ID or W3C traceparent headers across downstream HTTP and queue calls enables end-to-end incident triage in seconds.",
+      "pitfalls": [
+        "Using console.log with unescaped strings or pretty-printing logs synchronously in production blocks the event loop under burst traffic and breaks multi-line JSON ingestion in log collectors.",
+        "Logging raw request headers, JWTs, credit-card payloads, or stack-captured secrets without an automated redaction list creates severe compliance and security breaches.",
+        "Trusting an arbitrary client-supplied X-Request-ID without length/character validation allows log-injection attacks or unbounded header memory growth."
+      ],
+      "whenToUse": "Use structured JSON logging with correlation IDs in every production Node.js service, background worker, and CLI automation tool from day one.",
+      "whenNotToUse": "Only disable raw JSON formatting (for example, piping through pino-pretty) in local developer terminals where human readability matters more than machine parsing; never enable pretty-printing in production containers.",
+      "relatedTerms": [
+        {
+          "label": "Implicit Context with AsyncLocalStorage",
+          "href": "#nodejs-patterns-069",
+          "relation": "Next"
+        },
+        {
+          "label": "Observability Pillars (Logs, Metrics, Traces)",
+          "href": "system-design.html#system-design-055",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Structured Logging with log/slog in Go",
+          "href": "golang.html#golang-052",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 58,
+      "id": "nodejs-patterns-058",
+      "term": "Graceful Shutdown Pattern (SIGTERM, Server Drain & DB Cleanup)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Think of a restaurant closing for the night: first you flip the sign to Closed so no new diners walk in, then you let everyone already seated finish their meal, and only after the last table clears do you turn off the kitchen stoves and lock the doors. When Kubernetes or Docker deploys a new version, it sends SIGTERM and gives your Node.js process a fixed grace window (commonly 30 seconds) before force-killing it with SIGKILL. Graceful shutdown coordinates readiness failure, HTTP keep-alive draining, worker completion, and clean database pool closure so zero in-flight requests drop.",
+      "underTheHood": "On SIGTERM or SIGINT, a Node.js process first flips an isShuttingDown flag so /readyz probes return HTTP 503, signaling load balancers to stop routing new traffic while existing endpoints finish. Calling server.close() stops accepting new TCP connections, but Node.js waits for idle HTTP/1.1 keep-alive sockets unless you also call server.closeIdleConnections() (available since Node 18.2) or send Connection: close headers. Once in-flight requests finish, the shutdown coordinator closes background queue consumers, flushes telemetry buffers, and calls pool.end() on database/Redis clients. A hard fallback timer (unref()'d so it never keeps the process alive on its own) calls process.exit(1) if cleanup hangs past the orchestrator's terminationGracePeriodSeconds.",
+      "exampleLabel": "Node.js",
+      "example": "// Production SIGTERM/SIGINT graceful shutdown coordinator\nexport function registerGracefulShutdown({ server, dbPool, onDraining, timeoutMs = 25000 }) {\n  let shuttingDown = false;\n  async function shutdown(signal) {\n    if (shuttingDown) return; // Idempotent against duplicate signals\n    shuttingDown = true;\n    onDraining?.(); // Flip /readyz to 503 immediately\n\n    const forceTimer = setTimeout(() => process.exit(1), timeoutMs).unref();\n    try {\n      await new Promise((res, rej) => server.close((err) => (err ? rej(err) : res())));\n      server.closeIdleConnections?.(); // Drop idle keep-alive sockets immediately\n      await dbPool.end();\n      clearTimeout(forceTimer);\n      process.exit(0);\n    } catch {\n      process.exit(1);\n    }\n  }\n  process.once('SIGTERM', () => shutdown('SIGTERM'));\n  process.once('SIGINT', () => shutdown('SIGINT'));\n}",
+      "productionUseCase": "Zero-downtime rolling deployments and spot-instance preemptions in Kubernetes, ECS, and Nomad depend on graceful shutdown to eliminate 502 Bad Gateway spikes, half-committed database transactions, and orphaned BullMQ jobs during every release.",
+      "pitfalls": [
+        "Running Node.js via 'npm start' inside a container instead of exec-form ['node', 'server.js'] or tini can swallow SIGTERM at PID 1, causing the orchestrator to wait 30 seconds and SIGKILL the process.",
+        "Closing the database pool before server.close() finishes draining in-flight HTTP requests causes active requests to fail with 'Cannot use a pool after calling end'.",
+        "Forgetting to drain idle HTTP keep-alive connections causes server.close() to hang for the entire keepAliveTimeout window until the hard kill timer fires."
+      ],
+      "whenToUse": "Implement graceful shutdown in every long-running Node.js HTTP server, gRPC service, WebSocket gateway, and background queue worker deployed in containers or VMs.",
+      "whenNotToUse": "Short-lived one-shot CLI scripts and serverless functions with ephemeral lifecycles do not need HTTP server draining, though they should still flush telemetry and close open connections cleanly.",
+      "relatedTerms": [
+        {
+          "label": "PID 1 Signal Handling in Docker",
+          "href": "docker.html#docker-048",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Graceful Shutdown & Connection Draining",
+          "href": "system-design.html#system-design-057",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Liveness, Readiness & Startup Probes",
+          "href": "#nodejs-patterns-098",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 59,
+      "id": "nodejs-patterns-059",
+      "term": "In-Flight Request Coalescing (Single-Flight Promise Deduplication)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Imagine fifty shoppers simultaneously asking a store clerk to check the stockroom for the exact same popular item: instead of sending fifty clerks into the back room, one clerk goes once and shares the answer with all fifty waiting customers. In-Flight Request Coalescing (also known as Single-Flight or Request Batching) tracks currently pending Promises by cache key in a Map. While the first async lookup is in flight, every concurrent caller requesting the same key receives that exact same Promise, collapsing a thundering herd into a single upstream query.",
+      "underTheHood": "Because Node.js executes JavaScript on a single thread, checking inFlight.has(key) and storing the newly created Promise in inFlight.set(key, promise) happens atomically within the same synchronous tick—no mutex is required. A .finally() handler attached to the promise deletes the key from the Map as soon as it resolves or rejects, ensuring subsequent requests trigger a fresh fetch (or read a newly populated cache) and preventing permanent stale-error caching. Callers must be careful not to mutate a shared resolved object in place, and individual caller timeouts/aborts should race against the shared promise rather than cancelling the shared upstream fetch needed by other waiters.",
+      "exampleLabel": "Node.js",
+      "example": "// Single-flight Promise deduplicator preventing cache stampedes\nexport function createSingleFlight() {\n  const inFlight = new Map();\n\n  return function doOnce(key, loader) {\n    if (inFlight.has(key)) {\n      return inFlight.get(key); // Coalesce concurrent callers onto active Promise\n    }\n    const promise = Promise.resolve()\n      .then(() => loader())\n      .finally(() => {\n        // Always clean up on resolve or reject so failures are never cached\n        inFlight.delete(key);\n      });\n    inFlight.set(key, promise);\n    return promise;\n  };\n}",
+      "productionUseCase": "High-traffic Node.js APIs use single-flight deduplication in front of JWKS public-key fetches, expired Redis cache keys (thundering herd / cache stampede), OAuth token refreshes, and expensive product-catalog queries. Under traffic spikes, it reduces downstream database CPU from hundreds of identical queries per second to one per process.",
+      "pitfalls": [
+        "Failing to delete the key in a finally() block after a rejected Promise permanently poisons that key for the lifetime of the process, causing every future request to receive the same stale error.",
+        "Allowing one caller to mutate the resolved object returned by a shared Promise corrupts the response seen by all other coalesced callers; freeze or clone mutable results.",
+        "Binding the first caller's request-scoped AbortSignal directly to the shared upstream loader causes all other waiting requests to fail if the first client disconnects early."
+      ],
+      "whenToUse": "Use in-flight coalescing for idempotent, read-heavy async lookups keyed by deterministic identifiers (cache misses, JWKS refreshes, auth token renewals, hot catalog items) that experience concurrent bursts.",
+      "whenNotToUse": "Never coalesce non-idempotent mutations (POST payments, order creation) or user-specific queries without including tenant/user authorization scope in the deduplication key.",
+      "relatedTerms": [
+        {
+          "label": "Cache Stampede & Request Coalescing",
+          "href": "system-design.html#system-design-038",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Request Coalescing in Go (singleflight)",
+          "href": "golang.html#golang-085",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Cache-Aside & Stampede Locking",
+          "href": "#nodejs-patterns-096",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 60,
+      "id": "nodejs-patterns-060",
+      "term": "Modular Monolith Folder & Boundary Architecture in Node.js",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Think of a Modular Monolith as a well-designed apartment building under one roof: every unit (Billing, Auth, Inventory, Notifications) has its own private rooms and plumbing, and residents communicate only through labeled front doors rather than knocking holes through shared walls. Organizing by technical layer (/controllers, /services, /models) scatters a single feature across the whole repo and invites tangled cross-imports. Organizing by vertical domain modules with strict public entrypoints gives you microservice-level modularity with the simplicity of one deployment, one ACID database, and zero network latency.",
+      "underTheHood": "In Node.js, module boundaries are enforced structurally using package.json exports maps (or workspace packages like packages/billing, packages/orders) paired with ESLint boundary rules (such as eslint-plugin-boundaries or no-restricted-imports). Each domain module owns its routes, DTOs, services, repositories, and database tables, exposing only a narrow index.js public facade (for example, BillingModule.chargeCustomer) while keeping internal/ files unimportable from outside. Cross-module communication flows exclusively through these public facades or an in-process domain event bus, making it straightforward to extract a high-scale module into a standalone microservice later if traffic truly demands it.",
+      "exampleLabel": "Node.js",
+      "example": "// Enforcing a module's public facade via package.json exports & index.js\n// modules/billing/index.js — the ONLY file other modules may import\nimport { createBillingService } from './internal/billing.service.js';\nimport { createInvoiceRepo } from './internal/invoice.repo.js';\n\nexport function initBillingModule({ dbPool, eventBus, logger }) {\n  const invoiceRepo = createInvoiceRepo(dbPool);\n  const billingService = createBillingService({ invoiceRepo, eventBus, logger });\n\n  return Object.freeze({\n    // Narrow public API: callers cannot reach into internal repos or tables\n    chargeInvoice: (cmd) => billingService.chargeInvoice(cmd),\n    getInvoiceSummary: (id) => billingService.getInvoiceSummary(id),\n  });\n}",
+      "productionUseCase": "Most high-performing engineering teams start and scale production Node.js backends as modular monoliths rather than premature microservices. It preserves fast refactoring, atomic SQL transactions, and single-pipeline CI/CD while preventing the codebase from decaying into an unmaintainable Big Ball of Mud as headcount grows.",
+      "pitfalls": [
+        "Allowing Module A to execute SQL JOINs directly against Module B's tables silently breaks encapsulation and makes independent schema migrations or future service extraction painful.",
+        "Relying on tribal knowledge instead of automated lint rules or package.json exports maps to guard module boundaries inevitably erodes under deadline pressure as engineers import deep internal paths.",
+        "Creating circular dependencies between two domain modules (Orders imports Billing and Billing imports Orders) indicates misplaced responsibilities; break cycles with domain events or a shared kernel."
+      ],
+      "whenToUse": "Use a Modular Monolith architecture as the default starting and scaling structure for multi-domain Node.js backends developed by 1 to 10+ teams before considering distributed microservices.",
+      "whenNotToUse": "Move specific modules out of the monolith into independent services only when you have concrete operational triggers—such as independent scaling profiles, strict security/PCI isolation, or distinct runtime requirements.",
+      "relatedTerms": [
+        {
+          "label": "God Service & Anemic Domain Anti-Patterns",
+          "href": "#nodejs-patterns-051",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Plugin Architecture (Fastify Model)",
+          "href": "#nodejs-patterns-056",
+          "relation": "Related"
+        },
+        {
+          "label": "internal/ Package Boundaries in Go",
+          "href": "golang.html#golang-058",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
