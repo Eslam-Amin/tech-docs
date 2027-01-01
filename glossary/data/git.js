@@ -2562,6 +2562,366 @@ window.GLOSSARY_TRACKS["git"] = {
           "relation": "Related"
         }
       ]
+    },
+    {
+      "index": 71,
+      "id": "git-071",
+      "term": "Reachability Bitmaps (.bitmap) for Fast Clone/Fetch Counting",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "When a client clones or fetches from a Git server, the server must figure out the exact set of commits, trees, and blobs reachable from the requested branch tips minus the objects the client already has. Walking a graph of millions of objects on every clone burns massive server CPU during the \"Counting objects\" phase. Reachability bitmaps (.bitmap) precompute that answer by assigning every object in a packfile (or MIDX) a bit position and storing compressed bitsets for selected commits, turning graph traversal into near-instant bitwise OR and AND-NOT operations.",
+      "underTheHood": "A .bitmap file (paired with a single packfile or, preferably, a Multi-Pack Index via git multi-pack-index write --bitmap) maps objects into a fixed ordering and stores four type bitmaps (commit, tree, blob, tag) plus EWAH (Enhanced Word-Aligned Hybrid) run-length-compressed reachability bitmaps for strategically chosen commits along the DAG. When git upload-pack serves a fetch for \"wants\" W minus \"haves\" H, it loads the EWAH bitmaps for W, bitwise-ORs them together, and bitwise-AND-NOTs them against the OR of H's bitmaps; the remaining 1-bits directly identify every object to stream to the client without decompressing a single tree or commit. Git also embeds a name-hash cache inside the bitmap file so pack-objects can reuse existing on-disk deltas verbatim instead of recomputing delta similarity heuristics during clones.",
+      "exampleLabel": "Plumbing",
+      "example": "# Generate a packfile and MIDX reachability bitmap on a bare server repo\ngit repack -a -d --write-midx --write-bitmap-index\n\n# Inspect generated .bitmap file alongside the MIDX\nls -lh .git/objects/pack/*.bitmap\n\n# Benchmark object counting with and without bitmaps\ngit rev-list --use-bitmap-index --count --objects --all\ngit rev-list --count --objects --all\n\n# Configure server-side repacking to always maintain bitmaps\ngit config repack.writeBitmaps true\ngit config pack.useBitmaps true",
+      "productionUseCase": "High-traffic Git hosting platforms (GitHub, GitLab, Gerrit) and internal CI cache mirrors generate MIDX reachability bitmaps on bare repositories so hundreds of concurrent CI runners executing git clone or git fetch complete the \"Counting objects\" phase in milliseconds instead of saturating server CPU.",
+      "pitfalls": [
+        "Enabling repack.writeBitmaps on repositories that still contain many unindexed loose objects or multiple packs without a MIDX; bitmaps require a closed reachability set (either a single complete packfile or a MIDX covering all reachable objects) and silently fall back to slow graph walks otherwise.",
+        "Using packfile bitmaps alongside shallow clones (--depth) or path-filtered partial clones on older Git versions; shallow boundaries cannot always be satisfied purely by full-history bitmaps, though modern Git supports bitmap-accelerated blob:none partial clones.",
+        "Running bitmap generation on developer workstations with frequent small local commits; bitmaps are relatively expensive to build and only pay off on read-heavy servers or mirrors serving repeated clones and fetches."
+      ],
+      "whenToUse": "Enable MIDX reachability bitmaps on bare Git servers, internal CI cache mirrors, and read-heavy central repositories that serve frequent clones, fetches, and full-graph rev-list queries.",
+      "whenNotToUse": "Do not enable automatic bitmap regeneration on every local developer commit or ephemeral CI build workspace, where the CPU cost of building bitmaps exceeds any local read benefit.",
+      "relatedTerms": [
+        {
+          "label": "Reachability Graph Acceleration (commit-graph & Multi-Pack Index MIDX)",
+          "href": "#git-070",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Git Transport & Wire Protocol v2 (Capability Advertisement & Negotiation)",
+          "href": "#git-075",
+          "relation": "Related"
+        },
+        {
+          "label": "High-Availability Git Hosting, Geo-Mirrors & CI Cache Mirrors",
+          "href": "#git-098",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 72,
+      "id": "git-072",
+      "term": "Reference Storage Backends: Loose Refs, packed-refs & Reftable",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Git's branches, tags, and remote-tracking pointers (refs) started as simple 41-byte plain-text files under .git/refs/ (loose refs). That filesystem-backed design is transparent and easy to debug, but it breaks down at scale: repositories with 100,000+ tags or CI branches suffer slow directory scans, case-insensitive filesystem collisions on macOS/Windows, and non-atomic multi-ref deletions. Git evolved through packed-refs (a single sorted text snapshot) to the modern Reftable binary backend (Git 2.45+), which stores refs and reflogs in an LSM-style stack of immutable, prefix-compressed, transactionally compacted binary tables.",
+      "underTheHood": "With the legacy \"files\" backend, every ref update creates a loose file at .git/refs/heads/<name> via a .lock file; git pack-refs consolidates these into a single sorted .git/packed-refs text file (with peeled ^<oid> lines for annotated tags), though loose refs still take precedence and deleting a packed ref forces rewriting the entire packed-refs file. The Reftable backend (extensions.refStorage = reftable) replaces .git/refs/* and .git/logs/* with a .git/reftable/ directory containing a tables.list manifest and sequentially numbered immutable binary .ref tables. Each table uses 4 KB blocks with prefix compression for ref names, binary-searchable index blocks, and unified ref + reflog storage; updates append a tiny new table atomically and trigger geometric auto-compaction—eliminating file-per-ref inode bloat, case-sensitivity conflicts (e.g., Feature/foo vs. feature/foo), and O(N) packed-refs rewrites.",
+      "exampleLabel": "Plumbing",
+      "example": "# Check which reference storage backend a repository uses\ngit rev-parse --show-ref-format       # 'files' or 'reftable'\n\n# Initialize a new repository with the Reftable backend (Git 2.45+)\ngit init --ref-format=reftable reftable-repo\ncd reftable-repo\ngit commit --allow-empty -m 'Init reftable'\nls -la .git/reftable/                 # tables.list + binary .ref tables\n\n# Migrate an existing repository from files backend to reftable (Git 2.46+)\ngit refs migrate --ref-format=reftable\n\n# On legacy 'files' repos, pack loose refs into .git/packed-refs\ngit pack-refs --all --prune",
+      "productionUseCase": "Large monorepos and enterprise Git hosting servers (like Gerrit, GitLab, and Google's internal Git fleet) with hundreds of thousands of release tags and short-lived CI refs migrate to the Reftable backend to eliminate O(N) packed-refs rewrite lock contention during concurrent pushes and prevent macOS/Windows case-collision corruption.",
+      "pitfalls": [
+        "Reading .git/refs/heads/main or .git/packed-refs directly in shell scripts; this completely breaks on Reftable repositories (and fails whenever a ref is packed rather than loose)—always use git rev-parse, git show-ref, or git for-each-ref.",
+        "Migrating a shared local repository to Reftable when older IDEs, libgit2 bindings, or JGit tools on the same machine do not yet understand extensions.refStorage = reftable, causing those tools to fail to open the repo.",
+        "Assuming branch names like release/v1 and release/v1/hotfix can coexist under the legacy files backend; because loose refs map to OS directories and files, a file named release/v1 blocks creating a directory named release/v1/."
+      ],
+      "whenToUse": "Use Reftable (git init --ref-format=reftable or git refs migrate) for repositories with tens of thousands of refs, heavy ref churn, or cross-platform case-sensitivity conflicts when all tooling runs Git 2.45+.",
+      "whenNotToUse": "Do not migrate developer repositories to Reftable if critical third-party IDE integrations, GUI clients, or older CI images pinned to Git < 2.45 directly parse .git/refs using legacy libraries.",
+      "relatedTerms": [
+        {
+          "label": "What a Branch Really Is (41-Byte Movable Commit Pointer)",
+          "href": "#git-021",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "B-Tree vs. LSM-Tree + SSTable Storage Engine Internals",
+          "href": "system-design.html#system-design-062",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Diagnosing & Repairing Corrupted Repositories, Broken Refs & Index Locks",
+          "href": "#git-080",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 73,
+      "id": "git-073",
+      "term": "Dangling vs. Unreachable Objects, git fsck & Integrity Verification",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Every object in .git/objects is either reachable (traceable by following parent, tree, and blob links from at least one branch, tag, stash, HEAD, or reflog entry) or unreachable (orphaned by a rebase, amend, reset, or dropped stash). Among unreachable objects, a \"dangling\" object is the root of an unreachable subgraph—nothing points to it at all—whereas other unreachable objects are still pointed to by a dangling commit or tree. git fsck walks the entire object database, recomputes cryptographic hashes, validates structural headers, and reports both real corruption (missing or mismatched objects) and benign dangling/unreachable objects.",
+      "underTheHood": "git fsck verifies every loose object and every entry in every packfile by decompressing its zlib stream, recomputing its SHA-1/SHA-256 digest over the canonical header+payload, and checking structural validity (sorted tree entries, valid octal modes, well-formed author/committer timestamps, and non-broken parent/tree pointers). It then marks all objects reachable from refs, HEAD, .git/index, and (unless --no-reflogs is passed) reflogs; any unmarked object with zero incoming edges is reported as \"dangling commit/tree/blob\", while unmarked objects referenced only by other unreachable objects appear only when --unreachable is specified. Passing --lost-found writes dangling commits and blobs into .git/lost-found/ for forensic inspection, while --strict elevates subtle malformations (such as bad timezone offsets or duplicate tree entries) from warnings to errors.",
+      "exampleLabel": "Plumbing",
+      "example": "# Run a full cryptographic and structural integrity check\ngit fsck --full --strict\n\n# Find dangling commits (e.g., after a dropped stash or expired reflog)\ngit fsck --no-reflogs --dangling | grep 'dangling commit'\n\n# Inspect a dangling commit's message and diff to recover lost work\ngit show --stat <dangling-commit-oid>\n\n# Extract all dangling commits and blobs into .git/lost-found/ for forensics\ngit fsck --lost-found\nls -la .git/lost-found/commit/ .git/lost-found/other/\n\n# Enforce object integrity verification on every fetch and receive\ngit config --global transfer.fsckObjects true",
+      "productionUseCase": "After an accidental git stash drop, a botched hard reset whose reflog was cleared, or a suspected disk/NFS corruption event on a build server, engineers run git fsck --full to distinguish fatal missing-object corruption from recoverable dangling commits, then rescue lost commits directly via git branch rescue <oid>.",
+      "pitfalls": [
+        "Panicking when git fsck prints 'dangling commit' or 'dangling blob' lines; dangling objects are completely normal byproducts of git commit --amend, git rebase, and git add overwrites and do not indicate repository corruption.",
+        "Running git gc --prune=now before running git fsck --lost-found when trying to recover deleted work, which permanently erases unreachable loose objects before you can inspect or rescue them.",
+        "Ignoring 'missing blob' or 'hash mismatch' errors from git fsck; unlike dangling objects, broken links or checksum mismatches indicate real storage corruption that will cause clones and pushes to fail."
+      ],
+      "whenToUse": "Run git fsck --full whenever suspecting disk corruption, investigating clone/fetch failures, auditing a repository before migration, or recovering commits and stashes that are no longer visible in git reflog.",
+      "whenNotToUse": "Do not run git fsck --full in hot inner-loop CI scripts on multi-gigabyte repositories; decompressing and re-hashing every historical object is CPU-intensive and should be reserved for scheduled audits or transfer.fsckObjects boundary checks.",
+      "relatedTerms": [
+        {
+          "label": "The Safety Net: Recovering \"Lost\" Commits & Bad Rebases with git reflog",
+          "href": "#git-048",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Garbage Collection, Repacking & Prune Grace Periods (git gc & git maintenance)",
+          "href": "#git-074",
+          "relation": "Next"
+        },
+        {
+          "label": "Transfer & Fetch Corruption Guards (transfer.fsckObjects)",
+          "href": "#git-095",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 74,
+      "id": "git-074",
+      "term": "Garbage Collection, Repacking & Prune Grace Periods (git gc & git maintenance)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Because Git objects are immutable and operations like rebase or amend leave orphaned objects behind, repositories gradually accumulate loose files, fragmented packfiles, and stale reflogs. git gc is the classic monolithic housekeeper that packs loose objects, compacts refs, expires old reflog entries, and prunes unreachable objects—while always honoring safety grace periods so recent mistakes remain recoverable. Modern Git adds git maintenance, a modular background scheduler that runs lightweight incremental tasks (commit-graph, incremental-repack, prefetch, loose-objects) asynchronously without freezing your terminal during a commit or merge.",
+      "underTheHood": "When git gc runs, it executes a coordinated pipeline: git pack-refs --all, git reflog expire (defaulting to 90 days for reachable entries via gc.reflogExpire and 30 days for unreachable entries via gc.reflogExpireUnreachable), git repack -d -l, and git prune --expire (defaulting to 2 weeks via gc.pruneExpire). Crucially, Git never deletes an unreachable object immediately unless its mtime is older than gc.pruneExpire, which also prevents race conditions where a concurrent git commit writes a loose blob before linking it to a commit. On modern repositories, git maintenance uses \"cruft packs\" (git repack --cruft) to store unreachable objects in a dedicated .pack + .mtimes file rather than exploding them back into loose files, and uses geometric repacking (--geometric=2) to merge only small packs incrementally instead of rewriting a 10 GB packfile on every run.",
+      "exampleLabel": "Git CLI",
+      "example": "# Register current repo for automated background maintenance (cron/launchd/schtasks)\ngit maintenance start\ngit maintenance status 2>/dev/null || git config --global --get-all maintenance.repo\n\n# Run specific maintenance tasks on demand without full monolithic gc\ngit maintenance run --task=commit-graph\ngit maintenance run --task=incremental-repack\ngit maintenance run --task=loose-objects\n\n# Check grace period settings before forcing immediate pruning\ngit config --get gc.pruneExpire       # default: 2.weeks.ago\ngit config --get gc.reflogExpireUnreachable # default: 30.days.ago\n\n# Force immediate purge ONLY after rewriting history (e.g., secret removal)\ngit reflog expire --expire=now --all\ngit gc --prune=now",
+      "productionUseCase": "Engineering productivity teams enable git maintenance start across developer workstations for a multi-gigabyte monorepo so hourly prefetch, commit-graph, and incremental-repack tasks keep git fetch and git status instantaneous without ever triggering jarring foreground 'Auto packing the repository' pauses.",
+      "pitfalls": [
+        "Running git gc --prune=now on an active shared repository or while another Git command is writing objects; removing the 2-week grace period can delete brand-new loose objects from an in-flight commit or push, corrupting the repository.",
+        "Expecting git gc alone to shrink repository size immediately after deleting a large file or purging a secret; unreachable commits remain pinned by reflogs for 30 days and by gc.pruneExpire for 2 weeks until both are expired.",
+        "Disabling gc.auto = 0 permanently to stop foreground pauses without enabling git maintenance, which causes unbounded loose-object and packfile accumulation that severely degrades repository performance over months."
+      ],
+      "whenToUse": "Use git maintenance start for ongoing, low-impact background optimization of active developer and monorepo checkouts, and reserve manual git gc --prune=now exclusively for offline post-filter-repo cleanup.",
+      "whenNotToUse": "Do not run git gc --aggressive or git gc --prune=now on live, concurrently accessed Git servers or active developer repos while recovery via reflog might still be needed.",
+      "relatedTerms": [
+        {
+          "label": "Dangling vs. Unreachable Objects, git fsck & Integrity Verification",
+          "href": "#git-073",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Purging Secrets & Bloated Files from History (git-filter-repo)",
+          "href": "#git-084",
+          "relation": "Related"
+        },
+        {
+          "label": "Background Maintenance & Scalar CLI for Multi-Gigabyte Repositories",
+          "href": "#git-089",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 75,
+      "id": "git-075",
+      "term": "Git Transport & Wire Protocol v2 (Capability Advertisement & Negotiation)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Every git fetch, clone, or push is a structured conversation between a client process (fetch-pack or send-pack) and a server process (upload-pack or receive-pack) over HTTPS or SSH. In legacy Wire Protocol v0/v1, the server blindly dumped its entire list of every branch and tag—sometimes megabytes of ref data—before the client could even say it only wanted main. Wire Protocol v2 flips the handshake: the server first advertises lightweight capabilities, and the client sends explicit, server-side-filtered commands (ls-refs with ref-prefix filters, followed by stateless fetch negotiation) so transfers stay fast even on repositories with hundreds of thousands of refs.",
+      "underTheHood": "Git frames all wire messages using pkt-line encoding: a 4-hex-digit length prefix (e.g., 0032...) followed by payload bytes, with special sentinel packets 0000 (flush-pkt), 0001 (delim-pkt), and 0002 (response-end-pkt). Under Protocol v2 (signaled via the Git-Protocol: version=2 HTTP header or SSH SendEnv), the server responds to the initial request with 'version 2' plus capabilities such as ls-refs, fetch=shallow filter wait-for-done, server-option, and object-format. The client then invokes ls-refs with ref-prefix=refs/heads/main to receive only matching refs, followed by fetch commands carrying want/have OIDs (using skipping negotiation to converge in fewer round trips) and optional partial-clone filters (--filter=blob:none). Once common ancestry is established, the server streams a \"thin\" packfile (omitting delta bases the client already possesses) multiplexed over sideband-64k channels (1 = pack data, 2 = progress messages, 3 = fatal errors).",
+      "exampleLabel": "Plumbing",
+      "example": "# Verify Wire Protocol v2 is enabled (default in Git 2.26+)\ngit config --get protocol.version     # 2 (or unset -> defaults to 2)\n\n# Trace every pkt-line frame exchanged during a fetch (redact tokens in logs!)\nGIT_TRACE_PACKET=1 git fetch origin main\n\n# Trace HTTP transport headers (shows Git-Protocol: version=2)\nGIT_TRACE_CURL=1 git ls-remote origin refs/heads/main 2>&1 | head -n 30\n\n# Pass server-side options supported by Wire Protocol v2 (e.g., CI skip)\ngit push -o ci.skip origin feature/docs",
+      "productionUseCase": "When CI pipelines experience 15-second fetch stalls against a monorepo with 250,000 refs, running GIT_TRACE_PACKET=1 git fetch immediately reveals whether an intermediate corporate HTTP proxy or outdated SSH server is stripping the Git-Protocol: version=2 header and silently downgrading the connection to Protocol v0/v1 full-ref advertisement.",
+      "pitfalls": [
+        "Sharing raw GIT_TRACE_CURL=1 output in issue trackers or chat channels; CURL tracing logs Authorization headers, bearer tokens, and cookies unless GIT_TRACE_CURL_NO_DATA=1 and careful redaction are applied.",
+        "Assuming Wire Protocol v2 is active over SSH without verifying sshd_config AcceptEnv GIT_PROTOCOL on self-hosted Git servers; if the SSH daemon drops GIT_PROTOCOL, Git silently falls back to Protocol v0.",
+        "Confusing thin packs transferred over the wire with on-disk packs; git index-pack automatically appends missing base objects to \"fix\" a thin pack before storing it in .git/objects/pack/."
+      ],
+      "whenToUse": "Use GIT_TRACE_PACKET=1 and Wire Protocol v2 diagnostics when troubleshooting slow fetches on high-ref-count repos, debugging SSH/HTTP proxy downgrades, or enabling partial-clone filters and push options.",
+      "whenNotToUse": "Do not leave GIT_TRACE_PACKET or GIT_TRACE_CURL enabled globally in shell profiles or CI environments, as the verbose trace output bloats logs, slows transfers, and risks leaking credentials.",
+      "relatedTerms": [
+        {
+          "label": "Reachability Bitmaps (.bitmap) for Fast Clone/Fetch Counting",
+          "href": "#git-071",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Partial Clones (--filter=blob:none & --filter=tree:0 Promisor Remotes)",
+          "href": "#git-086",
+          "relation": "Next"
+        },
+        {
+          "label": "OCI Distribution Spec & Registry Chunked Blob Push/Pull Protocol",
+          "href": "docker.html#docker-081",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 76,
+      "id": "git-076",
+      "term": "Pathspecs, Glob Magic Signatures (:(exclude), :(icase)) & Sparse Patterns",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "A pathspec is Git's built-in path-matching query language—distinct from your shell's wildcard expansion—that tells commands like git diff, git log, git grep, and git add exactly which repository paths to include or exclude. By prefixing a pathspec with magic signatures such as :(exclude) (short form :!), :(top) (:/), :(icase), :(glob), or :(attr:...), you can filter diffs across an entire monorepo, exclude generated lockfiles or vendor directories, and run case-insensitive searches regardless of your current subdirectory.",
+      "underTheHood": "Pathspecs are parsed after the -- disambiguator (which separates revisions from paths) into a struct pathspec containing normalized prefix strings, magic bitmasks, and compiled wildmatch/attribute matchers. By default, Git's fnmatch-style matching allows * to cross '/' directory separators unless :(glob) is specified (where * matches a single path component and ** matches recursively). :(top) anchors a pattern to the repository worktree root even when invoked from a nested subdirectory; :(exclude) (or :!) subtracts matching paths after positive pathspecs are evaluated; :(icase) forces case-insensitive matching; and :(attr:binary) or :(attr:-generated) filters paths dynamically using .gitattributes rules. Sparse-checkout cone patterns reuse a restricted, prefix-hash-set subset of pathspec matching (directories only) to achieve O(1) per-path filtering instead of O(N*M) regex/glob evaluation.",
+      "exampleLabel": "Git CLI",
+      "example": "# Diff main..HEAD while excluding lockfiles and vendored directories\ngit diff main..HEAD -- . ':(exclude)package-lock.json' ':(exclude)vendor/'\n\n# Short syntax (:!) with :(top) anchor from any nested subdirectory\ngit log --stat -- ':/src/' ':!:/src/**/generated/**'\n\n# Case-insensitive pathspec search across all README files\ngit ls-files -- ':(icase,glob)**/readme.md'\n\n# Filter git diff using .gitattributes metadata (skip linguist-generated)\ngit diff -- ':(attr:-linguist-generated)'\n\n# Search only Go files excluding test files via git grep\ngit grep 'context.Background' -- '*.go' ':!*_test.go'",
+      "productionUseCase": "Code reviewers and CI diff analyzers use :(exclude) and :(attr:-linguist-generated) pathspecs to strip 50,000-line lockfile, protobuf, and snapshot diffs from git diff and git log --stat outputs, making PR complexity metrics and automated lint-on-changed-files pipelines fast and accurate.",
+      "pitfalls": [
+        "Leaving pathspec magic signatures unquoted in bash or zsh (e.g., :!package-lock.json); the shell interprets '!' as history expansion and '*' as local filesystem globbing before Git ever sees the pathspec.",
+        "Passing only an :(exclude) pathspec without a positive match like '.' (e.g., git diff -- ':!vendor/') on older Git versions or combined filters; always include '.' or a positive root pattern so Git knows the base set to subtract from.",
+        "Omitting the '--' separator before pathspecs when a filename matches a branch or tag name, causing Git to either abort with an ambiguous-argument error or silently treat the argument as a revision."
+      ],
+      "whenToUse": "Use pathspec magic signatures whenever filtering git diff, git log, git grep, git restore, or git add across complex directory trees, excluding noisy generated files, or anchoring scripts to the repo root.",
+      "whenNotToUse": "Do not use complex non-cone glob pathspecs inside .git/info/sparse-checkout on massive monorepos; stick to cone-mode directory prefixes so Git can maintain O(1) sparse-index performance.",
+      "relatedTerms": [
+        {
+          "label": "Ignoring Generated & Secret Files (.gitignore Precedence & Negation)",
+          "href": "#git-012",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Custom Merge Drivers & Custom Diff Textconv Filters (.gitattributes)",
+          "href": "#git-077",
+          "relation": "Next"
+        },
+        {
+          "label": "Sparse-Checkout (Cone Mode) & Sparse Index for Massive Monorepos",
+          "href": "#git-087",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 77,
+      "id": "git-077",
+      "term": "Custom Merge Drivers & Custom Diff Textconv Filters (.gitattributes)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Git's default line-based 3-way merge and text diff algorithms work well for source code, but they fail badly on append-only changelogs, structured lockfiles, SQLite databases, or compressed binary formats like PDFs and Protobufs. Through .gitattributes paired with local .git/config definitions, Git lets you plug in custom merge drivers (to resolve conflicts semantically per file pattern) and custom diff textconv filters (to convert binary or opaque blobs into human-readable text on the fly during git diff and git log -p).",
+      "underTheHood": "During a 3-way merge, when both sides modify the same file, Git checks the file's merge attribute in .gitattributes; if set to a custom driver name (e.g., merge=union or merge=lockfile), Git looks up merge.<name>.driver in .git/config. Before invoking the driver command, Git writes the base (%O), ours (%A), and theirs (%B) blob contents to temporary files and passes their paths plus the conflict marker size (%L) and repo path (%P) to the driver, which must overwrite %A with the merged result and exit 0 for clean resolution or non-zero for conflict. Similarly, diff=<name> maps to diff.<name>.textconv in config, which pipes a temporary copy of each blob through a read-only converter (like jq -S ., pdftotext, or exiftool) solely for human diff presentation; enabling diff.<name>.cachetextconv = true caches converted outputs in Git notes to avoid re-running slow converters repeatedly.",
+      "exampleLabel": "Git Config",
+      "example": "# 1. Declare file-pattern drivers in tracked .gitattributes\n#    CHANGELOG.md merge=union\n#    *.json       diff=json-canonical\n#    *.pdf        diff=pdf-text\n#    schema.sql   merge=schema-driver\n\n# 2. Register the diff textconv filters in .git/config (or ~/.gitconfig)\ngit config diff.json-canonical.textconv 'jq -S .'\ngit config diff.json-canonical.cachetextconv true\ngit config diff.pdf-text.textconv 'pdftotext - -'\n\n# 3. Register a custom 3-way merge driver (%O=base %A=ours %B=theirs)\ngit config merge.schema-driver.name 'Semantic SQL schema merger'\ngit config merge.schema-driver.driver 'scripts/merge-schema.sh %O %A %B %P'",
+      "productionUseCase": "Backend teams use the built-in merge=union driver on append-only migration registries or CODEOWNERS-style lists, register custom lockfile merge drivers (such as npm/pnpm lockfile regenerators) to eliminate repetitive rebase conflicts, and configure jq -S . or exiftool textconv filters so git log -p produces clean, canonical diffs for minified JSON and binary assets.",
+      "pitfalls": [
+        "Expecting custom merge or diff drivers defined in .gitattributes to execute automatically for every teammate; for security reasons (preventing arbitrary code execution on clone), Git ignores driver commands in tracked files—each developer or dev-setup script must opt in via .git/config or include.path.",
+        "Assuming merge=ours in .gitattributes always keeps our version during a merge; Git only invokes a merge driver when both branches modified the file—if only the incoming branch changed it, Git takes their change without calling the driver.",
+        "Using a textconv filter for git format-patch or automated patch application; textconv output is lossy and strictly for human reading, so patches generated with --textconv cannot be cleanly applied with git apply."
+      ],
+      "whenToUse": "Configure custom merge drivers and diff textconv filters when a team repeatedly suffers noisy conflicts on structured files (lockfiles, changelogs, Xcode pbxproj) or needs readable diffs for minified JSON, PDFs, or binary assets.",
+      "whenNotToUse": "Do not use merge=union on order-sensitive source code, JSON/YAML files, or database migrations where concatenating lines from both sides produces syntactically invalid or semantically corrupted output.",
+      "relatedTerms": [
+        {
+          "label": "Cross-Platform Line Endings & Attributes (.gitattributes & core.autocrlf)",
+          "href": "#git-019",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Pathspecs, Glob Magic Signatures (:(exclude), :(icase)) & Sparse Patterns",
+          "href": "#git-076",
+          "relation": "Related"
+        },
+        {
+          "label": "Managing Database Migrations, Lockfiles & Generated Code in Git",
+          "href": "#git-097",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 78,
+      "id": "git-078",
+      "term": "Bare Repositories vs. Mirror Clones (--bare vs. --mirror)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "A standard Git clone creates a working tree of checked-out files plus a hidden .git folder, which is designed for editing code—not receiving pushes from other developers. A bare repository (--bare) strips away the working directory and promotes the contents of .git directly to the top-level directory (conventionally named repo.git), making it safe to act as a central remote server. A mirror clone (--mirror) is a specialized bare repository that maps every single ref namespace 1:1 (+refs/*:refs/*)—including branches, tags, notes, and pull-request refs—so it stays an exact, bit-for-bit replica of the upstream server.",
+      "underTheHood": "Running git clone --bare sets core.bare = true, omits .git/index and any working tree, copies upstream refs/heads/* directly into local refs/heads/* (rather than refs/remotes/origin/*), and configures no default fetch refspec—meaning a bare clone is a static snapshot unless you manually add refspecs. By contrast, git clone --mirror implies --bare, sets remote.origin.mirror = true, and writes the wildcard refspec fetch = +refs/*:refs/* into config. Consequently, running git remote update --prune (or git fetch --prune) in a mirror clone synchronizes every ref under refs/ (including refs/pull/*, refs/notes/*, and refs/replace/*) and deletes local refs that were removed upstream; pushing from a mirror with git push --mirror likewise force-overwrites and prunes every ref on the destination remote.",
+      "exampleLabel": "Git CLI",
+      "example": "# Create a standard bare repository for hosting a new central remote\ngit init --bare /srv/git/service-api.git\n\n# Create an exact replica mirror clone for migration or backup\ngit clone --mirror https://git.old.internal/org/app.git app-mirror.git\ncd app-mirror.git\n\n# Inspect the mirror refspec (+refs/*:refs/*) and core.bare = true\ngit config --list --local\n\n# Keep the mirror continuously synchronized with upstream (including deletions)\ngit remote update --prune\n\n# Push the complete repository (all branches, tags, notes) to a new host\ngit push --mirror https://git.new.internal/org/app.git",
+      "productionUseCase": "Platform teams use git clone --mirror and git remote update --prune to run zero-loss repository migrations between GitHub, GitLab, and Bitbucket, as well as to maintain local read-through CI cache mirrors that serve git clone --reference-if-able to build runners without hitting upstream rate limits.",
+      "pitfalls": [
+        "Running git push --mirror against a live repository hosted on GitHub or GitLab; it attempts to push read-only hidden refs like refs/pull/*/head and refs/pull/*/merge (causing rejection errors) and will delete any branches created on the destination that do not exist in the mirror.",
+        "Pushing into a non-bare repository's currently checked-out branch, which Git blocks by default (receive.denyCurrentBranch) because updating the branch ref would desynchronize HEAD from the working directory and staging index.",
+        "Forgetting that git clone --bare does not configure a fetch refspec, so running git fetch inside a bare clone without --mirror does not update local branches as engineers often expect."
+      ],
+      "whenToUse": "Use --bare when initializing central remote repositories, git worktree hubs, or server-side hook targets; use --mirror for exact upstream backups, CI cache mirrors, and full-fidelity server migrations.",
+      "whenNotToUse": "Do not use git push --mirror for routine multi-branch syncing between two active hosting platforms where developers push to both sides, because --mirror force-overwrites and prunes destination refs.",
+      "relatedTerms": [
+        {
+          "label": "Refspecs (+refs/heads/*:refs/remotes/origin/*) & Remote Branch Deletion",
+          "href": "#git-038",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Offline Repository Transport with git bundle",
+          "href": "#git-079",
+          "relation": "Next"
+        },
+        {
+          "label": "High-Availability Git Hosting, Geo-Mirrors & CI Cache Mirrors",
+          "href": "#git-098",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 79,
+      "id": "git-079",
+      "term": "Offline Repository Transport with git bundle",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "When a network connection to a Git server is unavailable, air-gapped, or too slow for a full clone, git bundle packages an entire repository—or an exact incremental slice of commits, branches, and tags—into a single self-contained binary archive file. Unlike copying raw patches (git format-patch) or zipping .git, a bundle file behaves as a first-class Git remote: the recipient can run git clone, git fetch, or git pull directly against the .bundle file while preserving exact commit hashes, merge topology, and cryptographic signatures.",
+      "underTheHood": "A Git bundle file (version 2 for SHA-1, version 3 for SHA-256 with object-format capabilities) consists of a plain-text header followed immediately by a standard binary Git packfile. The header starts with '# v2 git bundle' (or '# v3 git bundle'), lists prerequisite commit OIDs prefixed with '-' (commits the recipient repository must already contain to unpack an incremental bundle), lists the included refs and their OIDs (e.g., '<oid> refs/heads/main'), and terminates with a blank line before the raw 'PACK' binary stream. Before importing, git bundle verify validates the packfile checksum and checks that every prerequisite commit exists in the target repository's object database, guaranteeing a clean, corruption-free offline transfer.",
+      "exampleLabel": "Git CLI",
+      "example": "# Create a complete full-repository bundle (all branches and tags)\ngit bundle create full-backup.bundle --all\n\n# Create an incremental bundle containing only commits since tag v2.0.0\ngit bundle create release-delta.bundle v2.0.0..main --tags\n\n# On the air-gapped target machine: inspect and verify prerequisites\ngit bundle list-heads release-delta.bundle\ngit bundle verify release-delta.bundle\n\n# Clone from a full bundle or fetch from an incremental bundle like a remote\ngit clone full-backup.bundle restored-repo\ngit fetch ../release-delta.bundle refs/heads/main:refs/heads/main",
+      "productionUseCase": "Defense/air-gapped environments use incremental git bundle archives on signed media to transfer verified commit graphs across network boundaries, while massive monorepo platforms host prebuilt CDN seed bundles (via Git's bundle-URI feature) so new developer clones download 95% of history over high-speed CDN HTTP before fetching only the latest few commits from the Git server.",
+      "pitfalls": [
+        "Creating an incremental bundle with a revision range (e.g., v1.0..main) without ensuring the target repository actually has the prerequisite base commit v1.0, causing git bundle verify to fail on the air-gapped side.",
+        "Passing a detached commit hash instead of a named ref (branch or tag) to git bundle create, which produces a bundle with no named heads and can confuse recipients trying to git clone directly from it.",
+        "Shipping raw git format-patch series instead of a git bundle when merge commits, GPG signatures, or binary files must be preserved intact; patches re-record committer timestamps and invalidate commit hashes and signatures."
+      ],
+      "whenToUse": "Use git bundle for air-gapped repository transfers, deterministic single-file repository backups, CDN-accelerated seed clones (bundle-URI), or transferring merge histories with intact commit hashes and signatures.",
+      "whenNotToUse": "Do not use git bundle when you only need a lightweight human-reviewable code diff for an email mailing list or code-review tool, where git format-patch is smaller and readable as plain text.",
+      "relatedTerms": [
+        {
+          "label": "Email & Offline Patch Workflows (git format-patch & git am)",
+          "href": "#git-057",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Bare Repositories vs. Mirror Clones (--bare vs. --mirror)",
+          "href": "#git-078",
+          "relation": "Related"
+        },
+        {
+          "label": "Exporting, Saving & Loading Air-Gapped Image Tarballs (save/load vs. export)",
+          "href": "docker.html#docker-038",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 80,
+      "id": "git-080",
+      "term": "Diagnosing & Repairing Corrupted Repositories, Broken Refs & Index Locks",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Git is designed around atomic file renames and lockfiles so a crash or power loss rarely destroys committed data, yet real-world failures still happen: killed processes leave stale .git/index.lock files, abrupt disk full events truncate a loose ref to 0 bytes, or bad RAM/storage corrupts a loose object or packfile. Effective recovery follows a strict triage order: first back up the entire .git directory before touching anything, then classify whether the failure is a stale lock, a corrupt index, a broken ref, or a missing/corrupt object.",
+      "underTheHood": "Git serializes mutations to .git/index, packed-refs, and individual loose refs by creating a sibling *.lock file using O_CREAT | O_EXCL, writing the new payload, fsyncing (when core.fsync is configured), and atomically renaming it over the target; if a process receives SIGKILL mid-operation, the leftover *.lock file blocks subsequent Git commands until verified dead and removed. A zero-byte or truncated .git/refs/heads/<branch> file causes 'fatal: bad object HEAD', which can be repaired by inspecting the last valid target OID in .git/logs/refs/heads/<branch> (the reflog) and restoring it with git update-ref. If .git/index itself is corrupted ('index file smaller than expected'), deleting .git/index and running git reset regenerates the staging index cleanly from HEAD without touching modified working-tree files. When git fsck reports a genuinely corrupt or missing object in .git/objects, the immutable content-addressed model lets you copy that exact loose object or packfile from any healthy clone, teammate, or remote and immediately restore repository integrity.",
+      "exampleLabel": "Plumbing",
+      "example": "# 0. Always snapshot .git before attempting any manual repair\ncp -a .git .git.backup\n\n# 1. Diagnose stale index.lock (confirm no git process is running first)\nps aux | grep -i git\nrm -f .git/index.lock\n\n# 2. Rebuild a corrupted .git/index without losing working-tree edits\nrm -f .git/index && git reset\n\n# 3. Repair a 0-byte or broken branch ref using its reflog tail\ntail -n 5 .git/logs/refs/heads/main\ngit update-ref --no-deref refs/heads/main <last-good-oid>\n\n# 4. Run full integrity verification to confirm zero remaining errors\ngit fsck --full",
+      "productionUseCase": "When a developer's laptop hard-reboots during a rebase or a CI runner runs out of disk space mid-fetch—leaving 'fatal: Unable to create .git/index.lock' or 'error: refs/heads/main does not point to a valid object'—the engineer snapshots .git, clears verified stale locks, restores the branch pointer from .git/logs/refs/heads/main, and verifies health with git fsck --full in under two minutes without losing uncommitted work.",
+      "pitfalls": [
+        "Deleting .git/index.lock blindly while a background IDE Git process, git maintenance job, or large git checkout is actively running, which causes concurrent writers to race and corrupt the staging index.",
+        "Attempting destructive repair commands like git reset --hard or git gc --prune=now before copying .git to a backup directory, turning a recoverable broken ref into permanent data loss.",
+        "Running rm -rf on a broken local repository and re-cloning when uncommitted or unpushed work exists; even if HEAD and refs are corrupted, valid commits and staged blobs almost always remain intact inside .git/objects and recoverable via git fsck --lost-found."
+      ],
+      "whenToUse": "Follow this structured triage workflow whenever Git reports lockfile contention, bad object HEAD, corrupt index errors, or fsck hash mismatches after a crash, power outage, or disk-full event.",
+      "whenNotToUse": "Do not manually edit files inside .git/objects or .git/refs when the repository has no local unpushed work and a fresh git clone from the healthy remote is faster and eliminates all risk of hidden corruption.",
+      "relatedTerms": [
+        {
+          "label": "Dangling vs. Unreachable Objects, git fsck & Integrity Verification",
+          "href": "#git-073",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Write-Ahead Log (WAL) & Crash Recovery Mechanics",
+          "href": "system-design.html#system-design-061",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Staff-Level Git Incident Recovery & Repository Governance War Stories",
+          "href": "#git-100",
+          "relation": "Next"
+        }
+      ]
     }
   ]
 };
