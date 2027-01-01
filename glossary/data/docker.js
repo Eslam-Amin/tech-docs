@@ -412,6 +412,356 @@ window.GLOSSARY_TRACKS["docker"] = {
           "relation": "Related"
         }
       ]
+    },
+    {
+      "index": 11,
+      "id": "docker-011",
+      "term": "Build-Time vs. Runtime Configuration: ARG vs. ENV",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "`ARG` defines a build-time variable that exists only while `docker build` is running—perfect for parameterizing a base image version, Git commit SHA, or build flag via `--build-arg`—and disappears once the image is built. `ENV` defines a persistent environment variable baked into the final image's metadata so it is available both during remaining build steps and inside every running container spawned from that image (where it can still be overridden with `docker run -e`).",
+      "underTheHood": "During a build, BuildKit injects `ARG` values into the build environment of subsequent `RUN` instructions within the same `FROM` stage (an `ARG` declared before the first `FROM` is in global scope and must be re-declared with bare `ARG NAME` inside a stage to be visible there). Neither `ARG` nor `ENV` is secret: `ARG` values are recorded in the image's build history (`docker history`), and `ENV` values are stored in plaintext inside the OCI image config JSON (`docker inspect`). Changing an `ARG` value invalidates the layer cache starting at the first `RUN` instruction that consumes it, whereas changing an `ENV` invalidates the cache immediately at the `ENV` line itself.",
+      "exampleLabel": "Dockerfile",
+      "example": "# syntax=docker/dockerfile:1\n# Global ARG usable inside FROM; disappears after FROM unless re-declared\nARG NODE_VERSION=22.12\nFROM node:${NODE_VERSION}-bookworm-slim\n\n# Stage-scoped build-time ARG (pass via: docker build --build-arg APP_SHA=$(git rev-parse --short HEAD) .)\nARG APP_SHA=dev\nWORKDIR /app\n\n# Persist safe runtime defaults with ENV (overridable via docker run -e LOG_LEVEL=debug)\nENV NODE_ENV=production \\\n    PORT=3000 \\\n    LOG_LEVEL=info \\\n    GIT_SHA=${APP_SHA}\n\nCOPY package*.json ./\nRUN npm ci --omit=dev\nCOPY src/ ./src/\nCMD [\"node\", \"src/server.js\"]",
+      "productionUseCase": "CI pipelines pass `--build-arg APP_SHA=$GITHUB_SHA` to bake the exact Git commit into a service's `/health` endpoint via `ENV GIT_SHA=${APP_SHA}`, while injecting per-environment values like `DATABASE_URL` and `LOG_LEVEL` at container startup via `-e` or orchestrator config maps so one immutable image runs across dev, staging, and production.",
+      "pitfalls": [
+        "Passing API keys, npm tokens, or database passwords via `ARG` or `ENV` in a Dockerfile: both are trivially recoverable in plaintext via `docker history --no-trunc` or `docker inspect`, permanently leaking credentials into your registry.",
+        "Declaring an `ARG` before `FROM` and expecting it to work in a `RUN` command below `FROM` without re-declaring bare `ARG VAR_NAME` inside the build stage."
+      ],
+      "whenToUse": "Use `ARG` for non-sensitive build parameters (version pins, commit SHAs, target platform flags) and `ENV` for safe runtime defaults (`NODE_ENV`, `PATH`, default ports).",
+      "whenNotToUse": "Never use `ARG` or `ENV` for build-time or runtime secrets; use BuildKit `--mount=type=secret` during builds and orchestrator secret stores or mounted tmpfs secret files at runtime.",
+      "relatedTerms": [
+        {
+          "label": "Leak-Free Build Credentials with BuildKit Secret Mounts",
+          "href": "#docker-052",
+          "relation": "Related"
+        },
+        {
+          "label": "Process Execution: CMD vs. ENTRYPOINT",
+          "href": "#docker-012",
+          "relation": "Next"
+        },
+        {
+          "label": "Fail-Fast Environment & Schema Configuration Pattern",
+          "href": "nodejs-patterns.html#nodejs-patterns-020",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 12,
+      "id": "docker-012",
+      "term": "Process Execution: CMD vs. ENTRYPOINT (Exec Form vs. Shell Form)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "`ENTRYPOINT` defines the fixed executable that turns a container into a dedicated command or service, while `CMD` provides default arguments to `ENTRYPOINT` (or a default command if no `ENTRYPOINT` is set) that users can easily override at the end of `docker run`. Equally critical is how you write them: JSON array exec form (`[\"node\", \"server.js\"]`) launches your app directly as PID 1, whereas shell form (`node server.js`) silently wraps it inside `/bin/sh -c`, which blocks clean shutdown signals.",
+      "underTheHood": "In the OCI image config JSON, `Entrypoint` and `Cmd` are string arrays concatenated together as `argv` when `runc` calls `execve()`. When you write exec form (`CMD [\"./api\", \"--port=8080\"]`), no shell is spawned, so your binary runs directly as PID 1 and immediately receives `SIGTERM` from `docker stop`. When you write shell form (`CMD ./api --port=8080`), Docker stores `[\"/bin/sh\", \"-c\", \"./api --port=8080\"]`: `/bin/sh` becomes PID 1 and forks `./api` as a child process, but POSIX `sh` does not forward `SIGTERM` to child processes, causing `docker stop` to hang for 10 seconds until `SIGKILL` abruptly terminates the container. Note that exec form does not perform `$VAR` environment variable expansion unless you explicitly invoke a shell or read `os.Getenv`/`process.env` inside your application.",
+      "exampleLabel": "Dockerfile",
+      "example": "# syntax=docker/dockerfile:1\nFROM alpine:3.20\nRUN apk add --no-cache curl\n\n# Pattern 1: ENTRYPOINT (fixed binary) + CMD (overridable default flags)\n# Both use JSON exec form so curl runs directly as PID 1\nENTRYPOINT [\"curl\", \"-fsS\"]\nCMD [\"--help\"]\n\n# Usage examples:\n# docker run --rm my-curl                     -> runs: curl -fsS --help\n# docker run --rm my-curl https://example.com -> runs: curl -fsS https://example.com\n# docker run --rm --entrypoint /bin/sh my-curl -c 'echo override'",
+      "productionUseCase": "Teams pair `ENTRYPOINT [\"/usr/local/bin/orders-api\"]` with `CMD [\"--addr=:8080\", \"--log-format=json\"]` in exec form so the container always executes the compiled server binary as PID 1 (receiving `SIGTERM` cleanly during rolling updates) while letting operators tweak CLI flags per deployment without rebuilding the image.",
+      "pitfalls": [
+        "Using shell form (`CMD node server.js`) in production, which makes `/bin/sh` PID 1 and swallows `SIGTERM`, causing every deployment rollout to stall for 10–30 seconds and end with an abrupt `SIGKILL`.",
+        "Writing single quotes inside JSON exec form (`CMD ['node', 'server.js']`), which is invalid JSON and silently causes Docker to fall back to shell form, failing at runtime with a syntax error."
+      ],
+      "whenToUse": "Use exec form `ENTRYPOINT` + `CMD` when building focused CLI wrapper images or microservices with overridable flags, and standalone exec form `CMD` for general-purpose runtime images.",
+      "whenNotToUse": "Do not use shell form for long-running services unless you explicitly use `exec` as the final shell statement (e.g., `exec \"$@\"` in an entrypoint wrapper script) so the application replaces the shell as PID 1.",
+      "relatedTerms": [
+        {
+          "label": "Build-Time vs. Runtime Configuration: ARG vs. ENV",
+          "href": "#docker-011",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "PID 1 Signal Handling, SIGTERM Traps & Graceful Shutdown",
+          "href": "#docker-048",
+          "relation": "Next"
+        },
+        {
+          "label": "Graceful Shutdown Pattern (SIGTERM & Server Drain)",
+          "href": "nodejs-patterns.html#nodejs-patterns-058",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 13,
+      "id": "docker-013",
+      "term": "Port Publishing (-p host:container) vs. Documentation (EXPOSE)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "`EXPOSE 8080` in a Dockerfile does not actually open a port on your host machine or make your container reachable from your browser—it is strictly metadata documenting which port the application inside the container listens on. To actually route traffic from your host network into the container's isolated network namespace, you must explicitly publish the port at runtime with `-p hostPort:containerPort` (or `-P` to auto-map all exposed ports to random host ports).",
+      "underTheHood": "Every container on a bridge network gets its own private network namespace (`netns`) and virtual IP (e.g., `172.17.0.2`), unreachable from outside the host by default. `EXPOSE 8080/tcp` simply writes `\"8080/tcp\": {}` into the OCI image config's `ExposedPorts` map. When you pass `-p 127.0.0.1:8080:3000`, `dockerd` configures `iptables`/`nftables` DNAT rules (and a `docker-proxy` userland listener if needed) that forward incoming TCP packets on host `127.0.0.1:8080` directly to `<container-ip>:3000`. Crucially, omitting the host IP (`-p 8080:3000`) binds to `0.0.0.0` (all host interfaces) and inserts DNAT rules in the `PREROUTING` chain that bypass standard `ufw`/`INPUT` firewall rules on Linux.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Bind to loopback ONLY so a local database is not exposed to the LAN/internet\ndocker run -d --name local-pg \\\n  -e POSTGRES_PASSWORD=devpass \\\n  -p 127.0.0.1:5432:5432 \\\n  postgres:16-alpine\n\n# Map host port 8080 to container port 80 on all interfaces\ndocker run -d --name web -p 8080:80 nginx:1.27-alpine\n\n# Inspect active host-to-container port mappings\ndocker port web\n\n# Publish all EXPOSEd ports to random ephemeral host ports (-P)\ndocker run -d --name web-ephemeral -P nginx:1.27-alpine",
+      "productionUseCase": "Backend services inside a user-defined Docker network communicate directly over their container ports without publishing anything to the host, while only the reverse proxy (Nginx/Envoy/Traefik) publishes ports `80` and `443` externally—shrinking the host's network attack surface.",
+      "pitfalls": [
+        "Binding a container app to `127.0.0.1` instead of `0.0.0.0` inside the container: even with `-p 8080:8080`, connections from the host fail with `Connection reset by peer` because the container's loopback interface is isolated from its `eth0` bridge interface.",
+        "Publishing internal databases with `-p 5432:5432` on a public cloud VM without `127.0.0.1:`, inadvertently exposing the database to the public internet because Docker's `iptables` DNAT rules bypass `ufw` host firewall rules."
+      ],
+      "whenToUse": "Always include `EXPOSE` in Dockerfiles as self-documenting metadata, and use `-p 127.0.0.1:<host>:<container>` locally or `-p <host>:<container>` only for intentional ingress gateways.",
+      "whenNotToUse": "Do not publish ports to the host for internal-only services (such as Redis or Postgres) that only need to talk to sibling containers; connect them via a user-defined bridge network instead.",
+      "relatedTerms": [
+        {
+          "label": "Default Bridge vs. User-Defined Bridge Networks",
+          "href": "#docker-028",
+          "relation": "Next"
+        },
+        {
+          "label": "iptables / nftables NAT Masquerading & Port Forwarding",
+          "href": "#docker-064",
+          "relation": "Related"
+        },
+        {
+          "label": "Forward Proxy vs. Reverse Proxy",
+          "href": "system-design.html#system-design-015",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 14,
+      "id": "docker-014",
+      "term": "Standard Streams & Viewing Container Output (docker logs -f)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Containers are designed to follow the Twelve-Factor App principle for logging: applications should write structured logs directly to standard output (`stdout`) and standard error (`stderr`) rather than managing log files inside the container. Docker intercepts those two streams automatically and lets you tail, filter by timestamp, or forward them to centralized log aggregators using `docker logs`.",
+      "underTheHood": "`containerd-shim` opens FIFO pipes connected to the container's PID 1 `stdout` (FD 1) and `stderr` (FD 2) and streams every line to the Docker daemon's configured logging driver—by default `json-file`, which writes JSON-wrapped log entries to `/var/lib/docker/containers/<id>/<id>-json.log` on the host. Because `json-file` has no default size limit unless `max-size` and `max-file` are configured, verbose apps can fill the host root disk. Running `docker logs -f --tail 100 --timestamps` streams from the daemon's log reader API; note that if a background daemon inside the container writes to `/var/log/app.log` instead of FD 1/2, `docker logs` will show nothing.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Tail the last 50 log lines with timestamps and follow new output live\ndocker logs -f --tail 50 --timestamps demo-nginx\n\n# Filter logs emitted within the last 10 minutes\ndocker logs --since 10m demo-nginx\n\n# Separate stdout and stderr when piping to jq or grep\ndocker logs demo-nginx 2>errors.log 1>access.log\n\n# Run a container with built-in log rotation to prevent disk exhaustion\ndocker run -d --name api \\\n  --log-driver json-file \\\n  --log-opt max-size=20m --log-opt max-file=5 \\\n  nginx:1.27-alpine",
+      "productionUseCase": "Microservices emit single-line JSON logs to `stdout` (using Go's `log/slog` or Node.js Pino), while a host log shipper (Fluent Bit, Vector, or OpenTelemetry Collector) tails container log files and ships them to Datadog, Loki, or Elasticsearch with container metadata attached automatically.",
+      "pitfalls": [
+        "Leaving the default `json-file` driver unbounded on production hosts: a noisy error loop can write tens of gigabytes to `/var/lib/docker/containers/`, exhausting host disk space and crashing every container on the node.",
+        "Configuring an app (like Apache, Nginx, or a custom service) to log to a file inside `/var/log/` without symlinking it to `/dev/stdout` and `/dev/stderr`, leaving `docker logs` completely blank during an outage."
+      ],
+      "whenToUse": "Always write container application logs to `stdout`/`stderr` and inspect them during development or triage with `docker logs --tail` and `--since`.",
+      "whenNotToUse": "Do not run `docker logs` without `--tail` on a long-running container with gigabytes of historical logs, as streaming the entire JSON file can spike daemon CPU and memory; configure log rotation and query a centralized log store in production.",
+      "relatedTerms": [
+        {
+          "label": "Live Container Debugging with docker exec",
+          "href": "#docker-015",
+          "relation": "Next"
+        },
+        {
+          "label": "Logging Drivers & Log Rotation Prevention",
+          "href": "#docker-055",
+          "relation": "Related"
+        },
+        {
+          "label": "Structured Logging with log/slog",
+          "href": "golang.html#golang-052",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 15,
+      "id": "docker-015",
+      "term": "Live Container Debugging with docker exec & Interactive Shells",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "`docker exec` launches a secondary diagnostic process inside an *already running* container—letting you open an interactive shell, inspect environment variables, test DNS resolution, or query a local database without restarting the container or installing an SSH server inside it. Exiting your `docker exec` shell terminates only that helper process while leaving the container's main PID 1 process untouched.",
+      "underTheHood": "When you run `docker exec -it <container> /bin/sh`, `dockerd` instructs `containerd` and `runc exec` to spawn a new process that calls `setns()` to join the target container's existing PID, mount, network, IPC, and UTS namespaces, as well as its cgroups v2 hierarchy. Because the exec'd process shares the exact same cgroup memory limit as PID 1, running a memory-heavy tool inside `docker exec` can push the container over its memory cap and trigger the Linux OOM killer against the entire container. Minimal images like Alpine only ship `/bin/sh` (not `/bin/bash`), while hardened distroless or `scratch` images intentionally omit shells altogether.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Open an interactive shell inside a running container (use /bin/sh on Alpine)\ndocker exec -it demo-nginx /bin/sh\n\n# Run a one-off non-interactive diagnostic command without allocating a TTY\ndocker exec demo-nginx env\n\n# Execute a command as root (-u 0) inside a non-root container for triage\ndocker exec -u 0 -it demo-nginx sh -c 'cat /etc/resolv.conf'\n\n# Run a quick SQL health query inside a running PostgreSQL container\ndocker exec local-pg psql -U postgres -c 'SELECT now();'",
+      "productionUseCase": "Engineers use `docker exec` in development and staging to inspect mounted config files, verify `/etc/resolv.conf` DNS entries, or run ad-hoc `psql`/`redis-cli` commands directly inside the container's network namespace without exposing database ports to the host.",
+      "pitfalls": [
+        "Installing an SSH daemon (`sshd`) inside containers just to debug them; this bloats images, violates single-process container hygiene, and introduces unnecessary credential and port exposure.",
+        "Making ad-hoc hotfixes to code or config files via `docker exec` in production—changes vanish on the next container restart and create undocumented configuration drift."
+      ],
+      "whenToUse": "Use `docker exec` for read-only live inspection, verifying mounted volumes, checking environment variables, and running built-in admin CLIs during local dev or incident triage.",
+      "whenNotToUse": "Do not rely on `docker exec` against distroless or `scratch` production images that contain no shell; use `docker debug`, ephemeral debug sidecars (`--pid=container:... --net=container:...`), or external telemetry instead.",
+      "relatedTerms": [
+        {
+          "label": "Standard Streams & Viewing Container Output",
+          "href": "#docker-014",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Inspecting Low-Level Metadata (docker inspect)",
+          "href": "#docker-018",
+          "relation": "Related"
+        },
+        {
+          "label": "Minimal Base Images Compared (Slim, Alpine, Distroless, Scratch)",
+          "href": "#docker-042",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 16,
+      "id": "docker-016",
+      "term": "Image Naming, Repositories, Registries & Mutable Tags (:latest Trap)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Every Docker image reference follows the canonical format `[registry/][namespace/]repository[:tag|@digest]`, where omitting the registry defaults to Docker Hub (`docker.io`), omitting the namespace defaults to `library/`, and omitting the tag defaults to `:latest`. The `:latest` tag is not a special keyword that auto-updates your running containers—it is just an ordinary, mutable pointer that can silently move to a completely different image digest overnight, making deployments non-reproducible.",
+      "underTheHood": "When you type `nginx`, the Docker CLI normalizes it to `docker.io/library/nginx:latest`. In an OCI registry, a tag is merely a mutable string key pointing to a manifest JSON document identified by an immutable cryptographic SHA256 digest (`@sha256:...`). Because tags can be overwritten by any push, Node A pulling `myapp:latest` at 10:00 and Node B autoscaling and pulling `myapp:latest` at 10:05 can end up running two incompatible versions of your application simultaneously—and rolling back `:latest` is impossible once overwritten. Pinning by immutable release tags (such as Git commit SHAs like `myapp:sha-9f8a2c1`) or explicit `@sha256:...` digests guarantees bit-for-bit identical deployments across every host.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Canonical reference anatomy: [registry]/[namespace]/[repo]:[tag]\n# 'alpine' expands to 'docker.io/library/alpine:latest'\ndocker pull ghcr.io/acme/orders-api:v1.4.2\n\n# Tag an existing local image with an immutable Git commit SHA\ndocker tag orders-api:local ghcr.io/acme/orders-api:sha-7b3c9e1\n\n# Inspect the immutable RepoDigests (SHA256) of a pulled image\ndocker image inspect --format '{{join .RepoDigests \"\\n\"}}' alpine:3.20\n\n# Pull by immutable digest (guaranteed identical bytes forever)\ndocker pull alpine@sha256:beefdbd8a1da6d2915566fde36db9db0b524eb737fc57cd1367effd16dc0d06d",
+      "productionUseCase": "CI/CD pipelines tag every built image with the exact Git commit SHA (`registry.acme.internal/payments:git-a1b2c3d`) and deploy that immutable tag to staging and production, ensuring autoscalers never pull mismatched code and rollbacks simply re-deploy the previous SHA tag.",
+      "pitfalls": [
+        "Deploying `:latest` in production Compose files or Kubernetes manifests, causing newly scaled replicas to pull a newer, untested build mid-incident and making rollback impossible.",
+        "Assuming `docker run myapp:latest` automatically checks the registry for updates: if a local image tagged `myapp:latest` already exists from weeks ago, Docker silently runs the stale local copy unless you explicitly run `docker pull` or `--pull=always`."
+      ],
+      "whenToUse": "Use explicit semantic version tags (`postgres:16.6-alpine`) for upstream dependencies, immutable Git-SHA tags for your own services, and `@sha256:...` digests for high-security or regulated builds.",
+      "whenNotToUse": "Do not use `:latest` in production manifests, CI base images, or reproducible Dockerfiles; reserve `:latest` solely for casual local experimentation.",
+      "relatedTerms": [
+        {
+          "label": "Pulling, Pushing & Authenticating with Container Registries",
+          "href": "#docker-017",
+          "relation": "Next"
+        },
+        {
+          "label": "Tagging Strategies & Pinning Base Images by SHA256 Digest",
+          "href": "#docker-037",
+          "relation": "Related"
+        },
+        {
+          "label": "Immutable Release Tagging (Git SHA vs. SemVer)",
+          "href": "#docker-090",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 17,
+      "id": "docker-017",
+      "term": "Pulling, Pushing & Authenticating with Container Registries",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "A container registry (such as Docker Hub, GitHub Container Registry `ghcr.io`, AWS ECR, or Google Artifact Registry) is the distribution hub where built images are stored, versioned, and pulled by developer laptops and production servers. You authenticate with `docker login`, upload locally built images with `docker push`, and download them on target hosts with `docker pull`—transferring only the layers the recipient does not already have.",
+      "underTheHood": "Container registries implement the OCI Distribution Specification over HTTPS. During `docker pull`, the daemon fetches the image manifest, checks the SHA256 digest of each referenced layer blob against its local content-addressable store, and downloads only missing compressed layer tarballs in parallel. During `docker push`, the client issues `HEAD` existence checks for each layer digest so unchanged base layers are skipped (or cross-repo mounted) before uploading the manifest. `docker login` stores credentials via OS credential helpers (`desktop`, `osxkeychain`, `wincred`, `pass`) configured in `~/.docker/config.json`; if no helper is configured, Docker warns that credentials are stored base64-encoded (not encrypted) in plaintext.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Authenticate safely via STDIN so the token is never saved in shell history\necho \"$GHCR_TOKEN\" | docker login ghcr.io -u octocat --password-stdin\n\n# Tag a local build for the target registry and push all missing layers\ndocker tag orders-api:local ghcr.io/acme/orders-api:v1.2.0\ndocker push ghcr.io/acme/orders-api:v1.2.0\n\n# Pull an image explicitly on a target host before restarting services\ndocker pull ghcr.io/acme/orders-api:v1.2.0\n\n# Remove stored registry credentials when finished on a shared machine\ndocker logout ghcr.io",
+      "productionUseCase": "Automated GitHub Actions workflows authenticate to GHCR or AWS ECR using short-lived OIDC tokens (never long-lived static passwords), push multi-arch images tagged with the Git SHA, and configure cluster nodes with read-only pull credentials or private pull-through mirrors to avoid Docker Hub anonymous rate limits.",
+      "pitfalls": [
+        "Running `docker login -u user -p MySecretPass`, which exposes the password in shell history (`~/.bash_history`), process listings (`ps aux`), and CI logs; always use `--password-stdin` or OIDC credential helpers.",
+        "Hitting Docker Hub's anonymous pull rate limits (100 pulls per 6 hours per IP) in CI/CD or NAT-ed clusters, causing random deployment failures until you authenticate or route through a registry mirror."
+      ],
+      "whenToUse": "Use private OCI registries (ECR, GAR, GHCR, Harbor) with `--password-stdin` or cloud IAM credential helpers for all proprietary application images and CI/CD artifact promotion.",
+      "whenNotToUse": "Do not push images containing embedded secrets or unredacted customer data to any registry, and avoid `docker save`/`docker load` tarballs when a networked OCI registry is available (reserve tarballs for air-gapped environments).",
+      "relatedTerms": [
+        {
+          "label": "Image Naming, Repositories, Registries & Mutable Tags",
+          "href": "#docker-016",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "OCI Distribution Spec & Chunked Blob Push/Pull",
+          "href": "#docker-081",
+          "relation": "Related"
+        },
+        {
+          "label": "Registry Pull-Through Caches & Avoiding Rate Limits",
+          "href": "#docker-082",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 18,
+      "id": "docker-018",
+      "term": "Inspecting Low-Level Metadata (docker inspect & Go Templates)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "`docker inspect` is your X-ray machine for any Docker object—containers, images, volumes, or networks—dumping its complete live configuration and runtime state as structured JSON. Instead of scrolling through hundreds of lines of raw JSON, you can pass `--format` with Go template syntax to extract exact fields like a container's IP address, restart count, OOM-killed flag, or mounted volumes in one line.",
+      "underTheHood": "`docker inspect` queries the daemon's HTTP inspect endpoint (e.g., `GET /containers/{id}/json`) and deserializes the object's state struct directly from `dockerd`. The `--format` flag evaluates standard Go `text/template` expressions augmented with Docker helper functions such as `json`, `join`, `lower`, `split`, and `println`. Key diagnostic subtrees include `.State` (`Status`, `Running`, `OOMKilled`, `ExitCode`, `Health`), `.Config` (`Env`, `Cmd`, `Entrypoint`, `User`, `Labels`), `.HostConfig` (`Memory`, `NanoCpus`, `RestartPolicy`, `LogConfig`), `.Mounts`, and `.NetworkSettings.Networks`.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Check if a container exited due to Linux OOM Killer and print its exit code\ndocker inspect --format '{{.Name}} | Exit={{.State.ExitCode}} | OOMKilled={{.State.OOMKilled}}' api\n\n# Extract all assigned container IP addresses across attached networks\ndocker inspect --format '{{range $net, $cfg := .NetworkSettings.Networks}}{{$net}}={{$cfg.IPAddress}} {{end}}' api\n\n# Pretty-print mounted volumes and bind mounts using the built-in json helper\ndocker inspect --format '{{json .Mounts}}' api | jq .\n\n# Inspect an image's default Entrypoint, Cmd, and User before running it\ndocker image inspect --format 'User={{.Config.User}} Entrypoint={{.Config.Entrypoint}} Cmd={{.Config.Cmd}}' nginx:1.27-alpine",
+      "productionUseCase": "On-call engineers run `docker inspect` one-liners to immediately distinguish a graceful shutdown (`ExitCode=0`), an application crash (`ExitCode=1`), and a cgroup out-of-memory kill (`ExitCode=137, OOMKilled=true`), or to audit exact volume mounts and healthcheck failure logs during live incidents.",
+      "pitfalls": [
+        "Assuming `docker inspect` redacts secrets: `.Config.Env` prints every runtime environment variable in plaintext, so piping full `docker inspect` output into public bug reports or Slack threads can leak API keys and DB passwords.",
+        "Forgetting to specify the object subcommand (`docker image inspect` vs. `docker container inspect`) when an image and a container share the same name, causing `docker inspect` to return the wrong object."
+      ],
+      "whenToUse": "Use `docker inspect --format` whenever you need exact, scriptable ground truth about container state, network IPs, mounts, health checks, or image configuration.",
+      "whenNotToUse": "Do not use `docker inspect` for real-time CPU/memory telemetry or live log tailing; use `docker stats`, `docker logs`, or Prometheus/cAdvisor metrics for continuous monitoring.",
+      "relatedTerms": [
+        {
+          "label": "Live Resource Diagnostics (stats, top & events)",
+          "href": "#docker-019",
+          "relation": "Next"
+        },
+        {
+          "label": "Troubleshooting Container Exit Codes",
+          "href": "#docker-040",
+          "relation": "Related"
+        },
+        {
+          "label": "Container HEALTHCHECK Directives & Thresholds",
+          "href": "#docker-047",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 19,
+      "id": "docker-019",
+      "term": "Live Resource Diagnostics (docker stats, docker top & docker events)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Docker provides three built-in observability commands for watching containers in motion: `docker stats` is a live `top`-style dashboard of CPU, memory, network, and disk I/O per container; `docker top` lists the actual OS processes running inside a container without needing `ps` installed in the image; and `docker events` streams a real-time audit feed of every lifecycle event (starts, health failures, OOM kills, and restarts) emitted by the daemon.",
+      "underTheHood": "`docker stats` polls each container's cgroups v2 accounting files (such as `cpu.stat`, `memory.current`, `memory.max`, and `io.stat`) plus network interface counters in `/proc/<pid>/net/dev` every second; note that `MEM USAGE` excludes reclaimable page cache (`inactive_file`) on modern Docker versions so it reflects true working-set pressure. `docker top <container>` runs the host's `ps` command filtered to the PIDs belonging to that container's cgroup, which works even on distroless or `scratch` containers that have no shell or `ps` binary. `docker events` subscribes to the daemon's real-time event bus (`GET /events`) and supports `--since`, `--until`, and `--filter` (e.g., `event=oom` or `event=die`) to capture transient crashes.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Take a single non-streaming snapshot of CPU, memory, and PIDs across containers\ndocker stats --no-stream --format \"table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.PIDs}}\"\n\n# Inspect live processes inside a container from the host (works on distroless)\ndocker top api -eo pid,ppid,user,pcpu,pmem,cmd\n\n# Stream real-time container crash, OOM, and healthcheck events\ndocker events --filter 'type=container' --filter 'event=die' --filter 'event=oom'\n\n# Replay daemon events from the last 30 minutes to investigate a restart loop\ndocker events --since 30m --until 0s --format '{{.Time}} {{.Action}} {{.Actor.Attributes.name}}'",
+      "productionUseCase": "During a load test or latency spike, engineers run `docker stats --no-stream` to verify whether a Node.js or Go service is approaching its `--memory` limit or spawning unbounded threads (`PIDs`), while `docker events --filter event=oom` catches silent OOM restart loops in real time.",
+      "pitfalls": [
+        "Misreading `CPU %` in `docker stats`: because Docker sums percentages across cores, a container using 2 full CPU cores displays `200%`, not `100%` of the host.",
+        "Assuming `docker stats` is a substitute for production monitoring: it only shows instantaneous point-in-time counters while your terminal is open and retains no historical time-series data."
+      ],
+      "whenToUse": "Use `docker stats`, `docker top`, and `docker events` for fast local profiling, load-test verification, and immediate single-host incident triage.",
+      "whenNotToUse": "Do not rely on manual CLI polling for multi-host production fleets; export cgroup metrics via cAdvisor/OpenTelemetry to Prometheus and Grafana with automated alerting instead.",
+      "relatedTerms": [
+        {
+          "label": "Inspecting Low-Level Metadata (docker inspect)",
+          "href": "#docker-018",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Hard & Soft Memory Limits & OOM Killer Exit 137",
+          "href": "#docker-053",
+          "relation": "Related"
+        },
+        {
+          "label": "Observability Pillars: Logs, Metrics & Tracing",
+          "href": "system-design.html#system-design-055",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 20,
+      "id": "docker-020",
+      "term": "Reclaiming Disk Space (docker system df, image prune & container prune)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Every `docker build`, image pull, and stopped container leaves behind layers, build caches, and volumes on your host disk—and Docker never deletes them automatically out of fear of destroying work you still need. `docker system df` acts like `df -h` for Docker, showing exactly where gigabytes are going across images, containers, volumes, and BuildKit cache, while targeted `prune` commands safely reclaim unused space.",
+      "underTheHood": "Docker stores images, overlay2 layers, BuildKit cache snapshots, and volumes under `/var/lib/docker` (or inside a virtual disk image like `Docker.raw` on macOS/Windows). When you rebuild an image with the same tag, the previous image loses its tag and becomes a *dangling* image (`<none>:<none>`) that still occupies disk space until pruned. `docker image prune` deletes only dangling images, whereas `docker image prune -a` deletes *every* image not currently referenced by a container (running or stopped). `docker builder prune` reclaims BuildKit mount and layer caches, while `docker system prune` sweeps stopped containers, unused networks, dangling images, and build cache—deliberately skipping named volumes unless you pass `--volumes` to prevent catastrophic database data loss.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Audit Docker disk usage across images, containers, volumes, and build cache\ndocker system df -v\n\n# Safely remove stopped containers and dangling (<none>) images older than 24h\ndocker container prune -f --filter \"until=24h\"\ndocker image prune -f --filter \"until=24h\"\n\n# Reclaim BuildKit cache while keeping 10 GB of hot layers for fast rebuilds\ndocker builder prune --keep-storage=10GB -f\n\n# Full sweep of unused objects (omit --volumes to protect database data!)\ndocker system prune -a --filter \"until=168h\"",
+      "productionUseCase": "CI build runners and long-lived Docker hosts run scheduled weekly maintenance (`docker builder prune --keep-storage=20GB` and `docker image prune -a --filter until=168h`) so stale layers never trigger `no space left on device` outages while preserving warm build caches for active branches.",
+      "pitfalls": [
+        "Running `docker system prune -a --volumes -f` carelessly on a dev laptop or host where a database container happens to be stopped, permanently wiping named volumes containing local or production data.",
+        "Running `docker builder prune -a` on every CI build, which destroys the BuildKit layer cache and forces every pipeline to re-download OS packages and recompile dependencies from scratch."
+      ],
+      "whenToUse": "Run `docker system df` regularly to diagnose disk growth, and use targeted, time-filtered (`--filter until=...`) or size-capped (`--keep-storage=...`) prune commands to reclaim space safely.",
+      "whenNotToUse": "Do not run `docker system prune --volumes` blindly without first verifying `docker volume ls`, and do not prune all images (`-a`) right before an offline flight or on a host that needs fast rollbacks to recent local images.",
+      "relatedTerms": [
+        {
+          "label": "Container Process Lifecycle & Ephemeral Cleanup",
+          "href": "#docker-005",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Named Volumes (Docker-Managed Persistent Storage)",
+          "href": "#docker-024",
+          "relation": "Next"
+        },
+        {
+          "label": "Ephemeral Disk Exhaustion & Node Pressure",
+          "href": "#docker-098",
+          "relation": "Related"
+        }
+      ]
     }
   ]
 };
