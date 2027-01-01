@@ -1842,6 +1842,366 @@ window.GLOSSARY_TRACKS["docker"] = {
           "relation": "Related"
         }
       ]
+    },
+    {
+      "index": 51,
+      "id": "docker-051",
+      "term": "BuildKit Persistent Package Cache Mounts (--mount=type=cache)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Standard Docker layer caching is all-or-nothing: changing a single dependency in package-lock.json or go.sum invalidates the entire RUN npm ci or RUN go mod download layer and forces a full re-download from the internet. BuildKit's --mount=type=cache attaches a persistent, host-managed cache directory (such as /root/.npm, /go/pkg/mod, or /var/cache/apt) to a RUN step so package managers reuse previously downloaded artifacts even on cache misses, without committing a single byte of cache into the final image layer.",
+      "underTheHood": "During RUN execution, BuildKit bind-mounts a dedicated persistent snapshot directory from its internal cache store onto the specified target path inside the build container. Because the mount point sits outside the layer diff recorded by OverlayFS, files written inside the cache directory never appear in the resulting OCI layer tarball. By default, sharing=shared allows concurrent builds to access the same cache mount, while sharing=locked serializes access for package managers like apt or dpkg that use lockfiles and corrupt state under concurrent writes.",
+      "exampleLabel": "Dockerfile",
+      "example": "# syntax=docker/dockerfile:1.10\nFROM golang:1.23-bookworm AS builder\nWORKDIR /src\nCOPY go.mod go.sum ./\n\n# Persist Go module download cache and compiler build cache across builds\nRUN --mount=type=cache,target=/go/pkg/mod \\\n    go mod download\n\nCOPY . .\nRUN --mount=type=cache,target=/go/pkg/mod \\\n    --mount=type=cache,target=/root/.cache/go-build \\\n    CGO_ENABLED=0 go build -o /out/api ./cmd/api\n\n# For apt on Debian/Ubuntu, remove docker-clean and use sharing=locked:\n# RUN rm -f /etc/apt/apt.conf.d/docker-clean \\\n#     && --mount=type=cache,target=/var/cache/apt,sharing=locked apt-get update ...",
+      "productionUseCase": "High-frequency CI runners and developer laptops use BuildKit cache mounts for Go build caches, Cargo registries, npm/pnpm stores, pip wheels, and apt archives to turn 5-minute dependency-bump rebuilds into 15-second incremental builds.",
+      "pitfalls": [
+        "Using --mount=type=cache on /var/cache/apt in official Debian/Ubuntu images without removing /etc/apt/apt.conf.d/docker-clean silently deletes downloaded .deb files immediately after apt-get install finishes, yielding zero cache hits.",
+        "Forgetting sharing=locked on apt or dpkg cache mounts causes intermittent 'Could not get lock /var/cache/apt/archives/lock' failures when parallel CI jobs build on the same BuildKit daemon.",
+        "Combining --mount=type=cache with --no-cache-dir (pip) or npm cache clean defeats the cache mount completely because the package manager is instructed not to write to the mounted cache directory."
+      ],
+      "whenToUse": "Use --mount=type=cache on every RUN instruction that invokes package managers (apt, apk, npm, pnpm, pip, uv, go mod, cargo) or incremental compilers (go build, rustc, ccache).",
+      "whenNotToUse": "Do not mount a cache directory over a path whose contents must actually remain inside the final runtime image (such as node_modules or /usr/local/lib), because mounted paths are invisible to the committed image layer.",
+      "relatedTerms": [
+        {
+          "label": "BuildKit Architecture & Parallel Build Graph Execution",
+          "href": "#docker-050",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Leak-Free Build Credentials with BuildKit Secret & SSH Mounts",
+          "href": "#docker-052",
+          "relation": "Next"
+        },
+        {
+          "label": "Distributed CI Build Caching (Registry & GitHub Actions Cache)",
+          "href": "#docker-087",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 52,
+      "id": "docker-052",
+      "term": "Leak-Free Build Credentials with BuildKit Secret & SSH Mounts",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Passing private registry tokens or SSH keys via Dockerfile ARG, ENV, or COPY bakes secrets permanently into image layers and docker history metadata—even if you delete the file in a subsequent RUN step. BuildKit's --mount=type=secret and --mount=type=ssh inject credentials ephemerally into RAM (tmpfs) for the exact duration of a single RUN instruction and vanish completely before the layer is committed.",
+      "underTheHood": "When invoked with docker build --secret id=npmrc,src=$HOME/.npmrc or --ssh default, the Docker CLI streams the secret bytes or forwards the local SSH agent socket over the BuildKit gRPC session. BuildKit mounts secret files onto a read-only tmpfs at /run/secrets/<id> (or a custom target) and binds the forwarded SSH agent socket to SSH_AUTH_SOCK solely inside that RUN step's mount namespace. Because neither the tmpfs mount nor the UNIX socket modifies the OverlayFS upperdir, zero secret bytes ever enter the layer tarball, OCI config JSON, or BuildKit cache metadata.",
+      "exampleLabel": "Dockerfile",
+      "example": "# syntax=docker/dockerfile:1.10\nFROM node:22-bookworm-slim AS builder\nWORKDIR /app\nCOPY package.json package-lock.json ./\n\n# Mount private .npmrc ephemerally; never persisted in any image layer\nRUN --mount=type=secret,id=npmrc,target=/root/.npmrc \\\n    --mount=type=cache,target=/root/.npm \\\n    npm ci\n\n# Or fetch private Git repos via forwarded SSH agent socket:\n# RUN --mount=type=ssh git clone git@github.com:org/private-lib.git\n#\n# Build command:\n# docker build --secret id=npmrc,src=$HOME/.npmrc -t app:prod .",
+      "productionUseCase": "Teams fetching private npm packages, internal Go modules (GOPRIVATE), private PyPI indexes, or enterprise Git repositories during CI builds use BuildKit secret and SSH mounts to pass short-lived OIDC/CI tokens without leaking credentials into pushed registry images.",
+      "pitfalls": [
+        "Passing a token via --build-arg NPM_TOKEN=... leaks the secret in plaintext inside docker history and the OCI image config JSON, allowing anyone with pull access to extract it.",
+        "Copying a secret file from /run/secrets/token into /app/config during the RUN step defeats BuildKit's protection by persisting the secret into the OverlayFS upperdir.",
+        "Forgetting to add the Git host's public key to known_hosts (e.g., ssh-keyscan github.com >> ~/.ssh/known_hosts) causes --mount=type=ssh git clones to hang or abort on host key verification."
+      ],
+      "whenToUse": "Always use --mount=type=secret for API tokens, .npmrc, .netrc, or PyPI credentials and --mount=type=ssh for private Git clones whenever build-time authentication is required.",
+      "whenNotToUse": "Never use BuildKit secret mounts for runtime application secrets (database passwords, JWT signing keys); inject runtime secrets at container start via orchestrator secret volumes or a secrets manager.",
+      "relatedTerms": [
+        {
+          "label": "Build-Time vs. Runtime Configuration: ARG vs. ENV",
+          "href": "#docker-011",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "BuildKit Persistent Package Cache Mounts",
+          "href": "#docker-051",
+          "relation": "Related"
+        },
+        {
+          "label": "Secret Scanning & Push Protection",
+          "href": "git.html#git-093",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 53,
+      "id": "docker-053",
+      "term": "Hard & Soft Memory Limits (--memory, --memory-reservation & OOM Killer Exit 137)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Without explicit memory limits, a single leaky container can consume all host RAM and trigger the host Linux OOM killer to terminate unrelated databases or the Docker daemon itself. Setting --memory enforces a hard ceiling via cgroups, --memory-reservation sets a soft target under contention, and disabling swap (--memory-swap equal to --memory) guarantees deterministic failure instead of catastrophic swap thrashing.",
+      "underTheHood": "In cgroups v2, --memory writes to memory.max (hard limit) and --memory-reservation writes to memory.low (soft protection under host memory pressure). When a container's combined anonymous heap, tmpfs, and kernel memory approaches memory.max, the kernel first reclaims clean page cache; if usage still exceeds memory.max, the cgroup OOM killer sends SIGKILL (signal 9) to the highest oom_score process inside the cgroup, terminating the container with exit code 137 (128 + 9) and setting State.OOMKilled=true in docker inspect.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Enforce a strict 512 MB RAM ceiling with swap disabled\ndocker run -d \\\n  --name billing-worker \\\n  --memory=512m \\\n  --memory-swap=512m \\\n  --memory-reservation=384m \\\n  -e GOMEMLIMIT=430MiB \\\n  -e NODE_OPTIONS=\"--max-old-space-size=384\" \\\n  registry.example.com/billing-worker:1.4.2\n\n# Inspect whether a crashed container was killed by the cgroup OOM killer\ndocker inspect --format '{{.State.ExitCode}} OOMKilled={{.State.OOMKilled}}' billing-worker",
+      "productionUseCase": "Multi-tenant container hosts and Kubernetes clusters set strict memory limits alongside language-runtime soft ceilings (Go's GOMEMLIMIT at ~85% of memory.max, Node.js --max-old-space-size at ~75%, JVM -XX:MaxRAMPercentage) so garbage collectors reclaim memory proactively before hitting Exit 137.",
+      "pitfalls": [
+        "Setting --memory=512m without also setting --memory-swap=512m secretly grants an extra 512 MB of disk swap by default (2x memory), turning memory leaks into severe latency degradation instead of clean OOM restarts.",
+        "Setting --memory below a runtime's default heap assumptions (e.g., Node.js or older JVMs reading host RAM instead of cgroup limits) triggers sudden Exit 137 kills during normal traffic spikes.",
+        "Ignoring Linux page cache vs. RSS confusion: file-heavy containers appear close to 100% memory in naive monitors, even though reclaimable page cache is automatically evicted by the kernel before OOM triggers."
+      ],
+      "whenToUse": "Always configure explicit --memory limits (with swap disabled) on every production container so memory leaks are strictly isolated to the offending service's blast radius.",
+      "whenNotToUse": "Avoid setting overly tight memory limits without headroom for native off-heap buffers, TLS sessions, and GC spikes, and avoid relying on --memory-reservation alone because it is only enforced when the host is already under memory contention.",
+      "relatedTerms": [
+        {
+          "label": "Troubleshooting Container Exit Codes (Exit 137, 143)",
+          "href": "#docker-040",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Control Groups (cgroups v2): Memory, CPU, I/O & PIDs",
+          "href": "#docker-066",
+          "relation": "Next"
+        },
+        {
+          "label": "V8 Heap Sizing (--max-old-space-size) Inside Containers",
+          "href": "nodejs-patterns.html#nodejs-patterns-075",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 54,
+      "id": "docker-054",
+      "term": "CPU Quotas, Shares & Pinning (--cpus, --cpu-shares & CFS Throttling)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "CPU limits prevent a runaway compute loop in one container from starving latency-sensitive neighbors on the same host. However, hard CPU quotas (--cpus) do not slow a CPU down smoothly—they allocate a time slice every 100 ms and freeze all threads in the container for the remainder of the window once the budget is spent, causing tail-latency (p99) spikes known as CFS throttling.",
+      "underTheHood": "In cgroups v2, --cpus=1.5 writes '150000 100000' to cpu.max (150 ms of cumulative CPU time across all threads per 100 ms period), whereas --cpu-shares maps to cpu.weight (a relative priority only enforced when the host CPUs are saturated). If a multi-threaded Go or JVM container spawns 16 threads matching host cores on a 1.5-CPU quota, those threads can burn 150 ms of CPU time in less than 10 ms of wall clock and then sit completely frozen for the remaining 90 ms, incrementing nr_throttled and throttled_usec in cpu.stat.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Cap container to 1.5 cores with higher relative contention weight\ndocker run -d \\\n  --name search-api \\\n  --cpus=1.5 \\\n  --cpu-shares=2048 \\\n  -e GOMAXPROCS=2 \\\n  registry.example.com/search-api:2.1.0\n\n# Inspect live CFS throttling metrics inside the container's cgroup v2\ndocker exec search-api cat /sys/fs/cgroup/cpu.stat\n# Watch for high nr_throttled and throttled_usec values indicating p99 stalls",
+      "productionUseCase": "High-throughput Go, Java, and Rust services align runtime thread pools (GOMAXPROCS via automaxprocs, JVM ActiveProcessorCount) with the container's CPU quota and monitor cpu.stat throttling ratios to eliminate mysterious 50–100 ms p99 latency spikes.",
+      "pitfalls": [
+        "Setting tight --cpus limits on multi-threaded runtimes without capping GOMAXPROCS or worker threads causes severe CFS throttling stalls even when average CPU utilization looks below 40%.",
+        "Confusing --cpu-shares (soft relative weight under contention) with --cpus (hard ceiling) leaves an idle host allowing a container with low shares to burst to 100% of all cores.",
+        "Pinning containers to fixed host cores with --cpuset-cpus without cluster-wide coordination leads to accidental core collisions where two pinned services fight over the same physical CPU while other cores sit idle."
+      ],
+      "whenToUse": "Use --cpu-shares (or Kubernetes CPU requests) to guarantee fair contention scheduling, and apply --cpus hard quotas on noisy batch jobs or multi-tenant workloads while keeping thread pools aligned with the quota.",
+      "whenNotToUse": "Avoid aggressive hard CPU limits on latency-critical microservices in trusted single-tenant clusters where bursty GC pauses benefit from using spare host CPU cycles without triggering 100 ms CFS throttling stalls.",
+      "relatedTerms": [
+        {
+          "label": "Hard & Soft Memory Limits & OOM Killer Exit 137",
+          "href": "#docker-053",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Resource Requests vs. Limits & Right-Sizing Workloads",
+          "href": "#docker-096",
+          "relation": "Next"
+        },
+        {
+          "label": "Container-Aware GOMAXPROCS & Linux CFS CPU Throttling",
+          "href": "golang.html#golang-081",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 55,
+      "id": "docker-055",
+      "term": "Logging Drivers (json-file, local, fluentd) & Log Rotation Prevention",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "By default, Docker uses the json-file logging driver with no size limit and no rotation, appending every line of container stdout/stderr to a JSON file on the host disk forever. A single chatty container stuck in a tight error loop can silently fill 100% of /var/lib/docker, crashing every container on the node. Configuring log rotation (max-size and max-file) or switching to the local or non-blocking fluentd/journald drivers prevents disk exhaustion.",
+      "underTheHood": "The Docker daemon attaches pipes to each container's stdout and stderr via containerd-shim and routes each chunk through the configured logging driver. With json-file, each line is wrapped in a JSON envelope and written synchronously to /var/lib/docker/containers/<id>/<id>-json.log; the local driver instead uses a compact protobuf binary format with automatic compression and default 100 MB rotation (20m x 5). When shipping remotely (fluentd, syslog, awslogs), setting mode=non-blocking inserts a fixed in-memory ring buffer (max-buffer-size) so a slow log collector drops excess logs rather than blocking the application's write(2) calls on stdout.",
+      "exampleLabel": "Compose",
+      "example": "services:\n  checkout-api:\n    image: registry.example.com/checkout-api:3.2.0\n    logging:\n      # Bound disk usage to max 30 MB per container (3 x 10 MB files)\n      driver: \"json-file\"\n      options:\n        max-size: \"10m\"\n        max-file: \"3\"\n        compress: \"true\"\n        # Prevent stdout writes from stalling app if disk/collector lags\n        mode: \"non-blocking\"\n        max-buffer-size: \"4m\"",
+      "productionUseCase": "Production Docker hosts set daemon-wide defaults in /etc/docker/daemon.json (log-driver: local or json-file with max-size: 50m and max-file: 3) while log shippers like Fluent Bit or Vector tail container logs and forward structured JSON to centralized observability backends.",
+      "pitfalls": [
+        "Leaving the default json-file driver unconfigured causes a single noisy container to fill the root filesystem (/var/lib/docker), taking down the Docker daemon and SSH access on the entire VM.",
+        "Configuring a synchronous (blocking) remote logging driver like fluentd or gelf without mode=non-blocking freezes the application process whenever the remote log aggregator restarts or experiences a network partition.",
+        "Writing application logs to internal files like /var/log/app.log instead of stdout/stderr bypasses Docker's logging driver rotation completely, filling the overlay2 writable layer unseen by docker logs."
+      ],
+      "whenToUse": "Always configure max-size, max-file, and compression in /etc/docker/daemon.json (or per-service Compose logging blocks), and prefer the local driver when you do not need raw JSON files for external log tailers.",
+      "whenNotToUse": "Avoid switching to remote push drivers (fluentd, splunk) directly in the Docker daemon when a node-level log collector (Fluent Bit, Promtail, Vector) can tail rotated local JSON files asynchronously with better backpressure and disk buffering.",
+      "relatedTerms": [
+        {
+          "label": "Standard Streams & Viewing Container Output (docker logs)",
+          "href": "#docker-014",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Ephemeral Disk Exhaustion & Node Pressure",
+          "href": "#docker-098",
+          "relation": "Related"
+        },
+        {
+          "label": "Observability Pillars: Structured Logs, Metrics & Tracing",
+          "href": "system-design.html#system-design-055",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 56,
+      "id": "docker-056",
+      "term": "Container Restart Policies (no, on-failure, unless-stopped, always)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Restart policies instruct the Docker daemon how to react when a container's main process exits or when the host machine reboots. Choosing between no (default), on-failure[:max-retries], unless-stopped, and always determines whether transient crashes self-heal automatically and whether manually stopped containers stay stopped after a daemon restart.",
+      "underTheHood": "The Docker daemon tracks each container's exit status and RestartCount, applying an exponential backoff timer starting at 100 ms and doubling on each consecutive failure (capped by daemon limits) to avoid tight crash-loop CPU storms. The backoff counter resets only after the container stays running continuously for at least 10 seconds. Crucially, unless-stopped records a manual docker stop intent in container state so the daemon will not resurrect that container on host reboot, whereas always unconditionally restarts even explicitly stopped containers once dockerd restarts.",
+      "exampleLabel": "Compose",
+      "example": "services:\n  api:\n    image: registry.example.com/api:1.8.0\n    # Restart on crash or host reboot, but respect manual 'docker stop'\n    restart: unless-stopped\n\n  db-migrator:\n    image: registry.example.com/api:1.8.0\n    command: [\"/api\", \"migrate\"]\n    # Retry up to 5 times on non-zero exit, then stop if still failing\n    restart: \"on-failure:5\"",
+      "productionUseCase": "Single-host production Compose deployments use restart: unless-stopped for long-running APIs, reverse proxies, and databases so they survive VM reboots and OOM kills, while using on-failure:5 for one-shot database migration or seed jobs so successful Exit 0 runs do not loop forever.",
+      "pitfalls": [
+        "Setting restart: always on a one-shot migration or batch job causes an infinite execution loop every time the job exits cleanly with code 0.",
+        "Using restart: always during incident maintenance surprises operators when containers they manually stopped with docker stop suddenly come back online after a Docker daemon upgrade or host reboot.",
+        "Relying on restart policies without monitoring RestartCount masks chronic OOM kills or segfaults that silently drop requests every few minutes while docker ps still shows Status: Up."
+      ],
+      "whenToUse": "Use unless-stopped for long-lived services on standalone Docker hosts, on-failure[:max-retries] for retryable batch/migration tasks, and no for interactive or ephemeral CI containers.",
+      "whenNotToUse": "Do not combine Docker restart policies with external process supervisors (like systemd Restart=always wrapping docker run) because conflicting supervisors fight over container lifecycle; in Kubernetes or Swarm, use the orchestrator's native restartPolicy instead.",
+      "relatedTerms": [
+        {
+          "label": "Container Process Lifecycle & Ephemeral Cleanup",
+          "href": "#docker-005",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Troubleshooting Container Exit Codes",
+          "href": "#docker-040",
+          "relation": "Related"
+        },
+        {
+          "label": "Declarative Reconciliation Loops & Rolling Updates",
+          "href": "#docker-094",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 57,
+      "id": "docker-057",
+      "term": "The /var/run/docker.sock Root-Equivalence Hazard & Safer Proxies",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Mounting /var/run/docker.sock into a container grants that container unrestricted API access to the host's Docker daemon. Because anyone who can call the Docker API can spawn a new privileged container mounting the host's root filesystem (/:/host), docker.sock access is 100% equivalent to passwordless root access on the host machine—even if the container runs as a non-root user or mounts the socket read-only.",
+      "underTheHood": "The Docker Engine API listens on the /var/run/docker.sock UNIX domain socket with no per-endpoint RBAC by default. A single POST /containers/create request specifying HostConfig.Binds: [\"/:/host\"] and Privileged: true instructs dockerd (running as host root) to launch a container that can read /host/etc/shadow, plant SSH keys, or modify host systemd units. Mounting the socket with :ro does nothing to prevent this because UNIX domain sockets are bidirectional IPC endpoints—the kernel still permits connect(2) and write(2) HTTP POST commands over a read-only bind mount.",
+      "exampleLabel": "Compose",
+      "example": "services:\n  # Isolate docker.sock inside a tightly filtered read-only proxy\n  docker-socket-proxy:\n    image: tecnativa/docker-socket-proxy:0.3\n    environment:\n      CONTAINERS: 1\n      EVENTS: 1\n      POST: 0          # Block all mutating API calls (create/exec/start)\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock:ro\n    networks: [proxy-internal]\n\n  traefik:\n    image: traefik:v3.2\n    # Traefik talks to the filtered TCP proxy instead of raw docker.sock\n    command: [\"--providers.docker.endpoint=tcp://docker-socket-proxy:2375\"]\n    networks: [proxy-internal]",
+      "productionUseCase": "Reverse proxies (Traefik, Caddy), monitoring agents (cAdvisor, Datadog), and CI dashboards that only need to list containers or watch Docker events connect through a read-only docker-socket-proxy (with POST=0) on an internal network instead of directly mounting /var/run/docker.sock into internet-facing containers.",
+      "pitfalls": [
+        "Mounting /var/run/docker.sock:/var/run/docker.sock:ro gives a false sense of security because :ro only blocks unlinking the socket file, not sending mutating HTTP POST requests over the socket.",
+        "Exposing a reverse proxy like Traefik directly to internet traffic while mounting /var/run/docker.sock turns any proxy RCE vulnerability into immediate full host compromise.",
+        "Exposing the socket proxy on a public host port (-p 2375:2375) instead of an isolated internal Docker network hands unauthenticated host root to the entire network."
+      ],
+      "whenToUse": "Use a filtered docker-socket-proxy with POST=0 (or rootless Docker / dedicated BuildKit daemons) whenever a service genuinely needs to inspect container metadata or events on a Docker host.",
+      "whenNotToUse": "Never mount /var/run/docker.sock into untrusted, internet-facing, or multi-tenant CI build containers; use rootless BuildKit, Kaniko, or ephemeral VM-isolated runners instead.",
+      "relatedTerms": [
+        {
+          "label": "Docker Architecture Overview (CLI, dockerd, containerd, runc)",
+          "href": "#docker-003",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "User Namespaces & Rootless Docker Execution",
+          "href": "#docker-065",
+          "relation": "Next"
+        },
+        {
+          "label": "CI Container Builds: DinD vs. DooD vs. Kaniko/BuildKit",
+          "href": "#docker-088",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 58,
+      "id": "docker-058",
+      "term": "Packaging Static Go vs. Dynamic Node.js Runtime Images",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Packaging a compiled language like Go versus an interpreted/JIT runtime like Node.js follows fundamentally different container architectures. A static Go binary (CGO_ENABLED=0) bundles its runtime, scheduler, and standard library into a single ELF executable that runs in a 2–15 MB Distroless or scratch image, whereas Node.js requires shipping the V8/libuv binary, glibc/libstdc++, and a pruned production node_modules tree in a 120–200 MB slim or distroless-nodejs image.",
+      "underTheHood": "With CGO_ENABLED=0, the Go toolchain compiles pure-Go implementations of DNS resolution (netgo) and user lookups (osusergo) directly into the static ELF binary, removing all dynamic shared library (PT_INTERP) dependencies. By contrast, Node.js dynamically links glibc and libstdc++ and resolves hundreds or thousands of small files from node_modules at startup; therefore, Node.js Dockerfiles must separate TypeScript compilation and devDependencies in a builder stage, copy only dist/ plus pruned production node_modules, and tune NODE_ENV=production and --max-old-space-size for container cgroups.",
+      "exampleLabel": "Dockerfile",
+      "example": "# syntax=docker/dockerfile:1.10\n# Production multi-stage Dockerfile for a TypeScript Node.js service\nFROM node:22-bookworm-slim AS deps\nWORKDIR /app\nCOPY package.json package-lock.json ./\nRUN --mount=type=cache,target=/root/.npm npm ci\n\nFROM deps AS builder\nCOPY tsconfig.json ./\nCOPY src ./src\nRUN npm run build && npm prune --omit=dev\n\nFROM gcr.io/distroless/nodejs22-debian12:nonroot AS runtime\nWORKDIR /app\nENV NODE_ENV=production\nCOPY --from=builder --chown=root:root /app/node_modules ./node_modules\nCOPY --from=builder --chown=root:root /app/dist ./dist\nEXPOSE 8080\nCMD [\"dist/server.js\"]",
+      "productionUseCase": "Polyglot engineering teams maintain standardized golden Dockerfile templates per language—producing ~15 MB scratch/distroless Go services for edge proxies and high-throughput APIs, and ~140 MB distroless-nodejs or bookworm-slim images with pruned dependencies for BFF and web services.",
+      "pitfalls": [
+        "Leaving devDependencies (TypeScript, ESLint, Jest, Webpack) in Node.js production images bloats image size by 300+ MB and introduces dozens of irrelevant CVEs into vulnerability scans.",
+        "Building a Go binary without CGO_ENABLED=0 on a Debian builder and copying it to scratch or Alpine causes immediate startup crashes because the binary dynamically links /lib64/ld-linux-x86-64.so.2.",
+        "Running npm start instead of invoking node directly in CMD breaks SIGTERM forwarding and adds an unnecessary 50 MB npm parent process inside every Node.js replica."
+      ],
+      "whenToUse": "Use static CGO_ENABLED=0 + Distroless/scratch for Go services without C library dependencies, and multi-stage npm prune --omit=dev + distroless/nodejs or bookworm-slim for Node.js services.",
+      "whenNotToUse": "Do not force CGO_ENABLED=0 if your Go service genuinely requires C libraries (such as SQLite via mattn/go-sqlite3 or OpenCV); instead use gcr.io/distroless/cc-debian12 which includes glibc and libgcc.",
+      "relatedTerms": [
+        {
+          "label": "Minimal Base Images Compared: Debian-Slim vs. Alpine vs. Distroless vs. Scratch",
+          "href": "#docker-042",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Static Binaries (CGO_ENABLED=0) & Distroless Packaging",
+          "href": "golang.html#golang-082",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "V8 Heap Sizing (--max-old-space-size) Inside Containers",
+          "href": "nodejs-patterns.html#nodejs-patterns-075",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 59,
+      "id": "docker-059",
+      "term": "Database & Stateful Containers: Data Integrity, fsync & Backup Patterns",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Running PostgreSQL, MySQL, or Redis in a container is completely viable in development and self-managed infrastructure, provided data never touches the ephemeral overlay2 layer and shutdowns never corrupt uncommitted pages. Stateful containers require dedicated named volumes (or host block volumes) backed by real POSIX filesystems, sufficient /dev/shm shared memory, generous stop_grace_period timeouts for checkpoint flushing, and logical or WAL-archived backups rather than naive file copies.",
+      "underTheHood": "OverlayFS incurs copy_up overhead and does not provide the same predictable direct-I/O and fsync() durability guarantees as a native ext4/XFS mount, so database data directories (PGDATA) must always live on a mounted volume bypassing overlay2. Furthermore, PostgreSQL relies on POSIX shared memory (/dev/shm) for parallel query workers, yet Docker defaults /dev/shm to just 64 MB—causing 'could not resize shared memory segment' crashes under heavy analytical queries unless shm_size is raised. During shutdown, sending SIGINT or SIGTERM lets Postgres flush dirty buffers and write a clean WAL checkpoint; a premature SIGKILL forces crash recovery and risks data loss if the storage layer lied about fsync.",
+      "exampleLabel": "Compose",
+      "example": "services:\n  postgres:\n    image: postgres:16.4-bookworm\n    shm_size: 256mb                 # Raise /dev/shm above Docker's 64 MB default\n    stop_grace_period: 60s          # Allow clean WAL checkpoint before SIGKILL\n    restart: unless-stopped\n    environment:\n      POSTGRES_PASSWORD_FILE: /run/secrets/db_password\n    volumes:\n      - pgdata:/var/lib/postgresql/data\n    healthcheck:\n      test: [\"CMD-SHELL\", \"pg_isready -U postgres\"]\n      interval: 10s\n      timeout: 3s\n      retries: 5\n\nvolumes:\n  pgdata:",
+      "productionUseCase": "Teams running containerized PostgreSQL in staging, CI, or self-hosted production pair named volumes with continuous WAL archiving (pgBackRest or WAL-G to S3) and scheduled logical pg_dump verification jobs to guarantee point-in-time recovery.",
+      "pitfalls": [
+        "Backing up a running database by running tar on the host volume directory copies torn pages and mismatched WAL files, producing a silently corrupted backup that fails to start on restore.",
+        "Leaving stop_grace_period at Docker's 10-second default causes docker stop to SIGKILL a busy database mid-checkpoint, extending startup recovery times or corrupting non-ACID stores.",
+        "Binding a database volume to a network filesystem (NFS/SMB) or macOS/Windows host bind mount breaks POSIX file locking and fsync semantics, leading to database corruption."
+      ],
+      "whenToUse": "Use containerized databases with named volumes, raised shm_size, extended stop_grace_period, and proper pg_dump/WAL-G backup tooling for local dev, CI, and self-managed single-node or operator-managed clusters.",
+      "whenNotToUse": "Avoid hand-rolling raw Docker Compose databases for mission-critical HA production workloads when managed cloud databases (RDS, Cloud SQL) or dedicated Kubernetes operators (CloudNativePG) can automate failover, patching, and backups.",
+      "relatedTerms": [
+        {
+          "label": "Named Volumes (Docker-Managed Persistent Storage)",
+          "href": "#docker-024",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "OverlayFS / overlay2 Internals",
+          "href": "#docker-067",
+          "relation": "Related"
+        },
+        {
+          "label": "Write-Ahead Log (WAL) & Crash Recovery Mechanics",
+          "href": "system-design.html#system-design-061",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 60,
+      "id": "docker-060",
+      "term": "Production Dockerfile Linting (Hadolint) & Image Layer Auditing (dive)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Even experienced engineers accidentally ship bloated layers, unpinned base tags, or subtly broken shell pipes inside Dockerfiles. Hadolint acts as a static linter (combining Dockerfile best-practice rules with ShellCheck for every RUN command) before you even build, while dive inspects the built OCI image layer-by-layer to expose wasted bytes, duplicated files, and layer efficiency scores.",
+      "underTheHood": "Hadolint parses the Dockerfile into an Abstract Syntax Tree (AST), evaluates rule IDs (such as DL3006 for unpinned tags, DL3008 for unpinned apt versions, DL3025 for shell-form CMD, and DL4006 for missing pipefail), and feeds every RUN shell snippet through ShellCheck's static analyzer. Dive unpacks the image's OCI manifest and layer tarballs from the Docker daemon or registry, reconstructs the OverlayFS file tree diff per layer, and flags files that were created in one layer and deleted or overwritten in a later layer as wasted space.",
+      "exampleLabel": "Docker CLI",
+      "example": "# 1. Lint Dockerfile statically with Hadolint (runs ShellCheck on RUN lines)\ndocker run --rm -i hadolint/hadolint:v2.12.0 < Dockerfile\n\n# 2. Audit built image layers interactively or enforce CI efficiency gates\ndocker run --rm \\\n  -v /var/run/docker.sock:/var/run/docker.sock \\\n  -e CI=true \\\n  wagoodman/dive:v0.12.0 \\\n  registry.example.com/payments-api:sha-9f3a1c \\\n  --lowestEfficiency=0.95 \\\n  --highestWastedBytes=10MB",
+      "productionUseCase": "Platform teams wire Hadolint into pre-commit Git hooks and pull-request CI checks to block unpinned base images and missing pipefail flags automatically, while running dive in CI with --lowestEfficiency=0.95 to catch accidental cache bloat or chown layer duplication before images reach production.",
+      "pitfalls": [
+        "Ignoring ShellCheck DL4006 (missing SHELL [\"/bin/bash\", \"-o\", \"pipefail\", \"-c\"]) allows a failing curl or build command on the left side of a pipe (curl ... | tar -xz) to succeed silently with exit code 0.",
+        "Running chown -R appuser:appuser /app in a separate RUN instruction after COPY duplicates every single file into a new overlay2 layer; dive immediately reveals this 2x image bloat, which is fixed by COPY --chown.",
+        "Suppressing all Hadolint warnings globally instead of using scoped inline # hadolint ignore=DL3008 directives disables valuable security and reproducibility checks across the entire file."
+      ],
+      "whenToUse": "Run Hadolint on every Dockerfile change in pre-commit and CI, and run dive whenever optimizing image size, investigating unexpected registry bloat, or establishing golden base-image templates.",
+      "whenNotToUse": "Do not treat Hadolint or dive as substitutes for runtime vulnerability scanning (Trivy/Grype) or SBOM/provenance verification; they catch Dockerfile hygiene and layer waste, not known CVEs inside compiled dependencies.",
+      "relatedTerms": [
+        {
+          "label": "Image Layers, Immutability & Copy-on-Write (CoW)",
+          "href": "#docker-021",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Automated Image Vulnerability Scanning (Trivy, Grype & Docker Scout)",
+          "href": "#docker-083",
+          "relation": "Next"
+        },
+        {
+          "label": "Client-Side Git Hooks (pre-commit, commit-msg, pre-push)",
+          "href": "git.html#git-053",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
