@@ -2942,6 +2942,366 @@ window.GLOSSARY_TRACKS["nodejs-patterns"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 81,
+      "id": "nodejs-patterns-081",
+      "term": "Multi-Process Scaling (node:cluster vs. Container Orchestrator Replicas)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "A single Node.js process runs JavaScript on one CPU core, so horizontal scaling across cores requires multiple OS processes. You can either fork worker processes inside one host using node:cluster (or PM2) or run one single-process Node.js container per CPU slice and let Kubernetes or ECS replicate pods across nodes. In modern containerized fleets, one process per container is the default because it aligns process crashes, memory limits, and health probes directly with the orchestrator's control loop.",
+      "underTheHood": "The node:cluster module spawns child processes via child_process.fork(), giving each worker its own V8 isolate, heap, and libuv event loop. On Linux, the primary process binds the listening TCP socket and distributes incoming connections to workers in round-robin order over Unix domain sockets via SCM_RIGHTS file-descriptor passing (controlled by cluster.schedulingPolicy). When running inside containers with cgroup v2 CPU quotas, spawning os.availableParallelism() workers inside a 1-vCPU container causes severe CFS throttling and multiplies baseline V8 heap overhead (~40-60 MB per worker). Container orchestrators avoid an in-container primary single point of failure by placing one PID 1 Node.js process per container and distributing L4/L7 traffic across pod endpoints via kube-proxy, Envoy, or ALB target groups.",
+      "exampleLabel": "Node.js",
+      "example": "import cluster from 'node:cluster';\nimport http from 'node:http';\nimport { availableParallelism } from 'node:os';\n\n// Prefer 1 process per container in Kubernetes; use cluster only on bare-metal/VMs\nconst workers = Number(process.env.WEB_CONCURRENCY) || availableParallelism();\n\nif (cluster.isPrimary && workers > 1) {\n  for (let i = 0; i < workers; i += 1) cluster.fork();\n  cluster.on('exit', (worker, code, signal) => {\n    console.error({ pid: worker.process.pid, code, signal }, 'worker exited, respawning');\n    if (!worker.exitedAfterDisconnect) cluster.fork();\n  });\n} else {\n  http.createServer((req, res) => {\n    res.end(JSON.stringify({ pid: process.pid, ok: true }));\n  }).listen(Number(process.env.PORT) || 3000);\n}",
+      "productionUseCase": "A SaaS analytics API running on 4-vCPU Kubernetes nodes initially ran PM2 cluster mode with 4 workers per pod and 1 GiB memory limits. Under GC spikes, all four V8 heaps expanded concurrently and triggered Linux OOMKilled (Exit 137) across the entire pod, dropping four cores of capacity at once. Migrating to single-process Node.js containers sized at 1 vCPU and 512 MiB with Kubernetes HPA eliminated blast-radius amplification, simplified Prometheus per-pod scraping, and improved p99 latency by 28%.",
+      "pitfalls": [
+        "Calling os.cpus().length inside a Docker container reports the host's physical core count rather than the cgroup CPU quota, causing node:cluster to spawn 64 workers inside a 2-vCPU container and thrash memory and CPU.",
+        "Using node:cluster or PM2 inside Kubernetes hides worker crashes from the orchestrator's restart counter and CrashLoopBackOff alerting, masking fatal startup bugs behind silent internal respawns.",
+        "Storing WebSocket rooms, rate-limit counters, or cron locks in worker memory causes inconsistent state because each clustered worker owns an isolated V8 heap with no shared JS memory."
+      ],
+      "whenToUse": "Run one Node.js process per container with orchestrator replicas in Kubernetes, ECS, or Cloud Run. Use node:cluster (with explicit WEB_CONCURRENCY) only on dedicated VMs or bare-metal hosts lacking a container orchestrator.",
+      "whenNotToUse": "Do not combine PM2/node:cluster with Kubernetes pods unless you have measured extreme sidecar overhead (such as heavy Envoy/Datadog agents) where packing 2-4 workers per pod is explicitly benchmarked against cgroup limits.",
+      "relatedTerms": [
+        {
+          "label": "Graceful Shutdown Pattern",
+          "href": "#nodejs-patterns-058",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Stateless Services & Externalized Session Store",
+          "href": "#nodejs-patterns-082",
+          "relation": "Next"
+        },
+        {
+          "label": "CPU Quotas, Shares & CFS Throttling",
+          "href": "docker.html#docker-055",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 82,
+      "id": "nodejs-patterns-082",
+      "term": "Stateless Services & Externalized Session Store Pattern",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "A stateless Node.js service treats every worker process as completely disposable: no user session, shopping cart, or workflow cursor lives in V8 heap memory between requests. By externalizing ephemeral state to a shared, low-latency store like Redis or PostgreSQL, any replica behind a load balancer can serve any request. This unlocks zero-downtime rolling deploys, instant autoscaling, and painless node replacement without sticky-session routing.",
+      "underTheHood": "When a client authenticates, the Node.js API generates a cryptographically random opaque session ID (e.g., 32 bytes from crypto.randomBytes) and stores the serialized session payload in Redis with an atomic SET key value EX ttl command. The browser receives only an HttpOnly, Secure, SameSite=Lax cookie containing the opaque ID (or a signed wrapper), keeping session revocation immediate via DEL. On each request, middleware hydrates req.session from Redis over a persistent keep-alive TCP connection, optionally refreshing the sliding TTL with EXPIRE or GETEX. Because no mutable user state is pinned to process memory, load balancers can route traffic with least-connections or EWMA rather than brittle IP/cookie stickiness.",
+      "exampleLabel": "Node.js",
+      "example": "import crypto from 'node:crypto';\nimport Redis from 'ioredis';\n\nconst redis = new Redis(process.env.REDIS_URL, { maxRetriesPerRequest: 2 });\nconst SESSION_TTL_SEC = 3600;\n\nexport async function createSession(userId, roles) {\n  const sid = crypto.randomBytes(32).toString('base64url');\n  const payload = JSON.stringify({ userId, roles, createdAt: Date.now() });\n  // Atomic write with server-side expiration prevents orphaned session keys\n  await redis.set(`sess:${sid}`, payload, 'EX', SESSION_TTL_SEC);\n  return sid;\n}\n\nexport async function loadSession(sid) {\n  // GETEX atomically reads and slides the session TTL in a single round-trip\n  const raw = await redis.call('GETEX', `sess:${sid}`, 'EX', SESSION_TTL_SEC);\n  return raw ? JSON.parse(raw) : null;\n}",
+      "productionUseCase": "An e-commerce checkout platform initially used express-session with in-memory MemoryStore behind an AWS ALB with sticky sessions. Every blue/green deploy or spot-instance termination logged out thousands of shoppers mid-checkout and skewed traffic onto older pods. Externalizing sessions into a Redis Cluster with opaque cookies and sliding GETEX TTLs enabled safe 15-second rolling deploys and cut tail latency variance by removing uneven sticky-session hot spots.",
+      "pitfalls": [
+        "Using stateless JWTs without a server-side revocation list makes immediate logout, stolen-token invalidation, or role-downgrade enforcement impossible until the token naturally expires.",
+        "Writing huge nested user profiles into the session object bloats Redis memory and forces expensive JSON.parse/JSON.stringify work on every single HTTP request, saturating the Node.js event loop.",
+        "Performing read-modify-write session updates across concurrent browser tabs (e.g., parallel XHR requests) causes lost updates unless mutations use Redis HSET fields or optimistic WATCH/MULTI versioning."
+      ],
+      "whenToUse": "Apply to every horizontally scaled Node.js HTTP API, BFF, and WebSocket gateway where pods are ephemeral, autoscaled, or deployed continuously without draining user sessions.",
+      "whenNotToUse": "Avoid forcing externalized state for strictly local, reconstructible read-only caches (like compiled JSON schemas or static config snapshots) where in-process memory avoids unnecessary network hops.",
+      "relatedTerms": [
+        {
+          "label": "Multi-Process Scaling",
+          "href": "#nodejs-patterns-081",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Stateless vs. Stateful Service Architecture",
+          "href": "system-design.html#system-design-008",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Cache-Aside & Stampede Locking in Node.js",
+          "href": "#nodejs-patterns-096",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 83,
+      "id": "nodejs-patterns-083",
+      "term": "Background Job Queues & Competing Consumers (BullMQ / Redis)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "HTTP request handlers should return fast and never block clients on slow I/O like PDF rendering, webhook delivery, or video transcoding. Background job queues decouple producers (API pods) from competing consumers (worker pods) through a durable broker like Redis with BullMQ. Multiple workers pull jobs concurrently from the same queue, scaling throughput linearly while absorbing traffic bursts without dropping requests.",
+      "underTheHood": "BullMQ orchestrates job state transitions (waiting, active, completed, failed, delayed) using atomic Redis Lua scripts so no two competing consumers can claim the same job simultaneously. When a Worker claims a job via BRPOPLPUSH-style Lua transitions, it acquires a lease lock key (lockDuration, default 30s) and periodically renews it via a heartbeat timer while processing. If a worker crashes or its event loop stalls longer than lockDuration, BullMQ's stalled-job checker reclaims the orphaned job and re-enqueues it up to maxStalledCount times. Setting per-worker concurrency lets one Node.js worker process multiple I/O-bound jobs concurrently while bounding memory and downstream connection pressure.",
+      "exampleLabel": "Node.js",
+      "example": "import { Queue, Worker } from 'bullmq';\nimport IORedis from 'ioredis';\n\nconst connection = new IORedis(process.env.REDIS_URL, { maxRetriesPerRequest: null });\nexport const invoiceQueue = new Queue('invoices', { connection });\n\n// Producer enqueues durable work with automatic retry policy\nawait invoiceQueue.add('render-pdf', { orderId: 'ord_991' }, {\n  attempts: 5,\n  backoff: { type: 'exponential', delay: 2000 },\n  removeOnComplete: { age: 3600, count: 1000 }\n});\n\n// Competing consumer worker with bounded concurrency and graceful shutdown\nconst worker = new Worker('invoices', async (job) => {\n  await generateAndUploadInvoice(job.data.orderId);\n}, { connection, concurrency: 8, lockDuration: 60_000 });\n\nprocess.on('SIGTERM', async () => { await worker.close(); process.exit(0); });",
+      "productionUseCase": "A B2B billing platform moved monthly invoice generation and Stripe email dispatch out of Express API routes into a BullMQ worker fleet backed by Redis with AOF persistence. On the 1st of each month, 400,000 invoice jobs spiked the queue while API p99 response time stayed flat at 45 ms. Kubernetes KEDA scaled worker pods from 4 to 40 based on BullMQ waiting-queue depth and scaled back down once the backlog drained.",
+      "pitfalls": [
+        "Forgetting removeOnComplete and removeOnFail causes Redis memory to grow unbounded until Redis hits maxmemory and evicts active queue metadata, corrupting BullMQ state.",
+        "Running CPU-heavy work directly inside a BullMQ processor blocks the event loop, preventing BullMQ's lock-renewal timer from firing and causing the job to be marked stalled and executed twice.",
+        "Configuring Redis with an LRU/LFU eviction policy instead of noeviction silently deletes BullMQ Lua state keys under memory pressure, causing phantom stuck jobs."
+      ],
+      "whenToUse": "Use BullMQ and competing consumers for asynchronous task execution, webhook fan-out, email/notification dispatch, report generation, and burst-smoothing where jobs need retries, concurrency caps, and visibility.",
+      "whenNotToUse": "Do not use Redis-backed BullMQ as a long-term event log requiring replay across multiple independent consumer groups or strict petabyte-scale durability; use Kafka or Pulsar instead.",
+      "relatedTerms": [
+        {
+          "label": "Message Queues vs. Append-Only Event Logs",
+          "href": "system-design.html#system-design-041",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Scheduled, Delayed & Priority Job Worker Patterns",
+          "href": "#nodejs-patterns-084",
+          "relation": "Next"
+        },
+        {
+          "label": "Dead-Letter Queues & Poison-Pill Isolation",
+          "href": "#nodejs-patterns-086",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 84,
+      "id": "nodejs-patterns-084",
+      "term": "Scheduled, Delayed & Priority Job Worker Patterns",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Real backends rarely treat all background work as plain FIFO: password-reset emails must jump ahead of bulk marketing digests, abandoned-cart reminders must fire 30 minutes later, and billing reconciliations must run nightly without double-firing across 10 replicas. Delayed, scheduled, and priority queues encode time and urgency directly into the broker so workers stay stateless and coordinated.",
+      "underTheHood": "In BullMQ, delayed jobs are stored in a Redis Sorted Set (ZSET) scored by their target Unix timestamp in milliseconds, while priority jobs are stored in a separate prioritized ZSET scored by priority rank and sequence counter. A Lua script promotes due delayed jobs into the active wait list via ZRANGEBYSCORE without requiring a centralized polling daemon, using a single shared Redis clock for coordination. Job Schedulers (upsertJobScheduler) persist a deterministic cron or interval definition in Redis so multiple Node.js replicas can call upsert on boot idempotently and exactly one job instance is enqueued per cron tick. For strict priority isolation, high-priority and low-priority work often use separate queues to prevent low-priority concurrency slots from starving urgent tasks.",
+      "exampleLabel": "Node.js",
+      "example": "import { Queue } from 'bullmq';\n\nconst notifyQueue = new Queue('notifications', { connection });\n\n// 1. Idempotent distributed cron schedule (safe to call from every pod on startup)\nawait notifyQueue.upsertJobScheduler('daily-digest', {\n  pattern: '0 8 * * *',\n  tz: 'UTC'\n}, { name: 'send-digest', data: { tier: 'standard' } });\n\n// 2. Delayed job firing 30 minutes later with deterministic jobId for cancellation\nawait notifyQueue.add('cart-reminder', { cartId: 'c_42' }, {\n  delay: 30 * 60 * 1000,\n  jobId: 'cart-reminder:c_42'\n});\n\n// 3. Urgent priority job (lower integer = higher priority in BullMQ)\nawait notifyQueue.add('otp-code', { userId: 'u_7' }, { priority: 1 });",
+      "productionUseCase": "A fintech alerting service previously ran node-cron inside every API container, causing duplicate compliance reports whenever pods scaled above one replica. Replacing local timers with BullMQ job schedulers and separate critical vs. bulk queues guaranteed single-fire cron execution across 18 replicas while keeping 2FA SMS latency under 400 ms even when 500,000 monthly statement notifications were queued.",
+      "pitfalls": [
+        "Using in-process node-cron or setInterval in horizontally scaled pods triggers N duplicate executions on every tick unless guarded by a distributed scheduler or database lease.",
+        "Placing huge volumes of low-priority jobs and urgent jobs into a single priority queue can still starve urgent jobs when all worker concurrency slots are occupied by long-running low-priority tasks.",
+        "Relying on wall-clock cron expressions across DST transitions without specifying an explicit IANA timezone (e.g., UTC) causes missed or duplicated billing runs twice a year."
+      ],
+      "whenToUse": "Use broker-backed delayed jobs for workflow timers, trial expirations, and debounced follow-ups; use distributed job schedulers for recurring tasks; use priority queues or dedicated queue lanes when SLAs differ across job classes.",
+      "whenNotToUse": "Avoid stuffing millions of far-future timers (e.g., 1-year renewal reminders) into Redis memory; persist long-horizon schedules in a relational database and sweep due rows into the queue hourly.",
+      "relatedTerms": [
+        {
+          "label": "Background Job Queues & Competing Consumers",
+          "href": "#nodejs-patterns-083",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Bulkhead Isolation Pattern",
+          "href": "#nodejs-patterns-090",
+          "relation": "Related"
+        },
+        {
+          "label": "Backpressure, Bounded Queues & Load Shedding",
+          "href": "system-design.html#system-design-046",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 85,
+      "id": "nodejs-patterns-085",
+      "term": "Publish/Subscribe Domain Events Across Processes",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Node.js's built-in EventEmitter only notifies listeners inside the same V8 process, so scaling across replicas breaks in-process event wiring. Cross-process Publish/Subscribe decouples event producers from downstream consumers via a network broker: the Order service publishes OrderPaid once, and Inventory, Analytics, and Notification services each subscribe independently without the publisher knowing they exist.",
+      "underTheHood": "Pub/Sub brokers fall into two operational classes with very different durability semantics. Ephemeral pub/sub (like Redis PUBLISH/SUBSCRIBE) pushes frames over dedicated TCP connections to currently connected subscribers and drops messages if a subscriber is restarting or disconnected; it is ideal for live cache invalidation or Socket.IO fan-out. Durable pub/sub (Redis Streams with Consumer Groups, RabbitMQ topic exchanges, or Kafka topics) appends events to persisted logs or per-consumer queues, tracking acknowledgments (XACK / offset commits) so offline services catch up upon recovery. In Node.js, subscribers must enforce schema versioning (e.g., eventVersion, eventId) and avoid unbounded in-memory listener buffers when broker push rates exceed downstream DB throughput.",
+      "exampleLabel": "Node.js",
+      "example": "import Redis from 'ioredis';\n\nconst stream = 'events:orders';\nconst redis = new Redis(process.env.REDIS_URL);\n\n// Publisher appends durable domain event to Redis Stream (capped to bound RAM)\nexport async function publishOrderPaid(order) {\n  return redis.xadd(stream, 'MAXLEN', '~', 100_000, '*',\n    'type', 'order.paid', 'eventId', order.eventId, 'payload', JSON.stringify(order));\n}\n\n// Durable consumer group loop with explicit acknowledgment\nexport async function consumeOrders(group, consumer, handler) {\n  await redis.xgroup('CREATE', stream, group, '$', 'MKSTREAM').catch(() => {});\n  while (true) {\n    const res = await redis.xreadgroup('GROUP', group, consumer, 'COUNT', 10, 'BLOCK', 5000, 'STREAMS', stream, '>');\n    if (!res) continue;\n    for (const [id, fields] of res[0][1]) {\n      await handler(id, fields);\n      await redis.xack(stream, group, id);\n    }\n  }\n}",
+      "productionUseCase": "A real-time collaboration platform initially used raw Redis Pub/Sub to propagate workspace permission changes across 25 Node.js API pods and a billing worker. During a 10-second rolling restart of the billing worker, permission upgrade events were silently dropped, causing paying customers to remain throttled. Moving billing events to Redis Streams consumer groups while keeping ephemeral Pub/Sub strictly for WebSocket cursor broadcasts eliminated silent event loss.",
+      "pitfalls": [
+        "Using fire-and-forget Redis PUBLISH/SUBSCRIBE for critical business workflows loses events permanently whenever a consumer pod is restarting, deploying, or transiently disconnected.",
+        "Reusing a single ioredis client for both SUBSCRIBE mode and regular commands throws an error because Redis puts subscribed TCP connections into a restricted pub/sub protocol state.",
+        "Publishing events directly after a DB commit without an outbox creates dual-write anomalies where the DB commits but the process crashes before the broker publish completes."
+      ],
+      "whenToUse": "Use ephemeral Pub/Sub for real-time fan-out like WebSocket chat, live presence, and best-effort cache invalidation. Use durable Streams, RabbitMQ topics, or Kafka for business domain events that require guaranteed delivery and replay.",
+      "whenNotToUse": "Do not introduce distributed Pub/Sub inside a single modular monolith where an in-process transactional outbox or direct service call satisfies reliability and team-boundary requirements with far lower operational complexity.",
+      "relatedTerms": [
+        {
+          "label": "Observer Pattern with EventEmitter",
+          "href": "#nodejs-patterns-031",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Transactional Outbox Pattern",
+          "href": "#nodejs-patterns-093",
+          "relation": "Next"
+        },
+        {
+          "label": "Delivery Semantics: At-Most-Once, At-Least-Once & Effectively-Once",
+          "href": "system-design.html#system-design-042",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 86,
+      "id": "nodejs-patterns-086",
+      "term": "Dead-Letter Queues (DLQ) & Poison-Pill Message Isolation",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "A poison-pill message is a malformed, schema-incompatible, or unprocessable payload that crashes or fails every consumer that touches it. Without isolation, infinite retries pin worker concurrency slots or block an entire queue partition in a tight failure loop. A Dead-Letter Queue (DLQ) quarantines messages after a bounded retry budget is exhausted, preserving the payload and failure diagnostics for offline inspection and controlled replay.",
+      "underTheHood": "When a Node.js consumer fails to process a message, it distinguishes permanent validation/deserialization errors (such as missing required fields or invalid JSON) from transient infrastructure errors (such as ETIMEDOUT or 503). Permanent errors should fail fast without wasting retries (e.g., throwing BullMQ's UnrecoverableError), while transient errors increment an attempt counter with exponential backoff. Once attempts >= maxAttempts, the broker or consumer moves the message envelope—including original payload, stack trace, error code, queue name, and traceId—into a dedicated DLQ topic, Redis list, or database table, then acknowledges the primary queue so healthy traffic proceeds unimpeded.",
+      "exampleLabel": "Node.js",
+      "example": "import { Worker, Queue, UnrecoverableError } from 'bullmq';\n\nconst dlq = new Queue('webhooks-dlq', { connection });\n\nconst worker = new Worker('webhooks', async (job) => {\n  if (!job.data?.eventId || typeof job.data.amount !== 'number') {\n    // Fail fast: retrying a schema violation wastes compute and delays healthy jobs\n    throw new UnrecoverableError('Invalid webhook payload schema');\n  }\n  await dispatchWebhook(job.data);\n}, { connection, concurrency: 10 });\n\nworker.on('failed', async (job, err) => {\n  if (!job) return;\n  const exhausted = job.attemptsMade >= (job.opts.attempts ?? 1);\n  if (exhausted || err instanceof UnrecoverableError) {\n    await dlq.add('dead-letter', { originalId: job.id, data: job.data, error: err.message });\n  }\n});",
+      "productionUseCase": "A logistics platform ingested partner shipment webhooks into a single consumer group; one partner began sending null GPS coordinates that threw a TypeError in the parser. Because the consumer nacked and re-queued indefinitely without a DLQ, 12 worker pods spent 100% CPU re-processing the same 40 poison pills while 80,000 valid tracking updates backed up. Adding UnrecoverableError classification, a 5-attempt cap, a PostgreSQL-backed DLQ with Slack alerts, and a CLI replay tool reduced incident recovery from hours to minutes.",
+      "pitfalls": [
+        "Treating a DLQ as a write-only graveyard without depth alerts, retention policies, or a tested replay script leads to silent data loss discovered weeks later by customers.",
+        "Replaying thousands of DLQ messages back into the primary queue all at once can overwhelm downstream databases or re-trigger the exact outage that populated the DLQ.",
+        "Failing to capture the error stack, consumer software version, and original enqueue timestamp alongside the DLQ payload makes root-cause forensics nearly impossible."
+      ],
+      "whenToUse": "Always pair every asynchronous queue, Kafka consumer, or webhook processor with a bounded retry policy, permanent-vs-transient error classification, a DLQ, and an operational replay mechanism.",
+      "whenNotToUse": "Do not route ephemeral, time-expired telemetry (such as 1-second IoT heartbeats or stale cache-invalidation hints) to a DLQ where replaying old messages would corrupt current state; drop and log metrics instead.",
+      "relatedTerms": [
+        {
+          "label": "Background Job Queues & Competing Consumers",
+          "href": "#nodejs-patterns-083",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Dead-Letter Queues, Retry Topics & Poison-Pill Handling",
+          "href": "system-design.html#system-design-044",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Retry Pattern with Exponential Backoff & Full Jitter",
+          "href": "#nodejs-patterns-088",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 87,
+      "id": "nodejs-patterns-087",
+      "term": "Idempotent API & Consumer Pattern (Idempotency Keys & Atomic Upserts)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "In distributed systems, networks drop responses after the server has already committed a mutation, forcing clients and message brokers to retry under at-least-once delivery. An idempotent endpoint or consumer guarantees that executing the same logical operation once or ten times yields the exact same final state and response—preventing double charges, duplicate orders, and corrupted balances.",
+      "underTheHood": "For HTTP mutations (POST /charges), the client supplies a unique Idempotency-Key header (such as a UUIDv4) persisted in a database table with a UNIQUE constraint on (tenant_id, idempotency_key). Inside the same ACID transaction that applies the business write, the server inserts the key with status IN_PROGRESS (or uses INSERT ... ON CONFLICT DO NOTHING) to serialize concurrent duplicate requests. Once committed, the server stores the serialized HTTP status and response body alongside a SHA-256 request-payload fingerprint; subsequent retries with the same key return the cached response immediately, while retries with a different payload hash fail with 422 Unprocessable Entity. For queue consumers, atomic database upserts (ON CONFLICT DO NOTHING) or a processed_events table provide identical exactly-once side-effect semantics.",
+      "exampleLabel": "Node.js",
+      "example": "import crypto from 'node:crypto';\n\nexport async function createChargeIdempotent(db, tenantId, idemKey, body) {\n  const reqHash = crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex');\n  return db.transaction(async (tx) => {\n    // Atomic insert claims the key; unique index prevents concurrent double-execution\n    const claimed = await tx.query(\n      `INSERT INTO idempotency_keys (tenant_id, key, req_hash, status)\n       VALUES ($1, $2, $3, 'in_progress') ON CONFLICT (tenant_id, key) DO NOTHING RETURNING key`,\n      [tenantId, idemKey, reqHash]\n    );\n    if (claimed.rowCount === 0) {\n      const [prev] = (await tx.query(\n        'SELECT req_hash, status, response FROM idempotency_keys WHERE tenant_id=$1 AND key=$2',\n        [tenantId, idemKey]\n      )).rows;\n      if (prev.req_hash !== reqHash) throw new Error('Idempotency key reused with different payload');\n      if (prev.status === 'in_progress') throw new Error('Concurrent duplicate request in flight');\n      return prev.response;\n    }\n    const result = await applyCharge(tx, body);\n    await tx.query(\n      `UPDATE idempotency_keys SET status='completed', response=$3 WHERE tenant_id=$1 AND key=$2`,\n      [tenantId, idemKey, JSON.stringify(result)]\n    );\n    return result;\n  });\n}",
+      "productionUseCase": "A mobile payments backend suffered sporadic double-billing on flaky cellular networks when iOS clients timed out at 10 seconds and auto-retried POST /v1/transfers while the original PostgreSQL transaction was still committing. Introducing mandatory Idempotency-Key headers backed by a composite unique index in the same PostgreSQL transaction eliminated 100% of duplicate ledger entries and allowed safe client-side retries.",
+      "pitfalls": [
+        "Checking for an existing idempotency key with a SELECT before INSERT without a database UNIQUE constraint creates a classic TOCTOU race where two simultaneous retries both execute the charge.",
+        "Storing idempotency records in a separate Redis instance outside the SQL transaction allows the database write to succeed while Redis fails, breaking idempotency on the next retry.",
+        "Keeping idempotency keys forever without a TTL cleanup job bloats the table and index size indefinitely, whereas expiring keys too aggressively (e.g., 5 minutes) breaks delayed webhook retries."
+      ],
+      "whenToUse": "Mandatory for all non-idempotent financial, booking, order-creation, and webhook-ingestion endpoints, as well as every at-least-once queue consumer that mutates state or triggers external side effects.",
+      "whenNotToUse": "Skip custom idempotency-key tables for naturally idempotent operations like pure reads (GET), deterministic full-state PUT replacements, or DELETE-by-ID where repeating the call already produces the same state.",
+      "relatedTerms": [
+        {
+          "label": "End-to-End Idempotency & Idempotency Key Storage",
+          "href": "system-design.html#system-design-043",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Retry Pattern with Exponential Backoff & Full Jitter",
+          "href": "#nodejs-patterns-088",
+          "relation": "Next"
+        },
+        {
+          "label": "Transactional Outbox Pattern",
+          "href": "#nodejs-patterns-093",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 88,
+      "id": "nodejs-patterns-088",
+      "term": "Retry Pattern with Exponential Backoff & Full Jitter",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Transient network blips, brief leader elections, and HTTP 429/503 responses are normal in distributed systems, and a well-timed retry often turns a failed request into a transparent success. However, naive immediate retries or synchronized fixed-delay retries hammer a struggling dependency in lockstep waves. Exponential backoff combined with full jitter spreads retry attempts smoothly across time so the downstream service can actually recover.",
+      "underTheHood": "With exponential backoff, the maximum wait grows as cap = min(maxDelayMs, baseDelayMs * 2^attempt). Full jitter selects a uniform random delay in [0, cap] via Math.random() * cap, breaking synchronization across thousands of Node.js clients that failed at the same millisecond. Production retry wrappers must respect three strict guards: only retry idempotent operations and transient error classes (ECONNRESET, ETIMEDOUT, HTTP 429, 502, 503, 504—never 400 or 401); honor Retry-After headers when present; and pass an AbortSignal deadline so retries stop immediately when the caller's overall request timeout expires. At fleet scale, pair retries with a retry budget (e.g., capping retries at 10% of total requests) to prevent retry amplification storms.",
+      "exampleLabel": "Node.js",
+      "example": "import { setTimeout as sleep } from 'node:timers/promises';\n\nconst RETRYABLE_STATUS = new Set([429, 502, 503, 504]);\n\nexport async function fetchWithRetry(url, opts = {}, { maxAttempts = 4, baseMs = 150, maxMs = 4000 } = {}) {\n  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {\n    try {\n      const res = await fetch(url, opts);\n      if (!RETRYABLE_STATUS.has(res.status) || attempt === maxAttempts - 1) return res;\n      await res.body?.cancel(); // Drain/cancel unread body to release undici socket\n    } catch (err) {\n      if (opts.signal?.aborted || attempt === maxAttempts - 1) throw err;\n    }\n    // Full jitter: uniform random in [0, min(maxMs, baseMs * 2^attempt)]\n    const cap = Math.min(maxMs, baseMs * (2 ** attempt));\n    await sleep(Math.random() * cap, undefined, { signal: opts.signal });\n  }\n}",
+      "productionUseCase": "During a 90-second Redis primary failover, a Node.js checkout gateway with fixed 1-second retries amplified normal traffic by 4x, saturating connection pools and extending a 90-second blip into a 14-minute cascading outage. Switching to exponential backoff with full jitter, strict AbortSignal request budgets, and a 3-attempt cap kept downstream load flat during subsequent failovers with 99.94% request success.",
+      "pitfalls": [
+        "Retrying non-idempotent POST requests without an Idempotency-Key header causes duplicate payments, duplicate emails, or corrupted inventory counts when the original request succeeded but timed out on response.",
+        "Nesting retries across multiple microservice hops (Gateway retries 3x -> Service A retries 3x -> Service B retries 3x) creates multiplicative 27x retry amplification that turns minor slowdowns into total outages.",
+        "Forgetting to cancel or consume the undici/fetch response body on 503 retries leaks HTTP keep-alive sockets until the connection pool deadlocks."
+      ],
+      "whenToUse": "Use for idempotent outbound network calls, database transient serialization errors, and rate-limited third-party APIs where failures are short-lived and bounded by a caller deadline.",
+      "whenNotToUse": "Never retry deterministic client errors (400, 401, 403, 404, 422), non-idempotent mutations lacking idempotency keys, or inner microservice hops when the edge gateway already owns the retry policy.",
+      "relatedTerms": [
+        {
+          "label": "Idempotent API & Consumer Pattern",
+          "href": "#nodejs-patterns-087",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Circuit Breaker Pattern",
+          "href": "#nodejs-patterns-089",
+          "relation": "Next"
+        },
+        {
+          "label": "Retries, Exponential Backoff, Full Jitter & Retry Budgets",
+          "href": "system-design.html#system-design-048",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 89,
+      "id": "nodejs-patterns-089",
+      "term": "Circuit Breaker Pattern (Closed, Open & Half-Open State Machine)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "When a downstream dependency is completely down or timing out at 30 seconds, continuing to send requests ties up sockets, exhausts memory, and drags your own service down with it. A Circuit Breaker wraps outbound calls in a three-state machine (Closed, Open, Half-Open) that detects sustained failure rates, trips open to fail fast in sub-millisecond time, and periodically probes the dependency to auto-recover once it stabilizes.",
+      "underTheHood": "In the Closed state, calls pass through while a rolling time or count window tracks success, timeout, and error rates (ignoring expected 4xx business errors). When the failure ratio exceeds a threshold over a minimum request volume (e.g., >50% errors across >=20 calls in 10 seconds), the breaker transitions to Open, immediately rejecting calls with a CircuitOpenError or executing a fallback without touching the network. After a resetTimeout (e.g., 15 seconds), the breaker enters Half-Open and permits a limited number of probe requests; if the probes succeed, it resets to Closed, otherwise it trips back to Open. In Node.js, libraries like opossum or cockatiel implement this state machine per downstream dependency, emitting metrics on every state transition.",
+      "exampleLabel": "Node.js",
+      "example": "export class CircuitBreaker {\n  constructor(fn, { failureThreshold = 5, resetMs = 15_000 } = {}) {\n    this.fn = fn;\n    this.failureThreshold = failureThreshold;\n    this.resetMs = resetMs;\n    this.state = 'CLOSED';\n    this.failures = 0;\n    this.nextAttemptAt = 0;\n  }\n  async exec(...args) {\n    if (this.state === 'OPEN') {\n      if (Date.now() < this.nextAttemptAt) throw new Error('CircuitBreakerOpen');\n      this.state = 'HALF_OPEN'; // Allow single recovery probe\n    }\n    try {\n      const res = await this.fn(...args);\n      this.failures = 0;\n      this.state = 'CLOSED';\n      return res;\n    } catch (err) {\n      this.failures += 1;\n      if (this.state === 'HALF_OPEN' || this.failures >= this.failureThreshold) {\n        this.state = 'OPEN';\n        this.nextAttemptAt = Date.now() + this.resetMs;\n      }\n      throw err;\n    }\n  }\n}",
+      "productionUseCase": "A retail storefront's Node.js BFF called a third-party recommendations engine on every product page render. When the vendor suffered a 20-second gray outage, Node.js sockets piled up until the BFF itself failed Kubernetes readiness probes and took down checkout. Wrapping the recommendations client in a per-dependency Circuit Breaker with a 400 ms timeout and a cached 'popular items' fallback allowed product pages and checkout to stay at 100% availability throughout the vendor's 45-minute incident.",
+      "pitfalls": [
+        "Counting 4xx client validation errors (like 404 Not Found or 400 Bad Request) as circuit-breaker failures lets a single buggy client trip the breaker and deny service to every healthy user.",
+        "Sharing one global circuit breaker across unrelated endpoints or tenants causes a failure in one slow downstream API to unnecessarily cut off traffic to healthy endpoints.",
+        "Omitting a minimum volume threshold causes a breaker with a 50% error threshold to trip open after just 1 failed request during low-traffic overnight hours."
+      ],
+      "whenToUse": "Wrap every non-critical third-party API, slow downstream microservice, or fallback-capable dependency where failing fast protects event-loop capacity, socket pools, and core user journeys.",
+      "whenNotToUse": "Avoid placing a naive fail-fast breaker with no fallback in front of your sole primary database if tripping open merely converts slow responses into 100% hard errors; prefer adaptive concurrency limits and load shedding there.",
+      "relatedTerms": [
+        {
+          "label": "Retry Pattern with Exponential Backoff & Full Jitter",
+          "href": "#nodejs-patterns-088",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Bulkhead Isolation Pattern",
+          "href": "#nodejs-patterns-090",
+          "relation": "Next"
+        },
+        {
+          "label": "Circuit Breaker & Adaptive Concurrency Limiting",
+          "href": "system-design.html#system-design-047",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 90,
+      "id": "nodejs-patterns-090",
+      "term": "Bulkhead Isolation Pattern (Dedicated Pools & Concurrency Quotas)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Named after watertight ship compartments, Bulkhead Isolation partitions shared resources—database connection pools, undici HTTP agents, worker threads, and concurrency semaphores—so a flood or slowdown in one feature cannot sink the entire Node.js service. If the CSV export endpoint stalls on slow queries, only the export bulkhead fills up while checkout and authentication keep running at full speed.",
+      "underTheHood": "In Node.js, resource contention happens across hidden shared pools: a single pg.Pool for PostgreSQL, the default global undici Dispatcher for fetch(), the 4-thread libuv UV_THREADPOOL_SIZE, and in-flight Promise concurrency. Implementing bulkheads means provisioning separate pg.Pool instances with explicit max connection caps per workload class (e.g., 20 connections for interactive OLTP, 5 for reporting), dedicated undici.Agent instances per upstream host, and bounded in-memory semaphores with a strict maxQueue size that immediately rejects excess callers with 429 or 503. Because each compartment caps both active execution and waiting queue depth, tail latency and memory consumption stay strictly bounded under partial failure.",
+      "exampleLabel": "Node.js",
+      "example": "export class SemaphoreBulkhead {\n  constructor(maxConcurrent, maxQueue = 0) {\n    this.maxConcurrent = maxConcurrent;\n    this.maxQueue = maxQueue;\n    this.active = 0;\n    this.queue = [];\n  }\n  async run(fn) {\n    if (this.active >= this.maxConcurrent) {\n      if (this.queue.length >= this.maxQueue) {\n        throw Object.assign(new Error('Bulkhead saturated'), { statusCode: 503 });\n      }\n      await new Promise((resolve) => this.queue.push(resolve));\n    }\n    this.active += 1;\n    try { return await fn(); }\n    finally {\n      this.active -= 1;\n      const next = this.queue.shift();\n      if (next) next();\n    }\n  }\n}",
+      "productionUseCase": "A multi-tenant SaaS API shared one 30-connection PostgreSQL pool across both real-time webhook ingestion and ad-hoc analytics queries. When an enterprise customer ran an unindexed 12-second analytics report across 30 parallel tabs, all 30 connections pinned and real-time logins timed out globally. Splitting into two dedicated pg.Pool bulkheads (22 OLTP connections, 6 analytics connections) plus a per-tenant concurrency bulkhead isolated noisy neighbors completely.",
+      "pitfalls": [
+        "Setting an unbounded waiting queue inside a bulkhead merely trades connection exhaustion for V8 heap exhaustion and stale requests that time out before ever running.",
+        "Allocating too many fine-grained database pools across dozens of pods multiplies total idle connections and breaches PostgreSQL max_connections unless fronted by PgBouncer.",
+        "Isolating HTTP pools while forgetting that all features still share one Node.js event loop and one libuv thread pool leaves CPU-bound or fs-heavy routes able to starve every other bulkhead."
+      ],
+      "whenToUse": "Use whenever a Node.js service serves mixed latency/criticality workloads (checkout vs. reporting, free vs. enterprise tenants, fast cache reads vs. slow third-party webhooks) over shared pools.",
+      "whenNotToUse": "Avoid over-partitioning tiny single-purpose microservices with uniform traffic profiles, where fragmenting a 10-connection pool into five 2-connection pools causes artificial starvation and wasted capacity.",
+      "relatedTerms": [
+        {
+          "label": "HTTP Keep-Alive, Socket Starvation & undici Pooling",
+          "href": "#nodejs-patterns-076",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Bulkhead Isolation & Pool Partitioning",
+          "href": "system-design.html#system-design-049",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Load Shedding & Adaptive Admission Control",
+          "href": "#nodejs-patterns-092",
+          "relation": "Next"
+        }
+      ]
     }
   ]
 };
