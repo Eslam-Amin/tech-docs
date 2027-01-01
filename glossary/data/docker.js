@@ -1122,6 +1122,366 @@ window.GLOSSARY_TRACKS["docker"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 31,
+      "id": "docker-031",
+      "term": "Docker Compose Fundamentals (compose.yaml Services, Networks & Volumes)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Running a realistic application manually with five separate docker run commands, custom flags, networks, and volume mounts is error-prone and impossible to version-control cleanly. Docker Compose lets you declare your entire multi-container topology—services, build contexts, ports, environment variables, isolated networks, and named volumes—in a single declarative compose.yaml file so any engineer can spin up the entire stack with one command.",
+      "underTheHood": "The modern docker compose v2 CLI plugin parses compose.yaml according to the Compose Specification, assigns a project name (defaulting to the parent directory name), and labels every created container, network, and volume with com.docker.compose.project and com.docker.compose.service metadata. By default, Compose provisions a project-scoped user-defined bridge network and registers each service key as a DNS alias so services reach one another by name (for example, postgres:5432). On subsequent docker compose up runs, Compose diffs the desired YAML configuration hash against existing container labels and recreates only the services whose configuration actually changed.",
+      "exampleLabel": "Compose",
+      "example": "# compose.yaml - Declarative multi-container local & staging stack\nservices:\n  api:\n    build: ./api\n    ports:\n      - \"8080:8080\"\n    environment:\n      DATABASE_URL: postgres://app:devpass@db:5432/appdb\n    networks: [backend]\n\n  db:\n    image: postgres:16-alpine\n    environment:\n      POSTGRES_USER: app\n      POSTGRES_PASSWORD: devpass\n      POSTGRES_DB: appdb\n    volumes:\n      - pg_data:/var/lib/postgresql/data\n    networks: [backend]\n\nnetworks:\n  backend:\n\nvolumes:\n  pg_data:",
+      "productionUseCase": "Engineering teams commit compose.yaml to every service repository so new hires can run docker compose up -d and immediately have a working API, PostgreSQL database, Redis cache, and local object store with zero manual setup scripts. Integration test suites in CI reuse the same Compose file to spin up ephemeral dependencies before executing end-to-end tests.",
+      "pitfalls": [
+        "Using the legacy docker-compose v1 Python binary (with a hyphen) instead of the built-in docker compose v2 plugin misses modern Compose Spec features like profiles, watch, and include.",
+        "Including the obsolete top-level version: '3.8' field triggers deprecation warnings and misleads teams into thinking older Swarm v3 schema restrictions still apply.",
+        "Running docker compose up without --build after editing a Dockerfile silently reuses the stale previously built local image."
+      ],
+      "whenToUse": "Use Docker Compose for local multi-container development, CI integration test environments, and simple single-host production deployments that do not require multi-node failover.",
+      "whenNotToUse": "Do not use Docker Compose as a multi-node high-availability orchestrator in production; it lacks automated cross-node rescheduling, rolling zero-downtime health-gated rollouts, and cluster-wide autoscaling (use Kubernetes or Nomad instead).",
+      "relatedTerms": [
+        {
+          "label": "Default vs. User-Defined Bridge Networks",
+          "href": "#docker-028",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Startup Ordering & Readiness Gating",
+          "href": "#docker-032",
+          "relation": "Next"
+        },
+        {
+          "label": "From Docker Compose to Orchestration",
+          "href": "#docker-091",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 32,
+      "id": "docker-032",
+      "term": "Startup Ordering & Readiness Gating (depends_on with service_healthy)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A basic depends_on list in Docker Compose only waits for a dependency container's process to start—not for the database or broker inside it to finish initializing and accept TCP connections. As a result, your API container starts 50 milliseconds after Postgres launches and immediately crashes with ECONNREFUSED. Pairing depends_on with condition: service_healthy and a real healthcheck probe gates startup until the dependency proves it is genuinely ready to serve traffic.",
+      "underTheHood": "When a service defines a healthcheck block, the Docker daemon periodically runs the specified command inside the container's namespaces and transitions the container's health state from starting to healthy (exit code 0) or unhealthy (after retries consecutive non-zero exits or timeouts). Compose subscribes to Docker daemon health_status events before starting any downstream service whose depends_on specifies condition: service_healthy. Compose also supports condition: service_completed_successfully for one-shot database migration containers that must exit 0 before the API boots.",
+      "exampleLabel": "Compose",
+      "example": "services:\n  db:\n    image: postgres:16-alpine\n    environment:\n      POSTGRES_USER: app\n      POSTGRES_PASSWORD: devpass\n      POSTGRES_DB: appdb\n    healthcheck:\n      test: [\"CMD-SHELL\", \"pg_isready -U app -d appdb\"]\n      interval: 5s\n      timeout: 3s\n      retries: 5\n      start_period: 10s\n\n  api:\n    build: ./api\n    depends_on:\n      db:\n        condition: service_healthy\n    restart: on-failure",
+      "productionUseCase": "Local Compose stacks and CI test harnesses chain database containers (service_healthy) -> schema migration jobs (service_completed_successfully) -> API services, eliminating flaky wait-for-it.sh shell hacks and race-condition test failures on cold CI runners.",
+      "pitfalls": [
+        "Using the short-form depends_on: [db] syntax only enforces container start order (service_started), leaving applications vulnerable to connection-refused crashes while Postgres runs recovery or init scripts.",
+        "Writing a healthcheck that depends on curl or wget inside a minimal Alpine or distroless image that does not ship those binaries causes the container to stay permanently unhealthy.",
+        "Relying solely on Compose startup gating instead of implementing connection retry logic in application code still causes outages if the database restarts after the API is already running."
+      ],
+      "whenToUse": "Use depends_on with condition: service_healthy and service_completed_successfully in Compose stacks to orchestrate deterministic startup for databases, message brokers, and one-off migration jobs.",
+      "whenNotToUse": "Do not treat Compose startup ordering as a substitute for resilient retry/backoff logic in application code, because runtime network blips and dependency restarts happen long after initial boot.",
+      "relatedTerms": [
+        {
+          "label": "Docker Compose Fundamentals",
+          "href": "#docker-031",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Container HEALTHCHECK Directives",
+          "href": "#docker-047",
+          "relation": "Next"
+        },
+        {
+          "label": "Liveness, Readiness & Startup Probes",
+          "href": "system-design.html#system-design-056",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 33,
+      "id": "docker-033",
+      "term": "Compose Environment Files, Variable Interpolation & OverrideMerging",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Docker Compose separates configuration that shapes the YAML file itself (interpolation variables like ${API_PORT:-8080}) from environment variables injected into a running container (env_file and environment). By layering a base compose.yaml with environment-specific override files such as compose.override.yaml or compose.prod.yaml, teams keep one canonical service definition while cleanly swapping ports, volumes, and debug flags across local dev, CI, and staging.",
+      "underTheHood": "Before starting any container, Compose resolves ${VAR} interpolation expressions using a strict precedence order: host shell environment variables override --env-file flags, which override the project directory's .env file, which fall back to inline defaults (${VAR:-default} or fail-fast ${VAR:?missing}). Crucially, variables in .env are NOT automatically injected into container processes unless explicitly passed via environment: or env_file:. When merging multiple Compose files (-f compose.yaml -f compose.prod.yaml), Compose deep-merges mappings (like environment and labels), concatenates sequence lists (like ports and volumes), and overwrites scalar fields (like image or command), while automatically loading compose.override.yaml when no -f flag is specified.",
+      "exampleLabel": "Compose",
+      "example": "# compose.yaml (base definition shared across all environments)\nservices:\n  api:\n    image: myorg/api:${APP_TAG:?APP_TAG must be set}\n    env_file:\n      - path: ./default.env\n        required: true\n      - path: ./local.env\n        required: false\n    environment:\n      LOG_LEVEL: ${LOG_LEVEL:-info}\n      PORT: \"8080\"\n\n# Render the exact merged & interpolated config before deploying:\n# docker compose -f compose.yaml -f compose.prod.yaml config",
+      "productionUseCase": "Teams maintain a single production-ready compose.yaml in Git alongside an untracked or dev-only compose.override.yaml that adds host bind mounts, debug ports, and verbose logging. In CI and staging, pipelines explicitly pass -f compose.yaml -f compose.ci.yaml so local developer overrides are never accidentally applied.",
+      "pitfalls": [
+        "Assuming values placed in the project .env file are automatically visible inside containers; .env only feeds YAML interpolation unless explicitly referenced in environment: or env_file:.",
+        "Forgetting that Docker Compose automatically merges compose.override.yaml when you run bare docker compose up, which can unexpectedly mount local dev directories or expose debug ports in staging if -f is omitted.",
+        "Using literal dollar signs (such as bcrypt hashes or regexes) inside compose.yaml without escaping them as $$ causes Compose to silently interpolate them as empty strings."
+      ],
+      "whenToUse": "Use variable interpolation with fail-fast :? guards and explicit multi-file -f merging to keep environment differences declarative, auditable via docker compose config, and free of duplicated YAML.",
+      "whenNotToUse": "Do not pass high-sensitivity credentials like production database passwords or private API keys via plain .env files committed to Git or visible in docker inspect environment blocks; use Compose secrets or an external vault instead.",
+      "relatedTerms": [
+        {
+          "label": "Docker Compose Fundamentals",
+          "href": "#docker-031",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Managing Sensitive Data with Secrets & Configs",
+          "href": "#docker-035",
+          "relation": "Next"
+        },
+        {
+          "label": "Fail-Fast Environment & Schema Config",
+          "href": "nodejs-patterns.html#nodejs-patterns-020",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 34,
+      "id": "docker-034",
+      "term": "Selective Service Activation with Compose Profiles",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "As a repository grows, a single compose.yaml often accumulates optional tooling—database admin UIs, local mail catchers, observability stacks (Prometheus/Grafana), and one-off seeders—that every developer does not need running at once. Compose profiles let you tag optional services with logical group names like debug, observability, or seed so the core application boots fast and lean by default, while extra subsystems opt in on demand.",
+      "underTheHood": "Services without a profiles attribute are always enabled on every docker compose up invocation. Any service assigned one or more profiles is excluded from the active dependency graph unless at least one of its profile names is activated via --profile <name> or the COMPOSE_PROFILES environment variable (comma-separated). Importantly, running docker compose down without specifying profiles will still stop previously started profiled services only if you pass --profile '*' or include the active profile, preventing orphaned debug containers from lingering on host ports.",
+      "exampleLabel": "Compose",
+      "example": "services:\n  api:\n    build: ./api\n    ports: [\"8080:8080\"]\n\n  db:\n    image: postgres:16-alpine\n\n  # Only starts when --profile debug is passed\n  pgadmin:\n    image: dpage/pgadmin4:8\n    profiles: [\"debug\"]\n    ports: [\"5050:80\"]\n\n  # Only starts when --profile observability or full is passed\n  prometheus:\n    image: prom/prometheus:v2.54.1\n    profiles: [\"observability\", \"full\"]\n    ports: [\"9090:9090\"]\n\n# Usage: docker compose --profile debug up -d",
+      "productionUseCase": "Monorepos and microservice teams keep core API + database services unprofiled for fast 5-second local startups, while placing Jaeger, Prometheus, Grafana, and synthetic load generators under observability and loadtest profiles so engineers only pay the RAM and CPU cost when actively profiling.",
+      "pitfalls": [
+        "Having an unprofiled core service declare depends_on for a profiled service causes docker compose up to fail unless that profile is explicitly enabled.",
+        "Running docker compose down without --profile '*' leaves containers that were started under a profile running in the background, holding onto host ports and memory.",
+        "Over-fragmenting a stack into a dozen micro-profiles forces developers to memorize long --profile flag combinations instead of using clear role-based groups like debug, tools, and full."
+      ],
+      "whenToUse": "Use Compose profiles to keep optional dev tools, admin UIs, seeders, and local observability stacks in the same single-source-of-truth compose.yaml without slowing down everyday startup.",
+      "whenNotToUse": "Do not use profiles to split completely unrelated applications or to model production vs. staging configuration overrides (use separate compose files with -f for environment overrides).",
+      "relatedTerms": [
+        {
+          "label": "Docker Compose Fundamentals",
+          "href": "#docker-031",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Compose Watch & Fast Local Dev Workflows",
+          "href": "#docker-036",
+          "relation": "Next"
+        },
+        {
+          "label": "Compose Env Files & Override Merging",
+          "href": "#docker-033",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 35,
+      "id": "docker-035",
+      "term": "Managing Sensitive Data with Compose Secrets & Configs",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Passing database passwords, signing keys, and API tokens as plain environment variables exposes them in docker inspect output, crash dumps, process listings (/proc/1/environ), and accidental debug logs. Docker Compose secrets and configs decouple sensitive credentials and non-secret configuration files from both the image and environment variables by mounting them as read-only files at predictable paths inside the container.",
+      "underTheHood": "Top-level secrets declared in compose.yaml are mounted into services by default at /run/secrets/<secret_name> (mode 0444 or restricted via uid/gid/mode in long syntax). In standalone Docker Compose, file-based secrets are implemented as read-only bind mounts from the host (while environment-backed secrets are materialized securely), whereas in Swarm mode secrets are encrypted in the Raft log and delivered strictly into an in-memory tmpfs mount inside the container. Top-level configs follow the same declarative file-mounting model for non-sensitive files like nginx.conf or feature flags, supporting inline content or host files without requiring custom image rebuilds.",
+      "exampleLabel": "Compose",
+      "example": "services:\n  db:\n    image: postgres:16-alpine\n    environment:\n      POSTGRES_USER: app\n      # Official images support *_FILE vars to read from mounted secrets\n      POSTGRES_PASSWORD_FILE: /run/secrets/db_password\n    secrets:\n      - db_password\n    configs:\n      - source: pg_tuning\n        target: /etc/postgresql/custom.conf\n\nsecrets:\n  db_password:\n    file: ./secrets/db_password.txt  # Git-ignored host file\n\nconfigs:\n  pg_tuning:\n    file: ./config/postgresql.conf",
+      "productionUseCase": "Production-grade services read credentials from /run/secrets/* via *_FILE conventions (supported natively by Postgres, MySQL, MariaDB, and custom Go/Node.js config loaders), keeping secrets out of shell history, container env metadata, and image layers while allowing config files to be updated without rebuilding images.",
+      "pitfalls": [
+        "Committing the ./secrets/db_password.txt file referenced by compose.yaml into Git defeats the entire purpose of secrets management; always add secret directories to both .gitignore and .dockerignore.",
+        "Assuming standalone Docker Compose encrypts secrets at rest in tmpfs like Swarm does—in local Compose, file secrets are read-only bind mounts of host files, so host file permissions still matter.",
+        "Leaving trailing newlines inside secret text files without trimming them in application code causes subtle authentication failures against databases and JWT verifiers."
+      ],
+      "whenToUse": "Use Compose secrets for passwords, TLS private keys, and tokens, and Compose configs for non-secret runtime configuration files so images remain immutable and environment-agnostic.",
+      "whenNotToUse": "Do not use static file-based Compose secrets as a complete secret-management solution for multi-host production fleets; integrate dynamic secret managers like HashiCorp Vault, AWS Secrets Manager, or Kubernetes External Secrets.",
+      "relatedTerms": [
+        {
+          "label": "Compose Env Files & Override Merging",
+          "href": "#docker-033",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Leak-Free BuildKit Secret & SSH Mounts",
+          "href": "#docker-052",
+          "relation": "Next"
+        },
+        {
+          "label": "Ignoring Generated & Secret Files (.gitignore)",
+          "href": "git.html#git-012",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 36,
+      "id": "docker-036",
+      "term": "Compose Watch & Fast Local Development Workflows",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Traditional bind mounts work well for hot-reloading source code, but they suffer from host-vs-container OS binary mismatches, slow VirtioFS performance on macOS/Windows, and cannot automatically trigger an image rebuild when package.json or go.mod changes. Docker Compose Watch solves this by watching host files natively and executing targeted actions—syncing edited source files into the running container, restarting on config edits, or rebuilding the image automatically when dependency manifests change.",
+      "underTheHood": "Configured under each service's develop.watch block, Compose Watch runs a host-side filesystem watcher (respecting .dockerignore and explicit ignore patterns) and supports three primary actions: sync copies changed files directly into the container filesystem via the Docker archive API without needing a bind mount; sync+restart copies files and restarts the container process; and rebuild invokes a BuildKit image rebuild and hot-swaps the container in place. Because files live natively inside the container's Linux filesystem rather than across a VM file-sharing mount, tools like Vite, webpack, and go test run at native Linux I/O speeds.",
+      "exampleLabel": "Compose",
+      "example": "services:\n  api:\n    build: ./api\n    ports:\n      - \"3000:3000\"\n    develop:\n      watch:\n        # Copy edited source files into the container for hot reload\n        - action: sync\n          path: ./api/src\n          target: /app/src\n          ignore:\n            - \"**/*.test.ts\"\n        # Trigger full image rebuild when dependencies change\n        - action: rebuild\n          path: ./api/package-lock.json\n        # Sync config and restart the process cleanly\n        - action: sync+restart\n          path: ./api/config.yaml\n          target: /app/config.yaml\n# Run with: docker compose watch (or docker compose up --watch)",
+      "productionUseCase": "Cross-platform teams with engineers on macOS, Windows WSL2, and Linux use Compose Watch to get sub-second hot reload for TypeScript/Node.js and Go services without maintaining fragile OS-specific bind-mount workarounds or manually remembering to run docker compose up --build after pulling a teammate's dependency update.",
+      "pitfalls": [
+        "Forgetting to ignore node_modules, .git, or build output directories in develop.watch causes watcher storms and high CPU usage whenever local tools touch untracked files.",
+        "Combining a bind mount and a Compose Watch sync action on the exact same target path creates redundant writes and confusing file ownership behavior.",
+        "Expecting sync alone to reload a compiled language like Go or a non-watching Node process without running an in-container watcher (such as air or node --watch) or using sync+restart."
+      ],
+      "whenToUse": "Use Compose Watch for modern local inner-loop development, especially on macOS and Windows where bind-mount I/O over large directory trees is slow and dependency lockfiles change frequently.",
+      "whenNotToUse": "Do not use Compose Watch in production or CI pipelines; it is strictly a local development workflow feature and requires Compose v2.22+.",
+      "relatedTerms": [
+        {
+          "label": "Bind Mounts (Host Filesystem Mapping)",
+          "href": "#docker-025",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Selective Service Activation with Profiles",
+          "href": "#docker-034",
+          "relation": "Related"
+        },
+        {
+          "label": "BuildKit Persistent Package Cache Mounts",
+          "href": "#docker-051",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 37,
+      "id": "docker-037",
+      "term": "Tagging Strategies & Pinning Base Images by Immutable SHA256 Digest",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A Docker image tag like node:22-alpine or myorg/api:1.4 is merely a mutable pointer—like a Git branch—that can be silently overwritten at any moment with completely different bytes. Pinning a base image by its cryptographic SHA256 digest (image:tag@sha256:...) locks your build to an exact, immutable manifest snapshot so builds today and builds six months from now resolve to bit-for-bit identical layers.",
+      "underTheHood": "When Docker pulls an image by tag, it queries the registry's manifest endpoint and receives a Docker-Content-Digest header containing the SHA256 hash of the image manifest (or multi-arch OCI Image Index). Including @sha256:<64-hex-chars> in FROM or compose.yaml forces the Docker daemon and BuildKit to verify the downloaded manifest bytes against that exact digest before unpacking any layer. Keeping both the human-readable tag and the digest (for example, node:22.9-alpine@sha256:...) preserves readability for humans and automated dependency-update bots (Renovate/Dependabot) while enforcing cryptographic immutability at pull time.",
+      "exampleLabel": "Dockerfile",
+      "example": "# Pin base images by BOTH readable tag and immutable SHA256 digest\nFROM golang:1.23.2-alpine3.20@sha256:ac67716dd016429be8d4c2c53a248d7bcdf06d34127d3dc451bda6aa5a87bc06 AS builder\nWORKDIR /src\nCOPY go.mod go.sum ./\nRUN go mod download\nCOPY . .\nRUN CGO_ENABLED=0 GOOS=linux go build -o /out/server ./cmd/server\n\n# Pin the minimal runtime base image by digest as well\nFROM gcr.io/distroless/static-debian12:nonroot@sha256:e9ac71e2b8e279a8372741b7a0293afda17650d926900233ec3a7b2b7c22a246\nCOPY --from=builder /out/server /server\nENTRYPOINT [\"/server\"]",
+      "productionUseCase": "Regulated and high-reliability engineering orgs pin all Dockerfile FROM lines to SHA256 digests and tag their own release artifacts with immutable Git commit SHAs (e.g., api:git-9f3a2c1) rather than overwriting :latest or :prod. Automated bots like Renovate open PRs whenever upstream security patches publish a new digest so upgrades pass full CI testing before rollout.",
+      "pitfalls": [
+        "Pinning to a floating tag like python:3.12-slim without a digest can silently pull an upstream OpenSSL or glibc change overnight, breaking previously passing builds or introducing regressions.",
+        "Copying a single-architecture image digest instead of the multi-arch manifest list (index) digest breaks builds on Apple Silicon (arm64) or Graviton CI runners.",
+        "Pinning digests without configuring automated dependency update tooling (Renovate/Dependabot) freezes base images permanently and causes critical OS CVEs to go unpatched."
+      ],
+      "whenToUse": "Always pin production base images by immutable SHA256 digest and tag deployed application images with immutable Git commit SHAs or build IDs for deterministic builds and safe rollbacks.",
+      "whenNotToUse": "Avoid manual digest pinning without automated update PRs if your team lacks a patch cadence; in throwaway local scratch experiments, explicit minor-version tags (e.g., alpine:3.20) are sufficient.",
+      "relatedTerms": [
+        {
+          "label": "Image Naming, Registries & :latest Trap",
+          "href": "#docker-016",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Immutable Release Tagging (Git SHA vs. SemVer)",
+          "href": "#docker-090",
+          "relation": "Next"
+        },
+        {
+          "label": "Content-Addressable Storage & DiffIDs",
+          "href": "#docker-069",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 38,
+      "id": "docker-038",
+      "term": "Exporting, Saving & Loading Air-Gapped Image Tarballs (save/load vs. export)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "When deploying containers into air-gapped environments, classified networks, or offline edge devices that cannot reach a container registry, you must serialize images into portable tar archives. Docker provides two deceptively similar command pairs with very different semantics: docker save/load operates on images and preserves every layer, tag, ENV, CMD, and ENTRYPOINT metadata, whereas docker export/import flattens a running container's filesystem into a single raw tar archive and strips away all image history and runtime metadata.",
+      "underTheHood": "docker save emits an OCI/Docker archive tarball containing manifest.json, the image config JSON (which stores ENV, WORKDIR, USER, ENTRYPOINT, CMD, and HEALTHCHECK), and every immutable layer tarball intact, allowing docker load to reconstruct the exact image with layer deduplication preserved. Conversely, docker export reads the container's merged overlay2 rootfs (including any unsaved writes in the writable layer, excluding mounted volumes) and streams a flat POSIX tar of files with zero manifest or config metadata; re-importing it with docker import creates a brand-new single-layer image that requires manually re-specifying CMD and ENV via --change flags.",
+      "exampleLabel": "Docker CLI",
+      "example": "# 1. Save one or more full images (layers + metadata + tags) compressed for transfer\ndocker save myorg/api:1.4.2 postgres:16-alpine | gzip > release-bundle.tar.gz\n\n# Verify integrity before moving across the air gap\nsha256sum release-bundle.tar.gz > release-bundle.tar.gz.sha256\n\n# 2. On the air-gapped target host: verify and load images back into dockerd\nsha256sum -c release-bundle.tar.gz.sha256\ndocker load < release-bundle.tar.gz\n\n# 3. Contrast: docker export flattens a container filesystem (no CMD/ENV/layers)\ndocker export broken-container -o forensic-rootfs.tar",
+      "productionUseCase": "Defense contractors, on-premises enterprise software vendors, and factory-floor edge teams bundle verified release images with docker save (or OCI tools like skopeo/crane), sign the tarball checksum, transfer it over physical media or a bastion diode, and ingest it into an internal air-gapped host or private registry with docker load.",
+      "pitfalls": [
+        "Using docker export and docker import to transfer an application image strips ENTRYPOINT, CMD, ENV, EXPOSE, and USER metadata, causing the imported container to fail immediately on startup.",
+        "Forgetting to specify the image tag when running docker save <image-id> produces a tarball with no repository or tag name, resulting in <none>:<none> untagged images after docker load.",
+        "Exporting a container with docker export silently omits all data stored in named volumes or bind mounts because those live outside the container's merged rootfs."
+      ],
+      "whenToUse": "Use docker save and docker load for air-gapped image delivery, offline backups of immutable release artifacts, or moving multi-image bundles without a registry; use docker export only for forensic filesystem inspection of a misbehaving container.",
+      "whenNotToUse": "Do not use tarballs as a regular CI/CD distribution mechanism when a private OCI registry or pull-through mirror is reachable, because tarballs cannot skip layers already present on the destination host.",
+      "relatedTerms": [
+        {
+          "label": "Pulling, Pushing & Authenticating Registries",
+          "href": "#docker-017",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "OCI Image Specification (Manifests & Layers)",
+          "href": "#docker-070",
+          "relation": "Next"
+        },
+        {
+          "label": "Offline Repository Transport with git bundle",
+          "href": "git.html#git-079",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 39,
+      "id": "docker-039",
+      "term": "Remote Daemon Management with Docker Contexts",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "The Docker CLI is just an API client; it does not have to talk to the local Docker daemon on your laptop. Docker Contexts let you store named connection profiles—such as local, staging-vm, or arm64-builder—pointing to remote Docker daemons over encrypted SSH tunnels or mutual TLS, allowing you to switch targets cleanly without juggling brittle DOCKER_HOST environment variables.",
+      "underTheHood": "Each context is persisted as a JSON metadata file under ~/.docker/contexts/meta/<hash>/meta.json storing the endpoint URI (unix:///var/run/docker.sock, ssh://user@host, or tcp://host:2376 with TLS CA/client certs). When using an ssh:// context, the Docker CLI spawns a local ssh client process that forwards the Docker REST API over SSH stdio (docker system dial-stdio) to the remote host's Unix socket—meaning you never have to expose the Docker TCP daemon port to the network. You can switch globally with docker context use, override a single command via docker --context <name>, or export/import context bundles for teammates.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Create a secure remote context over SSH (no exposed TCP port required)\ndocker context create staging-eu \\\n  --description \"EU Staging Docker Host\" \\\n  --docker \"host=ssh://deploy@staging-eu.internal\"\n\n# List all configured contexts (* marks the active context)\ndocker context ls\n\n# Run a one-off inspection against staging without switching default context\ndocker --context staging-eu ps\n\n# Deploy a Compose stack directly to the remote host\ndocker --context staging-eu compose -f compose.yaml -f compose.staging.yaml up -d",
+      "productionUseCase": "Engineers operating lightweight single-node VPS deployments, dedicated GPU inference boxes, or remote Linux ARM64 build hosts use SSH-backed Docker Contexts to run docker compose up, inspect logs, and stream docker stats securely from their local terminal without manually SSHing into servers or opening port 2375/2376.",
+      "pitfalls": [
+        "Leaving DOCKER_HOST set in your shell profile silently overrides the active Docker Context and can cause you to run destructive commands (like docker system prune) against the wrong environment.",
+        "Switching globally with docker context use prod and forgetting to switch back to default risks accidentally deploying experimental local builds onto a production server; prefer per-command --context flags.",
+        "Exposing a remote daemon on unencrypted TCP port 2375 instead of using ssh:// or mutual-TLS contexts grants unauthenticated root-equivalent control over the host to anyone who can reach the port."
+      ],
+      "whenToUse": "Use SSH-based Docker Contexts to manage remote single-host Docker servers, remote BuildKit/GPU machines, or distinct local runtimes (e.g., Colima, OrbStack, Docker Desktop) safely from one CLI.",
+      "whenNotToUse": "Do not use Docker Contexts as a replacement for GitOps CI/CD pipelines on production clusters where audited, peer-reviewed deployments and RBAC are required.",
+      "relatedTerms": [
+        {
+          "label": "Docker Architecture Overview",
+          "href": "#docker-003",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Custom Buildx Builders & Bake Files",
+          "href": "#docker-078",
+          "relation": "Next"
+        },
+        {
+          "label": "The /var/run/docker.sock Root-Equivalence Hazard",
+          "href": "#docker-057",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 40,
+      "id": "docker-040",
+      "term": "Troubleshooting Container Exit Codes (Exit 0, 1, 126, 127, 137, 143)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Every time a container stops, its PID 1 process returns a numeric exit code from 0 to 255 that immediately tells you whether it finished cleanly, crashed from an application bug, failed to launch its binary, or was terminated by a Linux signal. Memorizing the core codes—0 (clean exit), 1 (app error), 126 (not executable), 127 (command not found), 137 (SIGKILL / OOM kill), and 143 (SIGTERM)—lets you diagnose most container crashes in seconds before even opening application logs.",
+      "underTheHood": "POSIX shells and container runtimes encode fatal Linux signals as 128 + signal_number: SIGTERM (signal 15) produces exit code 143 (128 + 15), while SIGKILL (signal 9) produces exit code 137 (128 + 9). Exit 137 has two distinct causes—either the kernel's cgroup OOM killer terminated the container for exceeding its memory limit (flagged by .State.OOMKilled: true in docker inspect), or docker stop's 10-second grace period expired because PID 1 ignored SIGTERM and Docker forcibly sent SIGKILL. Exit 126 indicates the entrypoint exists but lacks execute permissions (+x) or has the wrong CPU architecture/dynamic linker (e.g., glibc binary on musl Alpine), while 127 indicates a missing binary in PATH or Windows CRLF line endings corrupting a shell script's shebang (#!/bin/sh\\r).",
+      "exampleLabel": "Docker CLI",
+      "example": "# Inspect exact exit code, OOMKilled flag, and error message of a stopped container\ndocker inspect my-api --format \\\n  'Status={{.State.Status}} ExitCode={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}} Error={{.State.Error}}'\n\n# Check the last 50 log lines with timestamps right before exit\ndocker logs --tail 50 --timestamps my-api\n\n# Reproduce Exit 137 via cgroup OOM kill (allocating >32MB inside a 32MB cap)\ndocker run --name oom-test --memory 32m --memory-swap 32m alpine:3.20 \\\n  sh -c 'head -c 64m /dev/zero | tail'\ndocker inspect oom-test --format 'Exit={{.State.ExitCode}} OOM={{.State.OOMKilled}}'\ndocker rm oom-test",
+      "productionUseCase": "On-call engineers triaging CrashLoopBackOff or restart-loop alerts check the container exit code and OOMKilled boolean first: an Exit 137 with OOMKilled=true points immediately to a memory leak or undersized cgroup limit (such as V8 --max-old-space-size or Go GOMEMLIMIT misconfiguration), whereas Exit 137 with OOMKilled=false points to a broken PID 1 SIGTERM handler during rolling deploys.",
+      "pitfalls": [
+        "Assuming every Exit 137 is an Out-Of-Memory kill; if a container ignores SIGTERM during docker stop, Docker sends SIGKILL after 10 seconds and also reports Exit 137 with OOMKilled=false.",
+        "Debugging Exit 127 ('not found') when the binary clearly exists inside the container—this frequently happens when a dynamically linked glibc binary is copied onto a musl-based Alpine image or a shell script has Windows CRLF (\\r\\n) line endings.",
+        "Wrapping a process in shell-form CMD/ENTRYPOINT so /bin/sh runs as PID 1 and swallows SIGTERM, turning graceful Exit 0/143 shutdowns into abrupt 10-second delayed Exit 137 kills."
+      ],
+      "whenToUse": "Always inspect docker inspect .State.ExitCode and .State.OOMKilled alongside container logs and kernel dmesg as the first triage step for any crashed or restarting container.",
+      "whenNotToUse": "Do not assume Exit 0 guarantees business-logic success in poorly written entrypoint scripts that fail to use set -e or forget to propagate the exit code of a backgrounded child process.",
+      "relatedTerms": [
+        {
+          "label": "PID 1 Signal Handling & SIGTERM Traps",
+          "href": "#docker-048",
+          "relation": "Next"
+        },
+        {
+          "label": "Hard & Soft Memory Limits & OOM Killer",
+          "href": "#docker-053",
+          "relation": "Related"
+        },
+        {
+          "label": "V8 Heap Sizing Inside Containers",
+          "href": "nodejs-patterns.html#nodejs-patterns-075",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
