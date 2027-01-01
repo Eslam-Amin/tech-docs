@@ -782,6 +782,366 @@ window.GLOSSARY_TRACKS["git"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 21,
+      "id": "git-021",
+      "term": "What a Branch Really Is (41-Byte Movable Commit Pointer)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Unlike legacy version control systems that copy entire directory trees when branching, a Git branch is nothing more than a tiny, movable label pointing to a single commit hash. Creating a branch does not duplicate files or history; it simply writes a 40-character hexadecimal SHA-1 commit ID plus a trailing newline (41 bytes total) into a plain text file. As you record new commits on that branch, Git advances only that pointer forward while leaving all other branch pointers untouched.",
+      "underTheHood": "Every local branch lives as a loose reference file under .git/refs/heads/<branch-name> (or packed inside .git/packed-refs after garbage collection) containing the 40-byte hex SHA-1 (or 64-byte SHA-256) of its tip commit plus a newline. The special symbolic reference .git/HEAD stores 'ref: refs/heads/<active-branch>' so Git knows which branch pointer to rewrite when git commit creates a new commit object whose parent is the previous tip. Because commits are immutable nodes in a Directed Acyclic Graph (DAG), creating, renaming, or deleting a branch is an O(1) filesystem metadata update that takes milliseconds regardless of repository size.",
+      "exampleLabel": "Git CLI",
+      "example": "# Create a new branch pointer at the current commit without switching\ngit branch feature/billing-webhooks\n\n# Inspect the raw 41-byte ref file on disk (40 hex chars + newline)\ncat .git/refs/heads/feature/billing-webhooks\nwc -c .git/refs/heads/feature/billing-webhooks\n\n# See how HEAD symbolically points to the currently active branch\ncat .git/HEAD\n\n# List all local branches with their tip SHA and upstream tracking info\ngit branch -vv",
+      "productionUseCase": "Backend teams isolate every Jira ticket, bugfix, and schema migration on a short-lived feature branch off main so work-in-progress never destabilizes the shared integration line. Because branches cost 41 bytes, CI pipelines and engineers can spin up dozens of experimental spikes per day, run automated test suites per branch, and delete merged branch pointers immediately without bloating repository storage.",
+      "pitfalls": [
+        "Assuming deleting a merged branch deletes its commits: git branch -d only removes the 41-byte ref file, while the commits remain reachable via the merge commit on main (and unmerged commits remain recoverable via git reflog until GC expires them).",
+        "Using slash-prefixed branch names that collide with existing branch names: because loose refs map to directories under .git/refs/heads/, you cannot have both a branch named 'release' (a file) and 'release/v2' (a file inside directory 'release').",
+        "Forgetting that git branch <name> only creates the pointer and does not switch HEAD to it, causing engineers to accidentally commit subsequent work onto main instead of the new branch."
+      ],
+      "whenToUse": "Create a dedicated branch before starting any feature, refactor, experiment, or hotfix so your commits stay isolated from main and can be reviewed, tested, or discarded independently.",
+      "whenNotToUse": "Avoid creating long-lived, diverging branches for static environment configuration (such as permanent dev/staging/prod branches); use immutable build artifacts and environment config injection instead to prevent perpetual merge drift.",
+      "relatedTerms": [
+        {
+          "label": "The .git Directory Anatomy",
+          "href": "#git-003",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Creating & Switching Branches Safely (git switch)",
+          "href": "#git-022",
+          "relation": "Next"
+        },
+        {
+          "label": "Reference Storage Backends (Loose, packed-refs & Reftable)",
+          "href": "#git-072",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 22,
+      "id": "git-022",
+      "term": "Creating & Switching Branches Safely (git switch vs. Legacy checkout)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Historically, git checkout was overloaded to both switch branches and discard uncommitted file changes, leading to accidental data loss when a filename matched a branch name. Modern Git (2.23+) splits those responsibilities cleanly: git switch exclusively manages branch pointers and HEAD, while git restore exclusively modifies files in the Working Directory and Staging Index. Using git switch makes branch navigation explicit and eliminates the ambiguity of legacy checkout.",
+      "underTheHood": "When you run git switch <branch>, Git updates .git/HEAD to point to refs/heads/<branch>, compares the target branch's root tree against both HEAD and the Staging Index, and updates the Working Directory to match the target snapshot. If uncommitted local edits touch files that differ between the current commit and the target branch, Git aborts the switch to prevent overwriting your work unless you pass --merge (3-way merge of dirty changes) or --discard-changes. Passing -c <new-branch> atomically creates the new ref file under .git/refs/heads/ and updates HEAD in one transaction.",
+      "exampleLabel": "Git CLI",
+      "example": "# Create and immediately switch to a new branch from current HEAD\ngit switch -c feat/oauth-pkce\n\n# Create a branch starting from a specific remote ref or tag\ngit switch -c hotfix/token-expiry origin/main\n\n# Switch back to the previously checked-out branch (toggles like cd -)\ngit switch -\n\n# Switch to a remote branch automatically (DWIM creates local tracking branch)\ngit switch release/2.4\n\n# Carry uncommitted edits across branches via a 3-way merge if safe\ngit switch --merge main",
+      "productionUseCase": "During an active production incident, an engineer working on a multi-file refactor can switch cleanly to a fresh hotfix branch based on origin/main without risking accidental file overwrites from a mistyped checkout path. Teams standardize on git switch and git restore in onboarding docs so junior developers never accidentally wipe unstaged work with git checkout -- .",
+      "pitfalls": [
+        "Expecting git switch to accept a raw commit SHA or tag directly: by default git switch refuses to detach HEAD and requires the explicit --detach (-d) flag, which is a safety feature rather than a bug.",
+        "Switching branches with uncommitted edits to files that are identical on both branches: Git silently carries those dirty modifications over to the new branch, where they can be accidentally staged and committed onto the wrong feature.",
+        "Running legacy git checkout <name> when a file and a branch share the same name, causing Git to error out or behave unexpectedly without a '--' path disambiguator."
+      ],
+      "whenToUse": "Use git switch for all everyday branch creation (-c), branch toggling (-), and local-tracking checkout of remote branches in Git 2.23 and newer.",
+      "whenNotToUse": "Do not use git switch to discard edits in specific files or restore a file from another commit; use git restore (--staged / --source) for file-level operations, or git worktree when you need two branches checked out simultaneously.",
+      "relatedTerms": [
+        {
+          "label": "What a Branch Really Is (41-Byte Pointer)",
+          "href": "#git-021",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Detached HEAD State",
+          "href": "#git-023",
+          "relation": "Next"
+        },
+        {
+          "label": "Discarding Working & Staged Edits Safely (git restore)",
+          "href": "#git-013",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 23,
+      "id": "git-023",
+      "term": "Detached HEAD State (Inspecting Commits & Rescuing Orphaned Work)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Normally, HEAD points indirectly to a commit by naming a branch (a symbolic reference). In a detached HEAD state, HEAD points directly to a raw 40-character commit SHA instead of any branch name—which happens whenever you check out a tag, a remote-tracking ref like origin/main, or a historical commit hash. Detached HEAD is completely safe for read-only inspection, testing, or bisecting, but any new commits made while detached are not referenced by any branch and will become orphaned the moment you switch away.",
+      "underTheHood": "Instead of containing 'ref: refs/heads/main', the .git/HEAD file stores the literal 40-byte commit hash (e.g., 9f3a1c...). When you run git commit while detached, Git creates a valid commit object whose parent is the previous SHA and overwrites .git/HEAD with the new SHA, without updating any file under .git/refs/heads/. If you subsequently switch back to a named branch, those commits become unreachable from refs/heads/*, though Git still records their hashes in .git/logs/HEAD (the reflog) for at least 30 days by default (gc.reflogExpireUnreachable) before garbage collection prunes them.",
+      "exampleLabel": "Git CLI",
+      "example": "# Intentionally enter detached HEAD to test a tagged release snapshot\ngit switch --detach v2.8.0\n\n# Verify HEAD points to a raw SHA rather than a symbolic ref\ncat .git/HEAD\n\n# Suppose you made experimental commits while detached—rescue them right now!\ngit switch -c rescue/v2.8-patch\n\n# If you ALREADY switched away and lost detached commits, find the SHA in reflog\ngit reflog -n 10\ngit branch rescue/orphaned-work HEAD@{2}",
+      "productionUseCase": "CI/CD runners almost always check out repositories in a detached HEAD state at the exact commit SHA triggered by a pull request or release tag so builds are strictly deterministic. Engineers also use detached HEAD locally to compile and reproduce a customer bug against a historical release tag without cluttering the repository with throwaway branches.",
+      "pitfalls": [
+        "Making several commits while in detached HEAD and then switching back to main without creating a branch first, leaving the work invisible in git log until recovered via git reflog.",
+        "Panicking and running git reset --hard or re-cloning the repository when seeing the 'You are in detached HEAD state' warning, which destroys the local reflog needed for instant recovery.",
+        "Checking out origin/main directly (git checkout origin/main) expecting to work on main, when remote-tracking refs are read-only snapshots that always place HEAD in detached state."
+      ],
+      "whenToUse": "Use detached HEAD (via git switch --detach <rev>) for read-only archaeology, reproducing regressions at a specific tag or commit, running git bisect, or deterministic CI build checkouts.",
+      "whenNotToUse": "Do not author new feature commits in detached HEAD; if you decide to keep changes started while detached, immediately anchor them to a named branch with git switch -c <branch-name>.",
+      "relatedTerms": [
+        {
+          "label": "Creating & Switching Branches Safely (git switch)",
+          "href": "#git-022",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Recovering Lost Commits with git reflog",
+          "href": "#git-048",
+          "relation": "Next"
+        },
+        {
+          "label": "Automated Binary-Search Bug Hunting (git bisect)",
+          "href": "#git-049",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 24,
+      "id": "git-024",
+      "term": "Fast-Forward Merge vs. Explicit Merge Commit (git merge --no-ff)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "When merging branch B into branch A, if A has not received any new commits since B branched off, Git does not need to combine divergent histories—it can simply slide A's 41-byte pointer forward to B's tip commit. This is a fast-forward merge, producing a completely linear history with zero merge commits. Passing --no-ff forces Git to create a true two-parent merge commit even when a fast-forward was possible, permanently preserving the historical boundary of the feature branch.",
+      "underTheHood": "During git merge <target>, Git computes the merge base between HEAD and <target>; if merge-base(HEAD, target) equals HEAD, the merge is a fast-forward candidate. By default (merge.ff = true), Git skips creating a commit object and directly updates refs/heads/<current> to <target>'s SHA while syncing the Index and Working Directory. With --no-ff, Git constructs a new commit object whose tree equals <target>'s tree, whose first parent (^1) is the old HEAD, and whose second parent (^2) is <target>, recording the exact grouping of commits introduced by the branch.",
+      "exampleLabel": "Git CLI",
+      "example": "# Default fast-forward merge (fails only if diverged? No, falls back to 3-way)\ngit switch main\ngit merge feature/small-typo\n\n# Enforce fast-forward ONLY (abort safely if main has diverged)\ngit merge --ff-only origin/main\n\n# Force an explicit 2-parent merge commit to preserve feature grouping\ngit merge --no-ff feature/payment-retries -m \"Merge feature/payment-retries (#412)\"\n\n# Visualize the difference with first-parent history (one line per merged feature)\ngit log --oneline --graph --first-parent -n 10",
+      "productionUseCase": "Teams using explicit merge commits (--no-ff) can run git log --first-parent main to view a clean high-level changelog where every entry is a single merged pull request, and can revert an entire multi-commit feature with a single git revert -m 1 command. Conversely, teams pulling upstream updates locally enforce --ff-only (via git config --global pull.ff only) so local branches never accumulate accidental noise merge commits.",
+      "pitfalls": [
+        "Allowing default git merge on a local branch when syncing with origin/main: if both sides diverged, Git silently creates an unintended reverse merge commit ('Merge branch main of ... into main') that pollutes PR history.",
+        "Using fast-forward merges for multi-commit features and later trying to roll back the entire feature in production, forcing engineers to hunt down and revert 5–10 individual commits instead of one merge commit.",
+        "Forgetting that --no-ff merge commits require --first-parent in git log and -m 1 in git revert to navigate the mainline cleanly."
+      ],
+      "whenToUse": "Use --ff-only when updating local tracking branches from a remote or integrating trivial single-commit updates; use --no-ff when merging multi-commit feature branches into main if your team values grouping commits by PR and single-commit feature rollbacks.",
+      "whenNotToUse": "Avoid --no-ff if your repository enforces a strictly linear history (e.g., via squash-and-merge or rebase-and-merge GitHub rulesets), where merge commits are rejected by branch protection.",
+      "relatedTerms": [
+        {
+          "label": "Three-Way Merge Algorithm & Merge Base",
+          "href": "#git-025",
+          "relation": "Next"
+        },
+        {
+          "label": "Squash Merging (git merge --squash)",
+          "href": "#git-026",
+          "relation": "Related"
+        },
+        {
+          "label": "Ancestry References (HEAD~N vs. HEAD^N)",
+          "href": "#git-029",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 25,
+      "id": "git-025",
+      "term": "Three-Way Merge Algorithm & Lowest Common Ancestor (Merge Base)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "When two branches have both moved forward with new commits since they diverged, Git cannot just compare the two branch tips—knowing two files differ does not tell you which side changed a line and which side left it untouched. Instead, Git locates the Lowest Common Ancestor (the merge base) where the branches split, then compares both tips against that shared ancestor. Any change made on only one branch is accepted automatically; a conflict occurs only when both branches modified the exact same region (or deleted/modified the same file) differently.",
+      "underTheHood": "Git executes a breadth-first DAG traversal (exposed via git merge-base A B) to find the common ancestor commit O. Modern Git defaults to the ORT (Ostensibly Recursive's Twin) merge strategy, which computes two tree diffs (O->A and O->B), detects renames via similarity scoring, merges non-overlapping hunks in memory, and writes a new commit object with two parents (A as ^1, B as ^2). In criss-cross merge topologies where multiple lowest common ancestors exist, ORT recursively synthesizes a virtual merge-base tree from those ancestors before performing the outer three-way merge.",
+      "exampleLabel": "Git CLI",
+      "example": "# Find the exact Lowest Common Ancestor (merge base) of two branches\ngit merge-base main feature/rate-limiter\n\n# Inspect all common ancestors (reveals criss-cross merges if >1 SHA)\ngit merge-base --all main feature/rate-limiter\n\n# Preview what a 3-way merge would change without touching working tree (Git 2.38+)\ngit merge-tree --write-tree main feature/rate-limiter\n\n# Perform the 3-way merge on main using the default ORT strategy\ngit switch main\ngit merge feature/rate-limiter",
+      "productionUseCase": "Understanding the merge base explains why GitHub Pull Requests show only your feature's changes even when main has advanced by 50 commits: the PR diff is computed against merge-base(main, feature). Server-side mergeability checks also use git merge-tree --write-tree to perform in-memory 3-way merges without needing a working directory checkout.",
+      "pitfalls": [
+        "Assuming a clean 3-way merge with zero conflicts guarantees working code: semantic conflicts (such as branch A renaming a function signature while branch B adds a new call site in another file) merge cleanly at the text level and only fail in CI compilation or tests.",
+        "Misinterpreting why a previously deleted line reappears after a complex merge: if a branch was merged, reverted, and later re-merged, the merge base shifts to the first merge commit so Git treats the original branch commits as already integrated.",
+        "Ignoring criss-cross merges created by repeatedly merging two long-lived branches back and forth, which produces multiple merge bases and confusing conflict resolutions."
+      ],
+      "whenToUse": "Use 3-way merges whenever integrating diverged branches where preserving true commit timestamps, parent topology, and cryptographic commit signatures matters.",
+      "whenNotToUse": "Avoid 3-way merge commits if your team requires a strictly linear commit history on main for simplified git bisecting; use rebase or squash-merge instead.",
+      "relatedTerms": [
+        {
+          "label": "Fast-Forward Merge vs. Explicit Merge Commit",
+          "href": "#git-024",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Anatomy of a Merge Conflict & Conflict Markers",
+          "href": "#git-027",
+          "relation": "Next"
+        },
+        {
+          "label": "Revision Ranges: A..B vs. A...B",
+          "href": "#git-030",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 26,
+      "id": "git-026",
+      "term": "Squash Merging (git merge --squash) & PR History Trade-offs",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A squash merge takes the net diff of an entire feature branch—whether it has 3 commits or 40 work-in-progress 'fix typo' commits—and stages all of those changes onto the target branch so you can record them as a single, atomic commit. Crucially, git merge --squash does not record the feature branch as a second parent in the commit graph. Main gets a spotless linear history where one commit equals one PR, at the cost of severing the parent link back to the original feature branch.",
+      "underTheHood": "When you run git merge --squash <branch>, Git executes the exact same 3-way ORT merge algorithm against the merge base to compute the combined tree and updates the Staging Index and Working Directory. However, unlike a normal merge, it intentionally omits writing .git/MERGE_HEAD and does not auto-commit; instead it writes a summary of the squashed commit messages into .git/SQUASH_MSG. When you run git commit, Git creates an ordinary single-parent commit whose sole parent is HEAD, leaving the source branch's commits unmerged in the DAG.",
+      "exampleLabel": "Git CLI",
+      "example": "# Switch to main and stage the net diff of the feature branch without committing\ngit switch main\ngit merge --squash feature/search-filters\n\n# Review the combined staged changes before creating the single atomic commit\ngit diff --staged --stat\n\n# Commit with a clean Conventional Commit title (overrides verbose SQUASH_MSG)\ngit commit -m \"feat(search): add faceted price and category filters (#518)\"\n\n# Delete the feature branch using -D (because -d sees it as unmerged in the DAG!)\ngit branch -D feature/search-filters",
+      "productionUseCase": "High-velocity product teams configure GitHub and GitLab repositories to enforce 'Squash and Merge' on pull requests so every commit on main compiles, passes CI, corresponds 1-to-1 with a reviewed PR, and can be reverted cleanly with a single git revert <sha> without dealing with -m parent numbers.",
+      "pitfalls": [
+        "Continuing to commit on a feature branch after it was squash-merged into main and later trying to merge it again: because no merge parent link was recorded, Git replays already-applied hunks and triggers massive duplicate conflicts.",
+        "Running git branch -d <feature> after a squash merge and getting 'error: The branch is not fully merged'—Git cannot tell via the DAG that the branch's tree was already landed, requiring git branch -D after verifying the PR landed.",
+        "Squashing a massive multi-week branch that mixes unrelated refactors and bugfixes into one giant 3,000-line commit, which ruins git blame granularity and makes git bisect pinpoint an entire sprint instead of one small change."
+      ],
+      "whenToUse": "Use squash merging for small-to-medium feature PRs whose intermediate commits are noisy WIP checkpoints, especially when your team wants a clean linear main history and effortless single-commit reverts.",
+      "whenNotToUse": "Do not squash-merge long-lived shared branches that other developers are branching off of, or stacked PRs where downstream branches depend on the parent SHAs of the merged branch.",
+      "relatedTerms": [
+        {
+          "label": "Three-Way Merge Algorithm & Merge Base",
+          "href": "#git-025",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Interactive Rebase (git rebase -i)",
+          "href": "#git-043",
+          "relation": "Related"
+        },
+        {
+          "label": "Conventional Commits & Automated Changelog",
+          "href": "#git-054",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 27,
+      "id": "git-027",
+      "term": "Anatomy of a Merge Conflict & Resolving Conflict Markers (diff3 / zdiff3)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A merge conflict is not an error—it is Git pausing to ask a human engineer to make a judgment call because both branches edited the same lines differently and no algorithm can safely guess intent. By default, Git inserts two-way markers showing only 'ours' (HEAD) and 'theirs' (incoming), which hides what the code looked like before either branch touched it. Enabling the zdiff3 conflict style adds the original merge-base section between them, making it immediately obvious what each side actually changed.",
+      "underTheHood": "When a conflict occurs during a merge, Git leaves the repository in an in-progress merge state (.git/MERGE_HEAD exists) and stores up to three versions of each conflicted file in the binary Staging Index (.git/index): stage 1 is the common ancestor (base), stage 2 is ours (HEAD), and stage 3 is theirs (MERGE_HEAD). In the Working Directory, Git writes the merged file with conflict markers (<<<<<<< HEAD, ||||||| base, =======, >>>>>>> branch). Running git add <file> collapses stages 1–3 back into a single resolved stage 0 entry, signaling to Git that the file is ready to commit.",
+      "exampleLabel": "Git Config",
+      "example": "# Enable zealous diff3 globally so every conflict shows the original base code\ngit config --global merge.conflictStyle zdiff3\n\n# Inspect all unmerged paths and their index stages (1=base, 2=ours, 3=theirs)\ngit ls-files -u\n\n# Example zdiff3 conflict block in a conflicted file:\n# <<<<<<< HEAD\n# timeoutMs = 5000\n# ||||||| merged common ancestors\n# timeoutMs = 3000\n# =======\n# timeoutMs = 10000\n# >>>>>>> feature/slow-report-timeout\n\n# After editing and removing all markers, verify no stray markers remain, then stage\ngit diff --check\ngit add config/timeouts.ts\ngit commit",
+      "productionUseCase": "During high-concurrency releases where multiple engineers edit shared routing tables, dependency manifests, or schema files, configuring merge.conflictStyle = zdiff3 cuts conflict resolution errors dramatically because engineers can immediately see whether a line was added by branch A or deleted by branch B rather than guessing from two conflicting blocks.",
+      "pitfalls": [
+        "Accidentally committing unresolved conflict markers (<<<<<<<, =======, >>>>>>>) into source files or YAML manifests because the engineer staged the file without running git diff --check or linting.",
+        "Blindly running git checkout --ours or --theirs across an entire conflicted file, silently discarding unrelated non-conflicting fixes that the other branch made elsewhere in the same file.",
+        "Confusing 'ours' and 'theirs' during a rebase versus a merge: during git merge, ours (stage 2) is your current branch; during git rebase, Git checks out the upstream target first, so ours and theirs are flipped!"
+      ],
+      "whenToUse": "Enable merge.conflictStyle = zdiff3 globally on every developer workstation and inspect git diff --check before staging any manually resolved file.",
+      "whenNotToUse": "Do not manually resolve conflicts in auto-generated lockfiles (package-lock.json, go.sum, pnpm-lock.yaml); instead accept one side (git checkout --ours) and regenerate the lockfile with the package manager so cryptographic hashes stay valid.",
+      "relatedTerms": [
+        {
+          "label": "Three-Way Merge Algorithm & Merge Base",
+          "href": "#git-025",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Aborting, Continuing & Auditing Merges",
+          "href": "#git-028",
+          "relation": "Next"
+        },
+        {
+          "label": "The Binary Staging Index Format (Merge Stages 0–3)",
+          "href": "#git-067",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 28,
+      "id": "git-028",
+      "term": "Aborting, Continuing & Auditing Merges (git merge --abort & git log --merge)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "While a merge is paused on conflicts, Git enters a dedicated transactional state where you can inspect exactly which commits caused the collision, resolve files incrementally, or bail out cleanly as if the merge never started. Knowing how to abort safely, resume cleanly, and audit how a past merge was resolved prevents half-finished merges and 'evil merges' from sneaking into production.",
+      "underTheHood": "An active conflicted merge is tracked by state files in .git/: MERGE_HEAD (the incoming commit SHA), ORIG_HEAD (the pre-merge HEAD), MERGE_MODE, and MERGE_MSG. Running git merge --abort reconstructs the pre-merge state via an internal reset to ORIG_HEAD while preserving any unrelated untracked files (unlike git reset --hard HEAD if dirty changes existed before the merge, though starting a merge with a clean working tree is always safest). Running git merge --continue verifies that no unmerged stage 1–3 entries remain in .git/index and delegates to git commit using MERGE_MSG.",
+      "exampleLabel": "Git CLI",
+      "example": "# While paused in a conflict, inspect ONLY commits touching conflicted files\ngit log --merge --oneline --left-right -p\n\n# Inspect the combined diff of your conflict resolutions so far\ngit diff\n\n# Option A: Abort the merge completely and restore pre-merge state\ngit merge --abort\n\n# Option B: After resolving and staging all files, finalize the merge commit\ngit add -u\ngit merge --continue\n\n# Audit a completed merge commit for manual changes ('evil merge' check)\ngit show --cc <merge-commit-sha>",
+      "productionUseCase": "During code review of a complex release merge, staff engineers run git show --cc <merge-sha> (combined diff) to audit only lines that differ from BOTH parents—instantly surfacing manual conflict-resolution edits or unintended 'evil merge' logic changes without wading through thousands of cleanly merged lines.",
+      "pitfalls": [
+        "Starting a merge with uncommitted changes in the Working Directory and then running git merge --abort: Git warns that it may be unable to perfectly reconstruct pre-merge unstaged edits, risking data loss.",
+        "Introducing unrelated feature edits or bugfixes inside a merge commit during conflict resolution (an 'evil merge'), which makes git log -p hide those changes by default and breaks git bisect assumptions.",
+        "Running git merge --quit instead of --abort by mistake: --quit removes .git/MERGE_HEAD but leaves all conflicted markers and staged files dirty in the Working Directory."
+      ],
+      "whenToUse": "Use git log --merge during complex conflicts to see the exact commits from both sides that touched the conflicting lines, git merge --abort whenever a merge turns out to target the wrong branch, and git show --cc to audit merge commits.",
+      "whenNotToUse": "Do not run git merge --abort after you have already run git merge --continue or git commit; once the merge commit is recorded, MERGE_HEAD is gone and you must undo it with git reset (if unpushed) or git revert -m 1 (if pushed).",
+      "relatedTerms": [
+        {
+          "label": "Anatomy of a Merge Conflict & Conflict Markers",
+          "href": "#git-027",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Automating Repeated Conflict Resolutions with git rerere",
+          "href": "#git-047",
+          "relation": "Next"
+        },
+        {
+          "label": "Safe Public Undo with git revert",
+          "href": "#git-032",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 29,
+      "id": "git-029",
+      "term": "Ancestry References (HEAD~N vs. HEAD^N on Merge Commits)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Git lets you navigate the commit graph relative to any ref using two similar-looking operators that mean very different things: tilde (~) walks vertically back along the first-parent lineage, while caret (^) selects horizontally among a merge commit's multiple parents. On linear commits, HEAD~1 and HEAD^1 are identical, so many developers assume they are interchangeable—until they hit a merge commit and accidentally select the wrong parent.",
+      "underTheHood": "Every commit object stores an ordered list of zero or more parent headers. The expression <rev>~N follows the first parent (^1) N times in succession, so HEAD~3 is strictly equivalent to HEAD^1^1^1 (three generations back along the mainline). In contrast, <rev>^N selects the Nth parent of <rev> directly: on a two-parent merge commit M, M^1 is the branch you were on when you ran git merge (main), and M^2 is the tip of the branch that was merged in. These operators compose left-to-right, so HEAD~1^2 means 'go one commit back along the first parent, then take its second parent'.",
+      "exampleLabel": "Git CLI",
+      "example": "# Inspect parent commit hashes of the latest merge commit\ngit rev-parse HEAD^1 HEAD^2\n\n# Compare the merged feature's tip (^2) against the mainline before merge (^1)\ngit diff HEAD^1 HEAD^2 --stat\n\n# Walk 3 generations back along mainline (first-parent chain)\ngit log --oneline -n 1 HEAD~3\n\n# Combine operators: 1 step back on mainline, then follow merged branch's parent\ngit show --stat HEAD~1^2~2\n\n# Note: In PowerShell/cmd on Windows, quote caret expressions like \"HEAD^2\"\ngit show --no-patch \"HEAD^2\"",
+      "productionUseCase": "Engineers use HEAD~N and HEAD^N daily when running interactive rebases (git rebase -i HEAD~5), auditing what a merged PR brought in (git diff M^1 M^2), or specifying the mainline parent when reverting a merge commit in production.",
+      "pitfalls": [
+        "Typing HEAD^2 expecting 'two commits ago' instead of 'the second parent of a merge commit': on a normal single-parent commit, HEAD^2 fails with 'ambiguous argument', and on a merge commit it jumps onto the side branch instead of two commits back.",
+        "Forgetting to quote caret (^) expressions in Windows Command Prompt (where ^ is the line-continuation escape character) or zsh with extended globbing, causing HEAD^2 to be mangled before Git receives it.",
+        "Assuming HEAD^1 is always main: if someone merged main into a feature branch and then fast-forwarded main onto the feature branch (a 'foxtrot merge'), ^1 and ^2 are swapped, breaking --first-parent history."
+      ],
+      "whenToUse": "Use ~N whenever you want to walk N commits back along the primary branch history (e.g., HEAD~3), and use ^2 (or ^N) specifically when inspecting or referencing the merged-in side parent of a merge commit.",
+      "whenNotToUse": "Avoid deeply chained relative expressions like HEAD~4^2~3 in automated scripts or incident runbooks; resolve them to explicit commit SHAs with git rev-parse so the reference cannot shift if HEAD moves.",
+      "relatedTerms": [
+        {
+          "label": "Fast-Forward Merge vs. Explicit Merge Commit",
+          "href": "#git-024",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Revision Ranges: Double-Dot (A..B) vs. Symmetric Difference (A...B)",
+          "href": "#git-030",
+          "relation": "Next"
+        },
+        {
+          "label": "How git rev-parse Resolves Symbolic Refs & Commit-ishes",
+          "href": "#git-066",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 30,
+      "id": "git-030",
+      "term": "Revision Ranges: Double-Dot (A..B) vs. Symmetric Difference (A...B)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Git's two-dot (A..B) and three-dot (A...B) range notations are powerful set operations over the commit graph, yet they carry a notorious twist: they mean different things in git log versus git diff. In git log, A..B lists commits reachable from B that are not in A, while A...B lists commits reachable from either A or B but not both (symmetric difference). In git diff, A..B compares the two endpoints directly, whereas A...B compares B against the merge base of A and B—which is exactly how GitHub Pull Request diffs work.",
+      "underTheHood": "For commit-walking commands (git log, git rev-list), A..B is syntactic sugar for ^A B (exclude all commits reachable from A, include all reachable from B), and A...B excludes all commits reachable from any merge base of A and B (optionally annotated with --left-right to show < or > origin). For git diff, which operates on two tree snapshots rather than commit sets, git diff A..B is identical to git diff A B (raw tree comparison), while git diff A...B invokes git merge-base A B internally and runs git diff $(git merge-base A B) B.",
+      "exampleLabel": "Git CLI",
+      "example": "# LOG: Commits on feature branch that are NOT yet in main (what PR will add)\ngit log --oneline main..feature/billing\n\n# LOG: Commits unique to EITHER branch, tagged with < (main) or > (feature)\ngit log --oneline --left-right main...feature/billing\n\n# DIFF: Exact GitHub PR diff (changes on feature since it branched from main)\ngit diff main...feature/billing\n\n# DIFF: Raw endpoint snapshot comparison (includes unrelated main changes too!)\ngit diff main..feature/billing\n\n# Count ahead/behind commits between local branch and upstream\ngit rev-list --left-right --count origin/main...HEAD",
+      "productionUseCase": "CI pipelines run git diff --name-only origin/main...HEAD to detect which microservices or packages were modified by a pull request so only affected test suites and Docker builds execute—without falsely triggering builds for files changed on main after the PR branched.",
+      "pitfalls": [
+        "Running git diff main..feature to review a pull request when main has moved ahead: two-dot diff includes the reverse of every commit added to main since branching, flooding the diff with unrelated deletions.",
+        "Reversing the order in git log main..HEAD vs. git log HEAD..main: main..HEAD shows unpushed/unmerged local commits, whereas HEAD..main shows commits on main that your branch is missing.",
+        "Assuming git diff A...B works when A and B share multiple merge bases (criss-cross merge): Git picks one merge base arbitrarily and warns, which can slightly skew the diff compared to a full 3-way merge preview."
+      ],
+      "whenToUse": "Use git log A..B to inspect commits one branch is ahead of another, git log --left-right A...B to inspect divergence on both sides, and git diff main...feature to preview exact pull request changes since branching.",
+      "whenNotToUse": "Do not use git diff main...feature when you want to see the literal difference between two release tags or verify whether two branches have identical final file contents; use two-argument git diff v1.0 v2.0 for endpoint comparisons.",
+      "relatedTerms": [
+        {
+          "label": "Ancestry References (HEAD~N vs. HEAD^N)",
+          "href": "#git-029",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Three-Way Merge Algorithm & Merge Base",
+          "href": "#git-025",
+          "relation": "Related"
+        },
+        {
+          "label": "Inspecting Unstaged vs. Staged Changes (git diff)",
+          "href": "#git-009",
+          "relation": "Related"
+        }
+      ]
     }
   ]
 };
