@@ -782,6 +782,366 @@ window.GLOSSARY_TRACKS["nodejs-patterns"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 21,
+      "id": "nodejs-patterns-021",
+      "term": "Singleton Pattern & Module-Cache Identity Caveats",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "In Node.js, you rarely need a Java-style private constructor or static getInstance() method because the module loader already caches exported objects by resolved file path. Exporting an instantiated object from a module turns that module into a natural process-wide singleton. However, that identity guarantee only holds as long as every caller resolves to the exact same physical file path and module format.",
+      "underTheHood": "When CommonJS executes require(), Node.js resolves the specifier to a canonical filesystem path and stores the Module record in require.cache keyed by that absolute path; subsequent imports return module.exports directly without re-evaluating the file. ESM maintains a separate internal Module Map keyed by fully resolved file URLs, including query strings. Identity breaks in four common cases: npm installs duplicate nested versions of a package under different node_modules trees, dual CJS/ESM imports load both .cjs and .mjs entrypoints (the dual-package hazard), symlinks are resolved inconsistently without --preserve-symlinks, or case-insensitive filesystems like macOS/Windows import the same file with different casing.",
+      "exampleLabel": "Node.js",
+      "example": "// dbPool.js — Process-wide singleton using globalThis symbol guard\nimport { Pool } from 'pg';\n\n// Symbol.for survives duplicate module loads across CJS/ESM boundaries\nconst POOL_KEY = Symbol.for('app.database.pool.v1');\n\nexport function getDbPool(config = {}) {\n  if (!globalThis[POOL_KEY]) {\n    globalThis[POOL_KEY] = new Pool({\n      connectionString: config.url ?? process.env.DATABASE_URL,\n      max: config.max ?? 20,\n    });\n  }\n  return globalThis[POOL_KEY];\n}",
+      "productionUseCase": "Backend services rely on singleton instances for stateful, resource-heavy infrastructure clients such as PostgreSQL connection pools, Redis clients, OpenTelemetry tracer providers, and structured loggers. Sharing a single pool across all route handlers prevents exhausting database max_connections limits while amortizing TCP and TLS handshakes.",
+      "pitfalls": [
+        "Assuming module exports are globally unique across a monorepo fails when two workspaces resolve different versions of a shared library, silently creating two separate connection pools or telemetry registries.",
+        "Importing a dual-published package via require() in one file and import in another triggers the dual-package hazard, instantiating two independent module states in the same Node.js process.",
+        "Hard-wiring module-level singletons makes unit testing brittle because tests share mutated state unless you reset the cache or inject dependencies explicitly."
+      ],
+      "whenToUse": "Use module-scoped or Symbol.for-guarded singletons for process-wide infrastructure resources (connection pools, metrics registries, config snapshots) where duplicate instances waste OS sockets or split state.",
+      "whenNotToUse": "Avoid singletons for domain services, request-scoped state, or components that require different configurations per tenant or clean isolation in tests; pass instances via explicit Dependency Injection instead.",
+      "relatedTerms": [
+        {
+          "label": "CommonJS Module System & Cache",
+          "href": "#nodejs-patterns-006",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Dependency Injection",
+          "href": "#nodejs-patterns-048",
+          "relation": "Next"
+        },
+        {
+          "label": "sync.Once Lazy Initialization (Go)",
+          "href": "golang.html#golang-036",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 22,
+      "id": "nodejs-patterns-022",
+      "term": "Factory Function Pattern (Encapsulation Without new)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A factory function is a regular function that constructs and returns an object, decoupling callers from how that object is created, configured, or implemented. Unlike ES6 classes invoked with new, factories can enforce true privacy via closure scope, choose between multiple concrete implementations at runtime, and return frozen plain objects without exposing internal class hierarchies.",
+      "underTheHood": "When a factory function executes, V8 allocates a lexical environment (Context) for any local variables captured by returned methods, making those variables unreachable from external property inspection or reflection. Because the factory returns a fresh object literal with methods bound to that closure, callers cannot break invariants by forgetting the new keyword or rebinding this. The trade-off is memory overhead: each factory-created instance allocates its own closure function objects unless shared methods are delegated via a prototype or Object.create().",
+      "exampleLabel": "Node.js",
+      "example": "// createRateLimiter.js — Encapsulated factory without class or `this`\nexport function createRateLimiter({ maxRequests, windowMs }) {\n  // Private state lives in closure scope, unreachable by callers\n  const hits = new Map();\n\n  return Object.freeze({\n    allow(clientId, now = Date.now()) {\n      const recent = (hits.get(clientId) ?? []).filter((t) => now - t < windowMs);\n      if (recent.length >= maxRequests) return false;\n      recent.push(now);\n      hits.set(clientId, recent);\n      return true;\n    },\n    reset(clientId) {\n      hits.delete(clientId);\n    },\n  });\n}",
+      "productionUseCase": "Node.js codebases use factory functions to assemble repositories, HTTP clients, and storage drivers where the concrete implementation depends on runtime configuration (for example, returning an S3Uploader in production and a LocalDiskUploader in development) while hiding credentials and internal caches inside closure scope.",
+      "pitfalls": [
+        "Creating tens of thousands of short-lived objects with closure-captured methods allocates separate function instances per object, increasing V8 heap pressure compared to class methods shared on a prototype.",
+        "Returning objects with inconsistent property shapes from different branches of a factory forces V8 inline caches into polymorphic or megamorphic states, slowing down hot-path property reads.",
+        "Using closure privacy without a clean dispose() method can accidentally retain large configuration objects or buffers in the lexical context long after they are needed."
+      ],
+      "whenToUse": "Use factory functions when you need true state encapsulation without this-binding bugs, want to swap concrete implementations based on runtime config, or are assembling long-lived service collaborators.",
+      "whenNotToUse": "Avoid per-instance closure factories for high-frequency, short-lived value objects (such as AST nodes, stream packets, or vector points) where class prototypes or plain structs with identical V8 shapes perform much better.",
+      "relatedTerms": [
+        {
+          "label": "Revealing Module Pattern",
+          "href": "#nodejs-patterns-009",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Builder Pattern & Fluent APIs",
+          "href": "#nodejs-patterns-023",
+          "relation": "Next"
+        },
+        {
+          "label": "Dependency Injection",
+          "href": "#nodejs-patterns-048",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 23,
+      "id": "nodejs-patterns-023",
+      "term": "Builder Pattern & Fluent Configuration APIs",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "The Builder pattern separates the step-by-step construction of a complex object from its final representation by exposing chainable setter methods that culminate in a build() call. Instead of forcing callers to remember seven positional constructor arguments or a deeply nested options bag with subtle interdependencies, a builder guides configuration progressively and validates invariants once before returning an immutable product.",
+      "underTheHood": "Each fluent method mutates private fields on the builder instance and returns this, enabling method chaining without intermediate allocations. Calling build() runs cross-field validation (for example, verifying that TLS certificates are provided whenever mTLS is enabled), applies defaults, and freezes or seals the resulting configuration object. In Node.js, builders are often combined with immutable cloning or TypeScript phantom types so that forgetting a required step fails at compile time or throws immediately at startup.",
+      "exampleLabel": "Node.js",
+      "example": "// httpRequestBuilder.js — Fluent builder with centralized validation\nexport class HttpRequestBuilder {\n  #method = 'GET';\n  #url = null;\n  #headers = new Map();\n  #timeoutMs = 5000;\n\n  method(verb) { this.#method = verb.toUpperCase(); return this; }\n  url(target) { this.#url = new URL(target); return this; }\n  header(key, value) { this.#headers.set(key.toLowerCase(), value); return this; }\n  timeout(ms) { this.#timeoutMs = ms; return this; }\n\n  build() {\n    if (!this.#url) throw new Error('Builder requires a valid url()');\n    if (this.#timeoutMs <= 0) throw new Error('timeout() must be positive');\n    return Object.freeze({\n      method: this.#method,\n      url: this.#url.toString(),\n      headers: Object.fromEntries(this.#headers),\n      timeoutMs: this.#timeoutMs,\n    });\n  }\n}",
+      "productionUseCase": "SQL query builders (Knex, Kysely), HTTP test clients (Supertest), OpenTelemetry SDK configurators, and schema validators (Zod, Joi) all rely on fluent builders so engineers can compose optional filters, headers, retries, and constraints readably while deferring execution until the chain is complete.",
+      "pitfalls": [
+        "Reusing a mutable builder instance across multiple async requests without resetting or cloning internal collections leaks headers, query parameters, or credentials from one request into the next.",
+        "Returning mutable internal arrays or maps from build() lets callers silently corrupt the built object after validation has already passed.",
+        "Building a fluent class for a simple object with only two or three independent options adds unnecessary boilerplate compared to a single destructured options object."
+      ],
+      "whenToUse": "Use a builder when constructing complex, multi-step objects (queries, HTTP requests, pipeline specs) that have many optional parameters, cross-field validation rules, or conditional assembly steps.",
+      "whenNotToUse": "Avoid builders when a plain options object with destructured defaults ({ host, port = 8080 }) is already clear, self-documenting, and easy to validate in one line.",
+      "relatedTerms": [
+        {
+          "label": "Factory Function Pattern",
+          "href": "#nodejs-patterns-022",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Revealing Constructor Pattern",
+          "href": "#nodejs-patterns-025",
+          "relation": "Next"
+        },
+        {
+          "label": "Functional Options Pattern (Go)",
+          "href": "golang.html#golang-046",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 24,
+      "id": "nodejs-patterns-024",
+      "term": "Prototype & Object Cloning Pattern in JavaScript/Node.js",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "JavaScript is natively prototype-based: objects inherit behavior by delegating property lookups up an internal [[Prototype]] chain rather than copying methods onto every instance. The Prototype pattern leverages this delegation—and structured cloning—to stamp out new objects from pre-configured templates while sharing common methods and safely isolating mutable per-instance state.",
+      "underTheHood": "When V8 reads obj.prop, it checks obj's own properties via its Hidden Class (Map) first; if absent, it walks the internal [[Prototype]] link (set by Object.create(proto) or class syntax) until it finds the property or reaches null. For data templates, shallow copies ({ ...template } or Object.assign) only duplicate top-level references, whereas Node.js's built-in structuredClone() implements the HTML structured clone algorithm natively in V8 to deep-copy nested objects, Maps, Sets, Dates, RegExps, ArrayBuffers, and circular references without JSON serialization loss. Mutating an object's prototype at runtime via Object.setPrototypeOf() invalidates V8 inline caches and deoptimizes property access across dependent call sites.",
+      "exampleLabel": "Node.js",
+      "example": "// jobTemplate.js — Prototype delegation paired with safe deep cloning\nconst jobPrototype = {\n  describe() {\n    return `[${this.queue}] ${this.type} (retries=${this.retry.max})`;\n  },\n  withRetry(max) {\n    // structuredClone isolates nested objects so mutations never bleed\n    const next = Object.assign(Object.create(jobPrototype), structuredClone(this));\n    next.retry.max = max;\n    return next;\n  },\n};\n\nexport function createJob(type, queue = 'default') {\n  const job = Object.create(jobPrototype);\n  return Object.assign(job, { type, queue, retry: { max: 3, backoffMs: 500 } });\n}",
+      "productionUseCase": "Workflow engines, configuration preset loaders, and game or simulation servers use prototype delegation and structuredClone() to instantiate thousands of jobs or tenant configs from base templates without duplicating shared methods or accidentally mutating shared nested defaults.",
+      "pitfalls": [
+        "Using Object.assign() or object spread ({ ...base }) to clone a template with nested objects causes shared-reference bugs where modifying clone.retry.max silently mutates the original template.",
+        "Calling structuredClone() on objects containing functions, symbols, or DOM/socket handles throws a DataCloneError, so behavioral methods must live on a prototype rather than as own properties.",
+        "Copying untrusted user JSON into a plain object without null-prototype guards (Object.create(null)) or key filtering risks prototype pollution via __proto__, constructor, or prototype keys."
+      ],
+      "whenToUse": "Use prototype delegation when many instances share identical methods and you want minimal memory footprint, and use structuredClone() when cloning nested data templates safely.",
+      "whenNotToUse": "Avoid manual Object.create() chains when standard ES6 classes express the same prototype hierarchy more clearly, and avoid structuredClone() in ultra-hot loops where explicit shallow construction is faster.",
+      "relatedTerms": [
+        {
+          "label": "Factory Function Pattern",
+          "href": "#nodejs-patterns-022",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "V8 Hidden Classes & Shapes",
+          "href": "#nodejs-patterns-073",
+          "relation": "Related"
+        },
+        {
+          "label": "Struct Embedding & Composition (Go)",
+          "href": "golang.html#golang-023",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 25,
+      "id": "nodejs-patterns-025",
+      "term": "Revealing Constructor Pattern (Promise-Style Encapsulation)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "The Revealing Constructor pattern exposes privileged mutator functions exclusively to a callback passed into a constructor, then permanently seals the object once construction finishes. Just like new Promise((resolve, reject) => ...), only the creator's executor function can change internal state, while every downstream consumer receives a strictly read-only handle.",
+      "underTheHood": "During construction, the class allocates private state (via #private fields or closure variables) and passes tightly scoped mutator closures into the caller-supplied executor(mutators) function synchronously. Once the constructor returns, no public methods exist on the instance to mutate that state—not even on the prototype. Because the executor runs synchronously before the reference escapes, invariants are established deterministically while preventing external callers from hijacking state transitions.",
+      "exampleLabel": "Node.js",
+      "example": "// immutableBuffer.js — Only the constructor executor receives write access\nexport class ImmutableBuffer {\n  #buffer;\n\n  constructor(size, executor) {\n    const raw = Buffer.alloc(size);\n    this.#buffer = raw;\n    // Expose write capabilities strictly inside the executor callback\n    const modifiers = {\n      write: (str, offset = 0) => raw.write(str, offset, 'utf8'),\n      fill: (val) => raw.fill(val),\n    };\n    executor(modifiers);\n  }\n\n  // Consumers only get read-only access after construction\n  toString(encoding = 'utf8') { return this.#buffer.toString(encoding); }\n  get length() { return this.#buffer.length; }\n}",
+      "productionUseCase": "Node.js core and library authors use the Revealing Constructor pattern in Promises, ReadableStream controllers, and immutable audit or cryptographic payload wrappers so producer code can populate or settle a resource while downstream consumers can safely share it without risk of tampering.",
+      "pitfalls": [
+        "Leaking the modifier callback outside the executor (for example, stashing modifiers.write on an external object) defeats the encapsulation guarantee and allows unexpected late mutations.",
+        "Passing an async executor without handling rejections leaves construction partially initialized if the executor fails after the constructor has already returned.",
+        "Overusing revealing constructors for ordinary mutable entities makes code harder to trace than a straightforward builder or factory function."
+      ],
+      "whenToUse": "Use the Revealing Constructor pattern when an object must be populated or settled exclusively by its creator and treated as tamper-proof read-only state by every downstream consumer.",
+      "whenNotToUse": "Avoid it when the object legitimately needs ongoing state mutations by authorized callers after creation; use a standard class with explicit methods or a State machine instead.",
+      "relatedTerms": [
+        {
+          "label": "Promises & Microtask Resolution",
+          "href": "#nodejs-patterns-010",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Builder Pattern & Fluent APIs",
+          "href": "#nodejs-patterns-023",
+          "relation": "Related"
+        },
+        {
+          "label": "Web Streams API Interoperability",
+          "href": "#nodejs-patterns-039",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 26,
+      "id": "nodejs-patterns-026",
+      "term": "Adapter Pattern (Normalizing Third-Party SDKs & Drivers)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "An Adapter acts like a travel power plug between your application's clean domain interface and a third-party library's incompatible API. By translating method names, payload shapes, and vendor-specific error codes at the boundary, your core business logic stays completely decoupled from whichever cloud SDK, database driver, or payment gateway you plug in underneath.",
+      "underTheHood": "In JavaScript, structural typing (duck typing) means an adapter does not need inheritance or formal interface declarations—it simply exports an object or class implementing the exact method signatures expected by the consumer while wrapping the vendor client in closure or private-field composition. Crucially, a production adapter also normalizes asynchronous contracts (converting legacy callbacks or custom event emitters to standard Promises with AbortSignal support) and maps vendor-specific exceptions (such as AWS S3 NoSuchKey or Redis ECONNREFUSED) into domain-level error classes.",
+      "exampleLabel": "Node.js",
+      "example": "// s3StorageAdapter.js — Normalizing AWS SDK v3 to a clean Storage port\nimport { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';\n\nexport function createS3StorageAdapter(s3Client, bucket) {\n  return {\n    async put(key, body, contentType = 'application/octet-stream') {\n      await s3Client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }));\n    },\n    async get(key) {\n      try {\n        const res = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));\n        return Buffer.from(await res.Body.transformToByteArray());\n      } catch (err) {\n        if (err.name === 'NoSuchKey') return null; // Normalize vendor error\n        throw err;\n      }\n    },\n  };\n}",
+      "productionUseCase": "Production Node.js services wrap object storage (AWS S3 vs. GCS vs. MinIO), email providers (SendGrid vs. SES), and payment gateways (Stripe vs. Adyen) behind thin adapters so teams can swap vendors, upgrade major SDK versions in one file, and run fast in-memory fakes during automated tests.",
+      "pitfalls": [
+        "Leaking vendor-specific error objects, raw HTTP response headers, or pagination tokens out of the adapter silently couples callers back to the underlying SDK.",
+        "Swallowing the original vendor error without attaching it as { cause: err } destroys stack traces and vendor request IDs during production incident triage.",
+        "Adding business logic (such as billing rules or retry policies) inside an adapter blurs architectural boundaries; keep adapters focused strictly on translation."
+      ],
+      "whenToUse": "Use an adapter whenever integrating external SDKs, legacy callback APIs, or infrastructure drivers that you may need to mock in tests, upgrade independently, or replace with another vendor.",
+      "whenNotToUse": "Avoid wrapping stable, ubiquitous Node.js standard-library primitives or thin internal helpers that will never be swapped, as gratuitous wrappers add indirection without decoupling value.",
+      "relatedTerms": [
+        {
+          "label": "Factory Function Pattern",
+          "href": "#nodejs-patterns-022",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Repository Pattern",
+          "href": "#nodejs-patterns-054",
+          "relation": "Next"
+        },
+        {
+          "label": "Implicit Interface Satisfaction (Go)",
+          "href": "golang.html#golang-024",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 27,
+      "id": "nodejs-patterns-027",
+      "term": "Decorator Pattern (Higher-Order Functions & Object Wrapping)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "The Decorator pattern dynamically layers cross-cutting behavior—such as logging, caching, timing, retries, or authorization—onto an existing function or object without modifying its source code. Because JavaScript treats functions as first-class values, decorators are idiomatically written as higher-order functions or wrapper objects that preserve the original contract while intercepting calls before and after delegation.",
+      "underTheHood": "A function decorator accepts a target function fn and returns a new closure that forwards (...args) and preserves async semantics by awaiting fn(...args). For object decorators, composition (wrapping an instance and forwarding methods) is strongly preferred over monkey-patching properties directly onto the target instance, because monkey-patching mutates the object's V8 Hidden Class and affects every other reference holding that object. When stacking multiple decorators (withMetrics(withRetry(withTimeout(fetchUser)))), execution forms an onion where outer decorators wrap the entry and exit of inner ones.",
+      "exampleLabel": "Node.js",
+      "example": "// decorators.js — Composable higher-order async function decorators\nexport function withTiming(name, fn, logger = console) {\n  return async function timed(...args) {\n    const start = performance.now();\n    try {\n      return await fn(...args);\n    } finally {\n      const ms = (performance.now() - start).toFixed(1);\n      logger.info(`[timing] ${name} took ${ms}ms`);\n    }\n  };\n}\n\nexport function withMemoize(fn, ttlMs = 10_000) {\n  const cache = new Map();\n  return async (key) => {\n    const hit = cache.get(key);\n    if (hit && hit.expiresAt > Date.now()) return hit.value;\n    const value = await fn(key);\n    cache.set(key, { value, expiresAt: Date.now() + ttlMs });\n    return value;\n  };\n}",
+      "productionUseCase": "Backend teams compose decorators around repository methods and outbound RPC clients to attach OpenTelemetry timing spans, structured audit logs, TTL caching, and idempotent retry logic cleanly without polluting domain logic with observability boilerplate.",
+      "pitfalls": [
+        "Monkey-patching methods directly onto a shared object instance mutates behavior for every caller in the process and can cause V8 hidden-class transitions that deoptimize hot call sites.",
+        "Forgetting to preserve `this` binding (via fn.apply(this, args)) when decorating class methods causes TypeError: Cannot read properties of undefined inside the wrapped method.",
+        "Stacking too many opaque decorators hides execution order—for example, placing withMemoize outside withAuth could serve cached data to unauthorized callers."
+      ],
+      "whenToUse": "Use decorators to attach reusable, orthogonal cross-cutting concerns (logging, timing, caching, circuit breaking) to functions or service interfaces while keeping core logic pure.",
+      "whenNotToUse": "Avoid decorators when you need to intercept arbitrary unknown property accesses (use ES6 Proxy) or when request-level pipelines need shared context and short-circuiting across many stages (use Middleware).",
+      "relatedTerms": [
+        {
+          "label": "Adapter Pattern",
+          "href": "#nodejs-patterns-026",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Proxy Pattern (ES6 Proxy)",
+          "href": "#nodejs-patterns-029",
+          "relation": "Related"
+        },
+        {
+          "label": "HTTP Middleware Chains (Go)",
+          "href": "golang.html#golang-048",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 28,
+      "id": "nodejs-patterns-028",
+      "term": "Facade Pattern (Simplifying Multi-Subsystem Workflows)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A Facade provides a single, high-level entry point that hides the messy coordination of multiple underlying subsystems behind one clean method. Callers ask the facade to accomplish a cohesive goal—like onboardUser() or publishInvoice()—without needing to know the ordering, retries, or wire formats of the five internal services orchestrated underneath.",
+      "underTheHood": "Unlike an Adapter (which translates one interface into another) or a Decorator (which preserves the exact same interface while adding behavior), a Facade defines a brand-new, coarser-grained API tailored to its callers. Internally, the facade holds references to independent subsystem modules (auth, billing, email, analytics), coordinates their async dependencies (running independent steps in parallel via Promise.all and dependent steps sequentially), and encapsulates partial-failure cleanup or error normalization.",
+      "exampleLabel": "Node.js",
+      "example": "// checkoutFacade.js — Single cohesive entry point over 3 subsystems\nexport function createCheckoutFacade({ inventory, payments, mailer }) {\n  return {\n    async completeOrder({ userId, email, items, paymentToken }) {\n      // 1. Reserve stock first so we never charge for unavailable items\n      const reservation = await inventory.reserve(items);\n      try {\n        const charge = await payments.charge(userId, reservation.totalCents, paymentToken);\n        // 2. Confirm inventory and send receipt concurrently\n        await Promise.all([\n          inventory.commit(reservation.id),\n          mailer.sendReceipt(email, charge.receiptId),\n        ]);\n        return { orderId: reservation.id, receiptId: charge.receiptId };\n      } catch (err) {\n        await inventory.release(reservation.id); // Roll back reservation on failure\n        throw err;\n      }\n    },\n  };\n}",
+      "productionUseCase": "API controllers, CLI commands, and background job handlers call facades (such as OrderCheckoutFacade or TenantProvisioningFacade) so transport layers stay thin while complex multi-service orchestration can be reused identically across REST, GraphQL, and queue workers.",
+      "pitfalls": [
+        "Letting a facade accumulate every workflow in the application turns it into a God Service with dozens of unrelated dependencies and hundreds of lines of tangled logic.",
+        "Hiding too many low-level knobs without an escape hatch forces power callers to bypass the facade and duplicate orchestration logic directly against subsystems.",
+        "Failing to handle partial failures across coordinated subsystems (such as charging a card after inventory commit fails) leaves distributed state inconsistent."
+      ],
+      "whenToUse": "Use a facade when callers repeatedly coordinate multiple subsystems in a fixed sequence and you want a clean, reusable boundary that hides internal wiring and partial-failure cleanup.",
+      "whenNotToUse": "Avoid facades that simply forward calls 1-to-1 to a single underlying service with no orchestration or simplification; that adds an unnecessary passthrough layer.",
+      "relatedTerms": [
+        {
+          "label": "Adapter Pattern",
+          "href": "#nodejs-patterns-026",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Service Layer Pattern",
+          "href": "#nodejs-patterns-050",
+          "relation": "Next"
+        },
+        {
+          "label": "God Service Anti-Pattern",
+          "href": "#nodejs-patterns-051",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 29,
+      "id": "nodejs-patterns-029",
+      "term": "Proxy Pattern (ES6 Proxy Validation, Caching & Lazy Init)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A Proxy stands in front of a target object with the exact same interface, intercepting operations like property reads, writes, function calls, or deletions to enforce validation, lazy initialization, access control, or caching. Unlike manual wrapper objects that must list every method explicitly, JavaScript's built-in ES6 Proxy intercepts operations dynamically at the language level.",
+      "underTheHood": "An ES6 Proxy wraps a target object and a handler containing trap functions (get, set, apply, has, deleteProperty, ownKeys). Every fundamental operation on the proxy invokes the matching trap, which should delegate to Reflect.get/Reflect.set/Reflect.apply so receiver binding (this in getters/setters) and prototype lookups behave identically to standard JS semantics. Because Proxy traps intercept at runtime and bypass V8's fast inline-cache property loads, each proxied property access incurs measurable overhead compared to direct object access; Proxy.revocable() additionally allows severing access to the target permanently.",
+      "exampleLabel": "Node.js",
+      "example": "// validatedConfigProxy.js — Runtime guard & lazy secret resolution\nexport function createConfigProxy(target, secretResolver) {\n  return new Proxy(target, {\n    get(obj, prop, receiver) {\n      if (typeof prop === 'string' && prop.startsWith('secret:')) {\n        return secretResolver(prop.slice(7)); // Lazy secret lookup\n      }\n      if (!(prop in obj)) {\n        throw new ReferenceError(`Unknown config key: ${String(prop)}`);\n      }\n      return Reflect.get(obj, prop, receiver);\n    },\n    set(obj, prop, value, receiver) {\n      if (prop === 'port' && (!Number.isInteger(value) || value < 1 || value > 65535)) {\n        throw new RangeError(`Invalid port: ${value}`);\n      }\n      return Reflect.set(obj, prop, value, receiver);\n    },\n  });\n}",
+      "productionUseCase": "ORM lazy-loading relations, reactive state libraries (Vue 3, MobX), API mock/spy frameworks, and fail-fast configuration objects use ES6 Proxies to intercept arbitrary property accesses, validate runtime mutations, or defer expensive initialization until a property is actually touched.",
+      "pitfalls": [
+        "Wrapping objects that use ES6 #private fields or native internal slots (like Map, Date, or Promise) in a Proxy throws TypeError: Cannot read private member unless methods are explicitly bound to the underlying target in the get trap.",
+        "Omitting Reflect.get(target, prop, receiver) breaks prototype getters that rely on `this` pointing to the proxy or a subclass receiver.",
+        "Placing an ES6 Proxy on a hot-path data structure accessed millions of times per second adds significant CPU overhead because V8 cannot inline direct property offsets."
+      ],
+      "whenToUse": "Use ES6 Proxy when you need generic interception across unknown or dynamic property names—such as runtime schema guards, lazy property loading, revocable access handles, or test spies.",
+      "whenNotToUse": "Avoid ES6 Proxy when wrapping a small, fixed set of known methods (a plain Decorator or wrapper object is faster, easier to debug, and works cleanly with #private fields).",
+      "relatedTerms": [
+        {
+          "label": "Decorator Pattern",
+          "href": "#nodejs-patterns-027",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Async Initialization Queue",
+          "href": "#nodejs-patterns-040",
+          "relation": "Next"
+        },
+        {
+          "label": "Caching Topologies (Systems)",
+          "href": "system-design.html#system-design-036",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 30,
+      "id": "nodejs-patterns-030",
+      "term": "Composite Pattern (Uniform Tree & Rule-Engine Hierarchies)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "The Composite pattern lets you treat individual leaf nodes and nested groups of nodes identically through a single uniform interface. Whether you are evaluating one simple permission rule or a deeply nested tree of AND/OR rule groups, the caller invokes the exact same evaluate() method without checking whether the target is a leaf or a branch.",
+      "underTheHood": "Both leaf objects and composite container objects expose the same structural contract (for example, evaluate(ctx) or getSize()). A leaf computes its result directly from local state, whereas a composite recursively delegates the operation across its children array and combines the results (short-circuiting with every()/some() or aggregating with reduce()). Because JavaScript lacks tail-call optimization in V8, extremely deep user-supplied trees can overflow the call stack unless depth is bounded or traversal is implemented iteratively with an explicit stack.",
+      "exampleLabel": "Node.js",
+      "example": "// ruleComposite.js — Uniform leaf and branch evaluation for feature flags\nexport const equalsRule = (field, expected) => ({\n  evaluate: (ctx) => ctx[field] === expected,\n});\n\nexport const allOf = (...rules) => ({\n  evaluate: (ctx) => rules.every((rule) => rule.evaluate(ctx)),\n});\n\nexport const anyOf = (...rules) => ({\n  evaluate: (ctx) => rules.some((rule) => rule.evaluate(ctx)),\n});\n\n// Leaf and nested groups share the exact same evaluate(ctx) contract\nconst canAccessBeta = allOf(\n  equalsRule('plan', 'enterprise'),\n  anyOf(equalsRule('region', 'us-east'), equalsRule('role', 'admin'))\n);\nconsole.log(canAccessBeta.evaluate({ plan: 'enterprise', region: 'eu', role: 'admin' })); // true",
+      "productionUseCase": "Authorization policy engines (RBAC/ABAC), feature-flag targeting evaluators, virtual filesystem trees, and nested Express/Fastify sub-routers use the Composite pattern so arbitrarily nested policies or route hierarchies compose cleanly without branching on node types.",
+      "pitfalls": [
+        "Allowing untrusted JSON rule trees without enforcing a maximum nesting depth exposes the Node.js process to RangeError: Maximum call stack size exceeded crashes.",
+        "Introducing accidental cycles in a mutable composite graph (adding an ancestor as a child of its own descendant) causes infinite recursion unless cycle detection or immutability is enforced.",
+        "Forcing leaf nodes to implement container-only methods like addChild() violates interface segregation; keep mutation methods on composite constructors rather than the shared read interface."
+      ],
+      "whenToUse": "Use the Composite pattern whenever your domain naturally forms a part-whole tree (rule engines, nested menus, organization charts, file trees) and callers should operate on leaves and subtrees uniformly.",
+      "whenNotToUse": "Avoid Composite for flat collections or graphs with arbitrary cycles and cross-links where tree recursion breaks down; use a normalized graph or adjacency list instead.",
+      "relatedTerms": [
+        {
+          "label": "Factory Function Pattern",
+          "href": "#nodejs-patterns-022",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Strategy Pattern",
+          "href": "#nodejs-patterns-041",
+          "relation": "Next"
+        },
+        {
+          "label": "Chain of Responsibility Pattern",
+          "href": "#nodejs-patterns-044",
+          "relation": "Related"
+        }
+      ]
     }
   ]
 };
