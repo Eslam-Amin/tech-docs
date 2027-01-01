@@ -2202,6 +2202,366 @@ window.GLOSSARY_TRACKS["git"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 61,
+      "id": "git-061",
+      "term": "Git as a Content-Addressable Merkle DAG Filesystem",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "At its core, Git is not a version-control tool bolted onto a file diff engine; it is a content-addressable key-value filesystem layered into a Merkle Directed Acyclic Graph (DAG). Every piece of data—file contents, directory listings, commit snapshots, and annotated tags—is hashed from its exact byte payload and stored under that cryptographic digest. Because directory trees hash the digests of their children and commits hash both their root tree and parent commit digests, a single top-level commit hash mathematically authenticates the entire repository history and every byte of every file in it.",
+      "underTheHood": "The object database under .git/objects acts as an immutable key-value store where keys are 40-hex-character SHA-1 (or 64-hex-character SHA-256) hashes computed over a canonical header-plus-payload byte stream. Changing a single bit in any blob alters its digest, which cascades up through every enclosing tree object, the commit pointing to that tree, and every descendant commit referencing that parent—the defining property of a Merkle tree. Because identical content always hashes to the exact same object ID (OID), Git achieves automatic cross-directory and cross-commit deduplication without storing duplicate blobs. Cycles are structurally impossible because an object cannot embed its own hash inside its payload prior to hashing, guaranteeing an acyclic graph.",
+      "exampleLabel": "Plumbing",
+      "example": "# Verify identical content deduplicates to the exact same object ID\nprintf 'hello merkle dag\\n' | git hash-object -w --stdin\nprintf 'hello merkle dag\\n' | git hash-object -w --stdin\n\n# Trace the Merkle chain from HEAD -> commit -> root tree -> blob\nCOMMIT_OID=$(git rev-parse HEAD)\ngit cat-file -p \"$COMMIT_OID\"          # shows 'tree <oid>' and 'parent <oid>'\nTREE_OID=$(git rev-parse HEAD^{tree})\ngit ls-tree -r \"$TREE_OID\"             # lists every mode, type, OID, and path\n\n# Prove that modifying 1 byte produces a completely different OID\nprintf 'hello merkle dag!\\n' | git hash-object --stdin",
+      "productionUseCase": "Security and build-integrity teams rely on Git's Merkle DAG to guarantee reproducible deployments: pinning a CI pipeline or container image tag to a full commit SHA cryptographically proves that the exact source tree, submodule pointers, and full ancestry match what passed code review, making silent history tampering or bit-rot immediately detectable during fetch or fsck.",
+      "pitfalls": [
+        "Assuming Git tracks file renames explicitly in the object graph; trees only record path-to-blob mappings per snapshot, and rename detection is computed heuristically at diff or merge time by comparing blob OIDs and similarity scores.",
+        "Confusing identical file contents across branches as separate disk copies; because blobs are content-addressed, copying a 50 MB file to ten directories in the same commit only stores one compressed blob in .git/objects.",
+        "Believing amending a commit mutates the existing object in place; objects are strictly immutable, so git commit --amend writes a brand-new commit OID and leaves the old commit unreachable until garbage collection."
+      ],
+      "whenToUse": "Apply the Content-Addressable Merkle DAG mental model whenever diagnosing unexpected commit hash changes during rebases, designing reproducible CI/CD build provenance, or debugging object duplication and repository bloat.",
+      "whenNotToUse": "Do not invoke low-level content-addressing mechanics for routine feature development or explaining basic staging workflows to newcomers, where the Three Trees mental model and porcelain commands are far more actionable.",
+      "relatedTerms": [
+        {
+          "label": "Snapshots, Not Diffs: How Git Actually Models History",
+          "href": "#git-001",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "The Four Git Object Types (blob, tree, commit, tag) Binary Layout",
+          "href": "#git-062",
+          "relation": "Next"
+        },
+        {
+          "label": "Content-Addressable Storage (CAS), Merkle DAGs & Layer SHA256 DiffIDs",
+          "href": "docker.html#docker-069",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 62,
+      "id": "git-062",
+      "term": "The Four Git Object Types (blob, tree, commit, tag) Binary Layout",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Everything Git stores in its object database falls into exactly four primitive object types: blobs hold raw file bytes with no filename or permissions, trees map directory entry names and POSIX modes to blob or subtree hashes, commits bind a single root tree to parent commits plus author/committer metadata, and annotated tags attach a signed or descriptive wrapper around another object. Separating file content (blob) from directory structure (tree) is what allows Git to represent snapshots cheaply while reusing unchanged subtrees across thousands of commits.",
+      "underTheHood": "Every loose object is constructed by concatenating the ASCII type name, a single space (0x20), the decimal byte length of the payload, a NUL byte (0x00), and the raw payload—for example, \"blob 14\\0hello, world!\\n\"—then hashing that exact buffer and zlib-deflating it to disk. Tree payloads are binary (not plain text): each entry is formatted as \"<octal-mode> <filename>\\0<raw-20-byte-hash>\" (or 32 raw bytes under SHA-256), where modes are restricted to 100644 (regular file), 100755 (executable), 120000 (symlink), 40000 (subtree), and 160000 (gitlink/submodule), sorted in Git's tree-entry order where directories sort as if suffixed with '/'. Commit objects are plain-text headers (tree, zero or more parent lines, author, committer, optional gpgsig) followed by a blank line and the commit message; annotated tag objects use object, type, tag, and tagger headers followed by the tag message and optional signature.",
+      "exampleLabel": "Plumbing",
+      "example": "# Inspect the exact type, uncompressed byte size, and decoded body of each object\ngit cat-file -t HEAD                  # commit\ngit cat-file -s HEAD                  # payload size in bytes (excluding header)\ngit cat-file -p HEAD                  # pretty-printed commit headers + message\n\n# Inspect raw tree binary layout via Python zlib decompression\nTREE_OID=$(git rev-parse HEAD^{tree})\ngit cat-file -p \"$TREE_OID\"           # decoded mode, type, OID, and name\ngit cat-file tree \"$TREE_OID\" | xxd | head -n 6\n\n# Inspect an annotated tag object vs. a blob\ngit tag -a v1.0.0 -m 'Release 1.0.0'\ngit cat-file -p v1.0.0                # shows object, type, tag, tagger headers",
+      "productionUseCase": "When writing custom Git server hooks, static-analysis scanners, or forensic recovery scripts that inspect pushed objects before checkout, reading tree and blob objects directly from the object database avoids touching the working directory and handles binary filenames and submodule gitlinks (mode 160000) without shell-escaping bugs.",
+      "pitfalls": [
+        "Expecting tree objects to be newline-delimited UTF-8 text; piping raw git cat-file tree output to grep or sed fails because tree entries embed NUL bytes and raw binary 20-byte or 32-byte object hashes.",
+        "Assuming blobs store file permissions or filenames; changing a file from 0644 to 0755 does not create a new blob—it creates a new tree object pointing to the exact same blob OID with mode 100755.",
+        "Confusing lightweight tags (plain ref files pointing directly to a commit) with annotated tag objects (stored in .git/objects with type 'tag' and their own OID), which breaks scripts expecting git cat-file -t <tag> to return 'tag'."
+      ],
+      "whenToUse": "Understand the exact binary layout of blobs, trees, commits, and tags when writing plumbing automation, verifying raw object hashes externally, implementing Git server protocol tooling, or debugging corrupt object errors.",
+      "whenNotToUse": "Do not parse raw binary tree payloads manually when git ls-tree -z or git cat-file --batch already decodes modes, types, sizes, and NUL-delimited paths safely and portably.",
+      "relatedTerms": [
+        {
+          "label": "Git as a Content-Addressable Merkle DAG Filesystem",
+          "href": "#git-061",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Cryptographic Hashing in Git (SHA-1 Hardening vs. SHA-256 Object Format)",
+          "href": "#git-063",
+          "relation": "Next"
+        },
+        {
+          "label": "Lightweight Tags vs. Annotated Release Tags (git tag -a)",
+          "href": "#git-033",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 63,
+      "id": "git-063",
+      "term": "Cryptographic Hashing in Git (SHA-1 Hardening vs. SHA-256 Object Format)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Git historically relied on 160-bit SHA-1 digests to identify every object, but practical chosen-prefix SHA-1 collision attacks (SHAttered in 2017 and Shambles in 2020) proved that an adversary can craft two distinct payloads with the same SHA-1 hash. To protect repository integrity without breaking the entire ecosystem overnight, Git first deployed a collision-detecting SHA-1 implementation (SHA-1DC) by default and introduced a first-class 256-bit SHA-256 object format (extensions.objectFormat = sha256) for new repositories.",
+      "underTheHood": "Modern Git compiles with Marc Stevens' sha1collisiondetection (SHA-1DC) library enabled by default; while hashing an object, SHA-1DC checks for the cryptanalytic disturbance vectors used by known SHA-1 collision attacks and aborts immediately with a fatal error rather than accepting a crafted collision into .git/objects. In SHA-256 mode, initialized via git init --object-format=sha256, Git sets core.repositoryformatversion = 1 and extensions.objectFormat = sha256 in .git/config, expands object IDs from 20 raw bytes (40 hex chars) to 32 raw bytes (64 hex chars), and stores 32-byte hashes inside binary tree entries, packfile .idx tables, and the staging index. Because SHA-1 and SHA-256 compute completely incompatible object IDs for the same tree and commit history, Git's hash-function transition design relies on bidirectional loose-object mapping tables and protocol capability negotiation (object-format=sha256) rather than mixing both hashes in a single repository.",
+      "exampleLabel": "Git CLI",
+      "example": "# Initialize a new repository using the SHA-256 object format\ngit init --object-format=sha256 sha256-repo\ncd sha256-repo\n\n# Verify repository format version and active hash algorithm\ngit rev-parse --show-object-format    # outputs: sha256\ngit config --list --local | grep -E 'repositoryformatversion|objectformat'\n\n# Create a commit and inspect its 64-character SHA-256 OID\nprintf 'verified payload\\n' > app.txt\ngit add app.txt && git commit -m 'Initial SHA-256 commit'\ngit rev-parse HEAD                    # 64 hex characters (256 bits)",
+      "productionUseCase": "Regulated defense, aerospace, and financial organizations migrating away from FIPS-deprecated SHA-1 use SHA-256 Git repositories on internal Git servers (such as GitLab or Gitea with SHA-256 support) and enforce transfer.fsckObjects = true so SHA-1DC rejects any collision-attack blobs at push boundaries.",
+      "pitfalls": [
+        "Assuming you can push a local SHA-256 repository to a SHA-1 remote hosting provider; GitHub and many legacy CI tools still require SHA-1 repositories, and git push fails during capability negotiation when object formats mismatch.",
+        "Hardcoding 40-character regexes like /^[0-9a-f]{40}$/ in CI scripts, commit hooks, or release parsers, which silently break when run against SHA-256 repositories producing 64-character OIDs.",
+        "Assuming SHA-1DC makes SHA-1 cryptographically secure against all future preimage or novel collision attacks; SHA-1DC only detects known collision-construction patterns, so long-term cryptographic assurance requires SHA-256 plus GPG/SSH commit signing."
+      ],
+      "whenToUse": "Enable SHA-256 object format for greenfield internal repositories where compliance mandates FIPS-approved hashing and every client, server, and CI runner supports Git 2.29+ SHA-256.",
+      "whenNotToUse": "Do not initialize public open-source or multi-vendor repositories with --object-format=sha256 if your hosting platform, IDE plugins, or third-party CI integrations only support SHA-1; rely on SHA-1DC plus cryptographic SSH/GPG signing instead.",
+      "relatedTerms": [
+        {
+          "label": "The Four Git Object Types (blob, tree, commit, tag) Binary Layout",
+          "href": "#git-062",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Cryptographic Commit & Tag Signing (SSH Keys, GPG & Sigstore Gitsign)",
+          "href": "#git-090",
+          "relation": "Related"
+        },
+        {
+          "label": "Cryptographic Hardening, TLS Configs & Constant-Time Ops",
+          "href": "golang.html#golang-098",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 64,
+      "id": "git-064",
+      "term": "Plumbing vs. Porcelain: Inspecting & Creating Raw Objects (cat-file, hash-object)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Git deliberately splits its command surface into two layers: porcelain commands (status, commit, log, checkout) designed for human ergonomics whose output formatting can evolve across releases, and plumbing commands (cat-file, hash-object, ls-tree, rev-list, for-each-ref) designed as stable, scriptable low-level primitives that manipulate the object database and refs directly. Mastering cat-file and hash-object gives you X-ray vision into the repository, letting you read, verify, or write raw objects without touching the working tree or triggering porcelain side effects.",
+      "underTheHood": "git hash-object computes the canonical \"<type> <size>\\0<content>\" digest for a file or stdin stream and, with -w, writes the zlib-compressed loose object atomically into .git/objects/<first-2-hex>/<remaining-hex> via a temporary file and rename; adding --no-filters bypasses .gitattributes clean filters for exact raw hashing. git cat-file performs the inverse lookup across loose objects and packfile .idx/.pack pairs: -t prints type, -s prints uncompressed size, -e checks existence via exit code, and -p pretty-prints the decoded object. For high-throughput inspection of thousands of objects, git cat-file --batch and --batch-check read OIDs from stdin in a single long-lived process, avoiding the massive fork/exec overhead of spawning one Git subprocess per object.",
+      "exampleLabel": "Plumbing",
+      "example": "# Compute a blob OID without writing (-w writes it to .git/objects)\nOID=$(printf 'config_version=42\\n' | git hash-object -w --stdin)\necho \"Stored blob: $OID\"\n\n# Inspect type, size, existence, and contents via cat-file\ngit cat-file -e \"$OID\" && echo \"Object exists\"\ngit cat-file -t \"$OID\"                # blob\ngit cat-file -s \"$OID\"                # 18\ngit cat-file -p \"$OID\"                # config_version=42\n\n# High-speed batch inspection of all objects in HEAD's tree\ngit ls-tree -r HEAD | awk '{print $3}' | \\\n  git cat-file --batch-check='%(objecttype) %(objectsize) %(objectname)'",
+      "productionUseCase": "CI security scanners and monorepo analytics tools pipe thousands of commit or blob OIDs from git rev-list --objects into a single git cat-file --batch-check or --batch process to detect oversized binary assets or leaked secrets in seconds rather than minutes of per-file subprocess spawning.",
+      "pitfalls": [
+        "Parsing porcelain output from git log, git status, or git show in production automation; user aliases, color.ui = always, pager settings, and locale translations can silently break fragile regex parsers.",
+        "Forgetting that git hash-object applies .gitattributes clean filters and CRLF normalization when given a file path inside the worktree unless --no-filters is explicitly passed.",
+        "Spawning git cat-file inside a shell loop over 50,000 objects, which causes severe process-creation latency on Windows and Linux compared to streaming OIDs into a single git cat-file --batch process."
+      ],
+      "whenToUse": "Use plumbing commands like cat-file and hash-object whenever writing CI scripts, pre-receive hooks, repository forensics tools, or debugging raw object contents independently of the working directory.",
+      "whenNotToUse": "Do not replace interactive daily workflows (git show, git diff, git add) with raw plumbing commands when human-readable formatting, pager integration, and safety checks are what you actually need.",
+      "relatedTerms": [
+        {
+          "label": "The Four Git Object Types (blob, tree, commit, tag) Binary Layout",
+          "href": "#git-062",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Building Trees & Commits Manually (mktree, commit-tree & update-ref)",
+          "href": "#git-065",
+          "relation": "Next"
+        },
+        {
+          "label": "Automating Git Safely in Scripts (Porcelain v2, -z Null Termination & Plumbing)",
+          "href": "#git-099",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 65,
+      "id": "git-065",
+      "term": "Building Trees & Commits Manually (mktree, commit-tree & update-ref)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "A normal git commit is just a convenient porcelain wrapper around four plumbing steps: hash file bytes into blobs, assemble a directory tree object from those blobs, wrap the tree and parent pointer into a commit object, and atomically move the branch ref to the new commit. Using mktree, commit-tree, and update-ref lets you construct entire commits directly inside the object database without a working directory, without touching .git/index, and without disturbing whatever branch is currently checked out.",
+      "underTheHood": "git mktree reads ls-tree-formatted lines (<mode> <type> <oid>\\t<name>) from stdin, validates entry sorting and modes, encodes the binary tree payload, writes the zlib-compressed tree object to .git/objects, and prints the resulting tree OID. git commit-tree <tree-oid> -p <parent-oid> -m <msg> synthesizes a commit object using GIT_AUTHOR_* and GIT_COMMITTER_* environment variables and prints the new commit OID without advancing any branch. Finally, git update-ref <ref> <new-oid> <old-oid> performs an atomic compare-and-swap (CAS) update using a <ref>.lock file (or transactional reftable write); if the current ref value no longer equals <old-oid>, the update aborts safely, preventing lost updates under concurrency. For multi-ref atomicity, git update-ref --stdin supports transactional start/prepare/commit blocks.",
+      "exampleLabel": "Plumbing",
+      "example": "# Build a commit directly in .git/objects without touching the worktree\nBLOB=$(printf 'release=2027.01\\n' | git hash-object -w --stdin)\nTREE=$(printf '100644 blob %s\\tversion.txt\\n' \"$BLOB\" | git mktree)\n\n# Attach the new tree to the current tip of refs/heads/metadata\nOLD_TIP=$(git rev-parse --verify refs/heads/metadata 2>/dev/null || true)\nif [ -n \"$OLD_TIP\" ]; then\n  COMMIT=$(git commit-tree \"$TREE\" -p \"$OLD_TIP\" -m 'Update release metadata')\nelse\n  COMMIT=$(git commit-tree \"$TREE\" -m 'Initialize release metadata')\nfi\n\n# Atomically advance the ref using compare-and-swap (old OID guard)\ngit update-ref refs/heads/metadata \"$COMMIT\" \"${OLD_TIP:-0000000000000000000000000000000000000000}\"",
+      "productionUseCase": "GitOps bots, automated documentation publishers (such as writing to gh-pages), and server-side audit-log writers use mktree, commit-tree, and update-ref on bare repositories to commit generated artifacts concurrently without ever cloning or checking out gigabytes of source files.",
+      "pitfalls": [
+        "Omitting the expected <old-oid> argument in git update-ref, which turns an atomic compare-and-swap into a blind overwrite that can silently clobber concurrent pushes or bot commits.",
+        "Feeding unsorted or duplicate path names into git mktree with spaces instead of the required tab separator between the OID and filename, causing mktree to fail with a malformed input error.",
+        "Forgetting that update-ref does not write a reflog entry by default unless core.logAllRefUpdates is enabled or -m <reason> is supplied, making automated ref transitions harder to audit after an incident."
+      ],
+      "whenToUse": "Use mktree, commit-tree, and update-ref when programmatically creating commits in bare repositories, updating orphan metadata branches (like notes or build manifests), or implementing atomic multi-branch ref transactions.",
+      "whenNotToUse": "Do not hand-assemble trees and commits for normal code edits in a developer checkout, where git add and git commit automatically manage the staging index, hooks, line-ending filters, and working-tree consistency.",
+      "relatedTerms": [
+        {
+          "label": "Plumbing vs. Porcelain: Inspecting & Creating Raw Objects (cat-file, hash-object)",
+          "href": "#git-064",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "How git rev-parse Resolves Symbolic Refs, Short SHAs & Commit-ishes",
+          "href": "#git-066",
+          "relation": "Next"
+        },
+        {
+          "label": "Bare Repositories vs. Mirror Clones (--bare vs. --mirror)",
+          "href": "#git-078",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 66,
+      "id": "git-066",
+      "term": "How git rev-parse Resolves Symbolic Refs, Short SHAs & Commit-ishes",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Every time you pass a human-friendly name like HEAD~2, main@{yesterday}, v2.1^{tree}, or an 8-character short hash to a Git command, git rev-parse is the canonical resolution engine that translates that expression into an unambiguous 40- or 64-character object ID. Beyond revision resolution, rev-parse also serves as Git's official repository-discovery and path-query tool for scripts needing to know where .git lives, whether the repo is bare, or what branch HEAD currently points to.",
+      "underTheHood": "When resolving a refname, Git follows a strict 6-step precedence order defined in gitrevisions(7): .git/<ref>, .git/refs/<ref>, .git/refs/tags/<ref>, .git/refs/heads/<ref>, .git/refs/remotes/<ref>, and .git/refs/remotes/<ref>/HEAD—warning if a name is ambiguous across namespaces. For abbreviated hex prefixes, Git scans loose object fan-out directories and packfile .idx fan-out tables to ensure uniqueness, failing if two objects share the prefix (the minimum auto-abbreviation length scales dynamically with repository object count via core.abbrev = auto). Peeling suffixes like <rev>^{commit} or <rev>^{} dereference annotated tags recursively until reaching the target type (defining a \"commit-ish\" or \"tree-ish\"), while --verify --quiet enforces that exactly one valid revision was provided without printing errors to stdout.",
+      "exampleLabel": "Plumbing",
+      "example": "# Resolve a branch, annotated tag, and peeled commit OID safely\ngit rev-parse --verify --quiet refs/heads/main\ngit rev-parse v1.0.0                  # tag object OID (if annotated)\ngit rev-parse v1.0.0^{commit}         # peeled commit OID (commit-ish)\ngit rev-parse HEAD^{tree}             # root tree OID of HEAD\n\n# Resolve symbolic ref name vs. detached HEAD\ngit rev-parse --abbrev-ref HEAD       # branch name, or 'HEAD' if detached\ngit rev-parse --symbolic-full-name HEAD\n\n# Repository discovery queries for portable shell scripts\ngit rev-parse --show-toplevel         # absolute path to worktree root\ngit rev-parse --git-dir               # .git path (handles worktrees/submodules)\ngit rev-parse --is-bare-repository    # true or false",
+      "productionUseCase": "Build scripts, Git hooks, and monorepo CLI wrappers use git rev-parse --show-toplevel and --git-common-dir to locate repository roots reliably inside linked git worktrees and submodules where .git is a file pointer rather than a directory, and use --verify --end-of-options to validate user-supplied revision arguments safely against flag injection.",
+      "pitfalls": [
+        "Assuming .git is always a directory at the repo root; in linked worktrees and submodules, .git is a plain text file containing 'gitdir: ...', so hardcoding .git/HEAD fails where git rev-parse --git-dir succeeds.",
+        "Passing untrusted branch names to git rev-parse without --verify and --end-of-options, allowing a branch named '--all' or '-n' to be interpreted as a command-line option instead of a revision.",
+        "Using git rev-parse --abbrev-ref HEAD in scripts expecting a branch name without handling detached HEAD in CI, where it literally prints the string 'HEAD' rather than failing."
+      ],
+      "whenToUse": "Use git rev-parse in every shell script, hook, or CI pipeline that needs to validate a revision, peel a tag to a commit, resolve repository/worktree paths, or normalize short hashes to full OIDs.",
+      "whenNotToUse": "Do not use git rev-parse to enumerate multiple branches or parse ref metadata in bulk; git for-each-ref or git show-ref provides deterministic, structured iteration over ref namespaces.",
+      "relatedTerms": [
+        {
+          "label": "Ancestry References (HEAD~N vs. HEAD^N on Merge Commits)",
+          "href": "#git-029",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Building Trees & Commits Manually (mktree, commit-tree & update-ref)",
+          "href": "#git-065",
+          "relation": "Related"
+        },
+        {
+          "label": "Automating Git Safely in Scripts (Porcelain v2, -z Null Termination & Plumbing)",
+          "href": "#git-099",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 67,
+      "id": "git-067",
+      "term": "The Binary Staging Index Format (.git/index Stat Cache & Merge Stages 0–3)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "The staging area (.git/index) is not a folder of copied files; it is a single sorted binary manifest file that serves two simultaneous roles. First, it acts as the blueprint for the next commit's tree, recording every tracked path, its file mode, and its blob OID. Second, it acts as a high-speed filesystem stat cache (storing ctime, mtime, inode, device, and byte size) so git status can instantly detect unmodified files without re-reading and re-hashing every file on disk—and during a merge conflict, it temporarily holds up to three competing versions of a conflicted path using stage slots 1, 2, and 3.",
+      "underTheHood": "The binary .git/index file begins with a 12-byte header: the 4-byte signature \"DIRC\" (DirCache), a 32-bit big-endian format version (v2, v3 with extended flags, or v4 with prefix path compression), and a 32-bit entry count. Each sorted index entry packs POSIX stat metadata (ctime/mtime seconds and nanoseconds, dev, ino, mode, uid, gid, file size), the blob's 20-byte (or 32-byte) OID, a 16-bit flags field encoding the 2-bit merge stage number (0 = normal resolved entry, 1 = common ancestor/base, 2 = ours/HEAD, 3 = theirs/MERGE_HEAD), and the NUL-terminated path. Trailing extensions—such as TREE (cached precomputed tree OIDs), REUC (resolve-undo records), UNTR (untracked cache), and FSMN (FSMonitor)—accelerate status and commit creation, all protected by a trailing checksum hash over the entire index file. To avoid \"racy git\" false negatives when a file is modified within the same timestamp tick as the index write, Git re-hashes any entry whose mtime is greater than or equal to the index file's own mtime.",
+      "exampleLabel": "Plumbing",
+      "example": "# Inspect all index entries with mode, blob OID, stage (0-3), and path\ngit ls-files --stage\n\n# Inspect cached stat metadata (ctime, mtime, inode, size) and index version\ngit ls-files --debug | head -n 14\n\n# During a merge conflict, inspect unmerged stages 1 (base), 2 (ours), 3 (theirs)\ngit ls-files --unmerged\ngit show :1:config.yaml               # common ancestor version\ngit show :2:config.yaml               # ours (HEAD) version\ngit show :3:config.yaml               # theirs (incoming) version\n\n# Enable index v4 prefix compression for large monorepos\ngit update-index --index-version 4",
+      "productionUseCase": "When diagnosing why git status takes several seconds on a large repository or inside a Docker bind-mounted filesystem, inspecting git ls-files --debug reveals inode or mtime drift (for example, from container volume remounting or backup tools touching ctime) that invalidates the stat cache and forces full-file content re-hashing.",
+      "pitfalls": [
+        "Assuming git add copies file bytes into .git/index; git add actually writes a compressed blob into .git/objects and only records the blob's OID and stat metadata inside .git/index.",
+        "Manually editing or deleting .git/index without understanding that all staged changes and unmerged conflict stage entries (1, 2, 3) live solely inside that file; recovering a corrupt index requires rebuilding it with git reset (which preserves the working tree).",
+        "Using git update-index --assume-unchanged on tracked config files to hide local edits; this flag is a performance hint promising Git the file will not change, and operations like checkout or reset can silently overwrite or drop it."
+      ],
+      "whenToUse": "Inspect the binary index with git ls-files --stage, --unmerged, and --debug when resolving tricky 3-way merge conflicts programmatically, diagnosing slow git status runs, or enabling index v4 / split-index optimizations.",
+      "whenNotToUse": "Do not manipulate index entries directly with git update-index for everyday staging or conflict resolution when git add, git restore --staged, and git checkout --ours/--theirs provide safer porcelain guards.",
+      "relatedTerms": [
+        {
+          "label": "The Three Trees Architecture (Working Directory, Staging Index & HEAD)",
+          "href": "#git-004",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Anatomy of a Merge Conflict & Resolving Conflict Markers (diff3 / zdiff3)",
+          "href": "#git-027",
+          "relation": "Related"
+        },
+        {
+          "label": "Sparse-Checkout (Cone Mode) & Sparse Index for Massive Monorepos",
+          "href": "#git-087",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 68,
+      "id": "git-068",
+      "term": "Loose Objects vs. Packfiles (.pack & .idx) Storage Architecture",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "When you create commits locally, Git initially writes each new blob, tree, and commit as an individual zlib-compressed \"loose\" file under .git/objects/ab/cdef.... Loose objects are fast to write incrementally, but storing 100 versions of a 200 KB file as 100 separate loose files wastes disk space and exhausts filesystem inodes. Periodically—and automatically during clone, fetch, push, and gc—Git consolidates loose objects into compact binary packfiles (.pack) paired with binary lookup indexes (.idx) that store delta-compressed objects contiguously for fast random access and streaming network transfer.",
+      "underTheHood": "Loose objects use a 2-hex-character fan-out subdirectory (.git/objects/xx/yyyy...) to avoid placing tens of thousands of files in a single directory, each storing a full standalone zlib stream. A packfile (.git/objects/pack/pack-<hash>.pack) starts with a 12-byte header (\"PACK\", 4-byte version 2, 4-byte object count), followed by concatenated compressed entries (each prefixed by a variable-length type+size header) and a trailing checksum over the entire pack. Because scanning a .pack sequentially would be O(N), every packfile is paired with a version-2 .idx file containing a 256-entry first-byte fan-out table, sorted 20/32-byte object hashes, CRC32 checksums (for fast delta reuse during repacking), and 32-bit (or 64-bit for packs > 2 GiB) byte offsets into the .pack file—enabling O(log N) binary search lookup with mmap.",
+      "exampleLabel": "Plumbing",
+      "example": "# Count loose objects vs. packed objects and disk usage\ngit count-objects -vH\n\n# List existing packfiles and their corresponding .idx indexes\nls -lh .git/objects/pack/\n\n# Verify packfile integrity and display object/delta chain statistics\ngit verify-pack -v .git/objects/pack/pack-*.idx | tail -n 15\n\n# Manually pack all loose objects and prune redundant loose copies\ngit repack -a -d -l\ngit count-objects -vH                 # count should now be 0 loose objects",
+      "productionUseCase": "When a self-hosted Git server or developer laptop suffers degraded I/O or hits inode exhaustion after thousands of automated CI commits, checking git count-objects -vH immediately reveals whether loose object accumulation or excessive fragmented packfiles (hundreds of small .pack files) are degrading lookup performance, signaling the need for git repack or git maintenance.",
+      "pitfalls": [
+        "Expecting every commit's objects to appear as individual files under .git/objects/xx/; after a clone or git gc, almost all objects live inside .git/objects/pack/*.pack and cannot be inspected with plain filesystem tools.",
+        "Accumulating hundreds of small packfiles from frequent fetches without repacking or a Multi-Pack Index (MIDX), which forces Git to binary-search every .idx file on each object lookup and degrades read latency.",
+        "Running git repack -a -d on an active server repository while concurrent processes are reading without keeping packfiles atomically or using --write-midx and geometric repacking, risking transient missing-object errors if not coordinated."
+      ],
+      "whenToUse": "Inspect loose vs. packed storage with git count-objects -vH and git verify-pack whenever diagnosing unexpected .git directory bloat, inode exhaustion, slow local commands, or corrupted packfile errors.",
+      "whenNotToUse": "Do not manually unpack packfiles with git unpack-objects on large repositories, as exploding millions of packed objects back into loose files can exhaust disk space and filesystem inodes instantly.",
+      "relatedTerms": [
+        {
+          "label": "The Four Git Object Types (blob, tree, commit, tag) Binary Layout",
+          "href": "#git-062",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Delta Compression Heuristics & Packfile Window Depth",
+          "href": "#git-069",
+          "relation": "Next"
+        },
+        {
+          "label": "Garbage Collection, Repacking & Prune Grace Periods (git gc & git maintenance)",
+          "href": "#git-074",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 69,
+      "id": "git-069",
+      "term": "Delta Compression Heuristics & Packfile Window Depth",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Although Git's logical data model stores complete snapshots, its physical packfile storage achieves extraordinary compression by storing similar objects as binary deltas against a base object. Rather than computing expensive all-pairs comparisons across millions of objects, Git sorts objects by type, filename, and descending size, then slides a fixed-width \"window\" across adjacent candidates to find the smallest delta—storing the newest version intact as the base so checking out HEAD is fast while older historical versions reconstruct via short delta chains.",
+      "underTheHood": "During git pack-objects, candidate objects are grouped by type (blobs only delta against blobs, trees against trees), ordered by path basename and descending uncompressed size so that successive versions of the same file land next to each other. For each object, Git compares it against up to --window (default 10) preceding objects in the sliding window and emits either an OFS_DELTA (compact relative negative byte offset to a base earlier in the same packfile, preferred on disk) or REF_DELTA (explicit base OID, used in thin packs over the wire). The delta instruction stream consists solely of copy-from-base (offset, length) and insert-literal-bytes opcodes, then zlib-compressed. To prevent read-time reconstruction from becoming sluggish, --depth (default 50) caps the maximum length of any delta chain, while pack.windowMemory bounds RAM usage during repacking.",
+      "exampleLabel": "Plumbing",
+      "example": "# Inspect delta chain length distribution across all packfiles\ngit verify-pack -v .git/objects/pack/pack-*.idx | grep 'chain length'\n\n# Find the 10 largest objects inside the packfile (by disk size)\ngit verify-pack -v .git/objects/pack/pack-*.idx | \\\n  awk '$2 == \"blob\" {print $4, $3, $1}' | sort -rn | head -n 10\n\n# Perform an aggressive repack with wider window and deeper chains (offline)\ngit repack -a -d -f --depth=250 --window=250 --window-memory=1g\n\n# Mark already-compressed binaries as non-delta in .gitattributes\nprintf '*.png -delta\\n*.zip -delta\\n*.mp4 -delta\\n' >> .gitattributes",
+      "productionUseCase": "Teams managing multi-gigabyte repositories with large generated files or archives use .gitattributes -delta rules to stop Git from burning CPU and RAM trying to delta-compress incompressible PNG/ZIP/PDF blobs, and tune pack.windowMemory and pack.threads on CI runners so background repacking never triggers Linux OOM kills.",
+      "pitfalls": [
+        "Running git gc --aggressive routinely on production repos; it discards existing deltas (-f) and uses a 250-object window and 250-depth chain, which consumes massive CPU/RAM and can actually slow down historical reads due to long delta chains.",
+        "Allowing pack-objects to attempt delta compression on large pre-compressed binary files (videos, JARs, tarballs) without setting -delta in .gitattributes or core.bigFileThreshold, causing OOM crashes during git push or git gc.",
+        "Setting --depth too high (e.g., 500+) to shave a few megabytes off disk size, which forces Git to traverse and apply hundreds of nested deltas in memory whenever git blame or git log -p accesses older history."
+      ],
+      "whenToUse": "Tune packfile delta window, depth, core.bigFileThreshold, and .gitattributes -delta attributes when optimizing storage footprints on large repositories, fixing OOM failures during repack, or auditing packfile bloat.",
+      "whenNotToUse": "Do not override Git's default --window=10 and --depth=50 settings on small or standard-sized repositories where default heuristics already achieve near-optimal compression with minimal CPU and memory overhead.",
+      "relatedTerms": [
+        {
+          "label": "Loose Objects vs. Packfiles (.pack & .idx) Storage Architecture",
+          "href": "#git-068",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Reachability Graph Acceleration (commit-graph & Multi-Pack Index MIDX)",
+          "href": "#git-070",
+          "relation": "Next"
+        },
+        {
+          "label": "Git LFS (Large File Storage Pointer Files, Smudge/Clean Filters & Locking)",
+          "href": "#git-083",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 70,
+      "id": "git-070",
+      "term": "Reachability Graph Acceleration (commit-graph & Multi-Pack Index MIDX)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "As a repository grows to hundreds of thousands of commits and dozens of packfiles, two operations become painfully slow: walking commit history (because Git must decompress every commit object just to read its parent pointers and timestamps) and locating objects across multiple packfiles (because Git must search every .idx file one by one). Git solves both bottlenecks with two auxiliary binary indexes: the commit-graph file, which caches the commit DAG and mathematical \"generation numbers\" for O(1) ancestry pruning, and the Multi-Pack Index (MIDX), which merges every packfile's .idx into a single unified lookup table.",
+      "underTheHood": "The serialized commit-graph (.git/objects/info/commit-graph or split chain under commit-graphs/) stores commit OIDs, root tree OIDs, parent integer positions, committer timestamps, topological generation numbers (v2 corrected commit dates), and optional changed-path Bloom filters (BDAT/BIDX chunks). Because a commit's generation number is strictly greater than all its parents', Git can immediately prove that commit A cannot reach commit B whenever gen(A) < gen(B), pruning huge subgraphs during git merge-base, git log --graph, and git push negotiation without decompressing a single commit object; changed-path Bloom filters similarly skip commits that never touched a queried path in git log -- <path>. Meanwhile, the Multi-Pack Index (.git/objects/pack/multi-pack-index) combines the sorted OID tables of all packfiles into one binary-searchable index with pack-ID + offset pairs, eliminating O(P * log N) multi-pack scans and enabling geometric repacking without constantly rewriting the entire object store.",
+      "exampleLabel": "Plumbing",
+      "example": "# Build or update the commit-graph with changed-path Bloom filters\ngit commit-graph write --reachable --changed-paths\n\n# Verify commit-graph integrity and inspect its chunks\ngit commit-graph verify\n\n# Build a unified Multi-Pack Index across all packfiles\ngit multi-pack-index write\ngit multi-pack-index verify\n\n# Enable automatic commit-graph and MIDX usage in repository config\ngit config core.commitGraph true\ngit config fetch.writeCommitGraph true\ngit config core.multiPackIndex true",
+      "productionUseCase": "Monorepo teams with 500,000+ commits enable commit-graph with --changed-paths and MIDX (automated via git maintenance) to drop git log -- <subdir>, git merge-base, and git branch --contains latency from 10+ seconds down to tens of milliseconds on both developer laptops and CI agents.",
+      "pitfalls": [
+        "Forgetting to pass --changed-paths when writing the commit-graph, which still accelerates merge-base and topological walks but leaves path-filtered git log -- <file> queries decompressing trees on every commit.",
+        "Allowing stale commit-graph or multi-pack-index files to drift after manual packfile deletion; if a packfile referenced by the MIDX is removed out-of-band, Git operations fail until git multi-pack-index write or expire is re-run.",
+        "Assuming commit-graph replaces commit objects in .git/objects; it is strictly a derived read-acceleration cache that can be safely deleted and rebuilt from the object database at any time."
+      ],
+      "whenToUse": "Enable commit-graph (with --changed-paths) and Multi-Pack Index on any repository with tens of thousands of commits, deep merge histories, or frequent incremental fetches that produce multiple packfiles.",
+      "whenNotToUse": "Do not manually script cron jobs for commit-graph and MIDX maintenance on modern Git (2.30+) when git maintenance start already schedules incremental commit-graph and multi-pack-index updates automatically.",
+      "relatedTerms": [
+        {
+          "label": "Delta Compression Heuristics & Packfile Window Depth",
+          "href": "#git-069",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Reachability Bitmaps (.bitmap) for Fast Clone/Fetch Counting",
+          "href": "#git-071",
+          "relation": "Next"
+        },
+        {
+          "label": "Background Maintenance & Scalar CLI for Multi-Gigabyte Repositories",
+          "href": "#git-089",
+          "relation": "Related"
+        }
+      ]
     }
   ]
 };
