@@ -1482,6 +1482,366 @@ window.GLOSSARY_TRACKS["docker"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 41,
+      "id": "docker-041",
+      "term": "Multi-Stage Builds (Separating Compiler Toolchains from Runtime Artifacts)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "A multi-stage build splits a single Dockerfile into multiple named FROM stages so heavy compilers, package managers, header files, and build credentials live only in throwaway build stages. The final runtime stage copies solely the compiled binary or pruned production bundle using COPY --from=<stage>, discarding hundreds of megabytes of build tooling. This shrinks image transfer times, lowers registry storage costs, and dramatically reduces the attack surface of CVEs shipped to production.",
+      "underTheHood": "BuildKit parses every FROM instruction into an independent subgraph within its Low-Level Builder (LLB) intermediate representation, assigning each stage a local alias or zero-based index. When a downstream stage executes COPY --from=builder, BuildKit creates a file-copy edge in the DAG that snapshots only the referenced paths from the upstream stage's content-addressed mount into a fresh layer of the final stage. Unreferenced intermediate stages are never exported to the final OCI image manifest or layer tarballs, and BuildKit can even prune unreachable stages entirely when building a specific --target.",
+      "exampleLabel": "Dockerfile",
+      "example": "# Stage 1: Full compiler toolchain (discarded from final image)\nFROM golang:1.23-bookworm AS builder\nWORKDIR /src\nCOPY go.mod go.sum ./\nRUN go mod download\nCOPY . .\nRUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags=\"-s -w\" -o /out/api ./cmd/api\n\n# Stage 2: Minimal runtime image containing only the binary\nFROM gcr.io/distroless/static-debian12:nonroot AS runtime\nCOPY --from=builder /out/api /api\nEXPOSE 8080\nENTRYPOINT [\"/api\"]",
+      "productionUseCase": "Backend teams compiling Go, Rust, Java, or TypeScript services use multi-stage Dockerfiles to produce 10–30 MB immutable production images from 1+ GB SDK images without maintaining separate build scripts or builder-pattern shell wrappers. CI pipelines can also target an intermediate test or lint stage via docker build --target test before exporting the final runtime stage.",
+      "pitfalls": [
+        "Copying an entire build directory (COPY --from=builder /src .) into the runtime stage accidentally drags source code, .git metadata, and devDependencies into production, defeating the security and size benefits.",
+        "Dynamically linked binaries compiled in a Debian or Ubuntu builder stage fail with 'no such file or directory' when copied into an Alpine or scratch runtime stage because the ELF dynamic linker (ld-linux) and glibc shared libraries are missing.",
+        "Running RUN rm -rf /build-tools in a single-stage Dockerfile does not shrink the image because previous layers remain immutable in the OCI manifest; only multi-stage separation prevents those bytes from ever entering the final layers."
+      ],
+      "whenToUse": "Use multi-stage builds for virtually every production service that requires compilation, asset bundling, devDependencies, or code generation prior to runtime execution, and whenever you want deterministic CI test and release targets in one Dockerfile.",
+      "whenNotToUse": "Skip multi-stage builds for pure configuration wrappers or trivial single-binary wrapper images that copy a pre-built artifact directly from an external release system or package repository without any build-time dependencies.",
+      "relatedTerms": [
+        {
+          "label": "Layer Caching & Ordering Dockerfile Instructions",
+          "href": "#docker-022",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Minimal Base Images Compared: Debian-Slim vs. Alpine vs. Distroless vs. Scratch",
+          "href": "#docker-042",
+          "relation": "Next"
+        },
+        {
+          "label": "Static Binaries (CGO_ENABLED=0) & Distroless Packaging",
+          "href": "golang.html#golang-082",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 42,
+      "id": "docker-042",
+      "term": "Minimal Base Images Compared: Debian-Slim vs. Alpine (musl) vs. Distroless vs. Scratch",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Choosing a base image is a concrete engineering trade-off between image size, CVE surface area, libc compatibility, and live debugging ergonomics. Debian-slim offers full glibc compatibility with familiar apt tooling (~75 MB), Alpine shrinks to ~7 MB using musl libc and BusyBox, Distroless removes shells and package managers entirely while keeping glibc/CA certs/tzdata (~2–20 MB), and scratch is a literally empty 0-byte filesystem for purely static binaries.",
+      "underTheHood": "The sharpest runtime divergence is glibc (used by Debian-slim and Distroless) versus musl libc (used by Alpine). Musl uses a smaller default thread stack size (128 KB vs. glibc's 8 MB), different DNS resolver behavior (parallel A/AAAA queries without full /etc/resolv.conf search-domain parity on older versions), and an allocator that can suffer lock contention under multi-threaded workloads like Python, Rust, or Node.js native addons. Distroless images contain no /bin/sh, curl, or apt, eliminating living-off-the-land post-exploitation binaries while preserving /etc/ssl/certs, /etc/passwd, and /usr/share/zoneinfo.",
+      "exampleLabel": "Dockerfile",
+      "example": "# Option A: Pure static Go/Rust binary on scratch (0-byte base)\nFROM scratch AS scratch-runtime\nCOPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/\nCOPY --from=builder /out/api /api\nUSER 65532:65532\nENTRYPOINT [\"/api\"]\n\n# Option B: Distroless static (includes ca-certs, tzdata, nonroot user)\nFROM gcr.io/distroless/static-debian12:nonroot AS distroless-runtime\nCOPY --from=builder /out/api /api\nENTRYPOINT [\"/api\"]\n\n# Option C: glibc-compatible slim base for Python/Node native wheels\nFROM node:22-bookworm-slim AS slim-runtime\nWORKDIR /app\nUSER node\nCMD [\"node\", \"dist/server.js\"]",
+      "productionUseCase": "Security-conscious platform teams standardize on gcr.io/distroless/static or cc for Go/Rust/Java microservices to cut Trivy CVE counts by over 90%, while keeping Debian-slim for Python data-science or Node.js services that depend on precompiled manylinux/glibc native extensions.",
+      "pitfalls": [
+        "Deploying Python services on Alpine forces pip to compile C extensions (numpy, cryptography, grpcio) from source because manylinux wheels target glibc, causing 10x slower builds and larger final images than Debian-slim.",
+        "Using scratch without copying /etc/ssl/certs/ca-certificates.crt and /usr/share/zoneinfo causes every outbound HTTPS call to fail with x509 unknown authority errors and breaks time.LoadLocation calls.",
+        "Choosing Distroless without establishing an ephemeral debug container workflow (kubectl debug or distroless :debug tag) leaves on-call engineers unable to inspect live network or filesystem state during an outage."
+      ],
+      "whenToUse": "Use Distroless or scratch for statically linked or JVM/Node runtimes in high-security production clusters, Debian-slim when glibc ABI compatibility or prebuilt native wheels matter, and Alpine when you need a tiny shell-capable utility container.",
+      "whenNotToUse": "Avoid Alpine for glibc-dependent Python/C++ workloads or latency-sensitive multi-threaded apps without benchmarking musl's allocator and DNS resolver; avoid scratch if your binary dynamically links libc or requires shell-based healthcheck probes.",
+      "relatedTerms": [
+        {
+          "label": "Multi-Stage Builds",
+          "href": "#docker-041",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Packaging Static Go vs. Dynamic Node.js Runtime Images",
+          "href": "#docker-058",
+          "relation": "Related"
+        },
+        {
+          "label": "Automated Image Vulnerability Scanning (Trivy, Grype & Docker Scout)",
+          "href": "#docker-083",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 43,
+      "id": "docker-043",
+      "term": "Least-Privilege Execution with Non-Root USER Directives",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "By default, container processes execute as UID 0 (root) inside the container, which maps directly to UID 0 on the Linux host unless user namespaces are remapped. Setting an explicit non-root USER in the Dockerfile ensures that even if an attacker achieves remote code execution inside the app, they cannot modify root-owned system binaries, install packages, or trivially escalate to host root via a kernel or mount escape.",
+      "underTheHood": "The Dockerfile USER directive writes the target UID/GID into the OCI image config JSON (config.User). When runc spawns the container process, it calls setgroups(), setgid(), and setuid() before execve(), dropping the process's real, effective, and saved UIDs to the non-root numeric ID. Because non-root processes start with empty effective and permitted Linux capability sets, they also cannot bind privileged ports below 1024 unless CAP_NET_BIND_SERVICE is explicitly granted or net.ipv4.ip_unprivileged_port_start is lowered.",
+      "exampleLabel": "Dockerfile",
+      "example": "FROM node:22-bookworm-slim\nWORKDIR /app\n\n# Create a dedicated system user/group with fixed numeric UID/GID\nRUN groupadd --gid 10001 appgroup \\\n    && useradd --uid 10001 --gid 10001 --no-create-home --shell /sbin/nologin appuser\n\n# Copy application artifacts owned by root (immutable to appuser)\nCOPY --chown=root:root package.json package-lock.json ./\nRUN npm ci --omit=dev\nCOPY --chown=root:root dist ./dist\n\n# Switch to numeric UID so Kubernetes runAsNonRoot validation succeeds\nUSER 10001:10001\nEXPOSE 8080\nCMD [\"node\", \"dist/server.js\"]",
+      "productionUseCase": "Enterprise Kubernetes clusters enforce Pod Security Admission (restricted profile) or OPA Gatekeeper policies that reject any container running as UID 0 or specifying a username instead of a numeric UID. Baking a fixed numeric USER (such as 10001 or Distroless 65532) into the image guarantees smooth admission across dev, staging, and production.",
+      "pitfalls": [
+        "Specifying a username like USER appuser instead of a numeric USER 10001:10001 causes Kubernetes runAsNonRoot checks to fail with CreateContainerConfigError because the kubelet cannot inspect /etc/passwd before starting the container.",
+        "Running COPY --chown=appuser:appuser on application code gives the runtime process write permission over its own executable files, allowing an RCE attacker to tamper with scripts or binaries.",
+        "Binding a non-root container process to port 80 or 443 fails with EACCES permission denied; always listen on an unprivileged port like 8080 and map it externally via -p 80:8080 or a cluster Service."
+      ],
+      "whenToUse": "Use a dedicated non-root numeric USER in every production application Dockerfile by default to enforce defense-in-depth and satisfy compliance and orchestrator admission policies.",
+      "whenNotToUse": "Only run as root inside short-lived init containers that must fix volume ownership or low-level host-network system daemons (like CNI plugins or node exporters) that genuinely require privileged host access.",
+      "relatedTerms": [
+        {
+          "label": "Volume Permissions & UID/GID Ownership Mismatches",
+          "href": "#docker-027",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Immutable Runtime Hardening (--read-only Root Filesystem + tmpfs)",
+          "href": "#docker-044",
+          "relation": "Next"
+        },
+        {
+          "label": "User Namespaces (userns-remap) & Rootless Docker Execution",
+          "href": "#docker-065",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 44,
+      "id": "docker-044",
+      "term": "Immutable Runtime Hardening (--read-only Root Filesystem + tmpfs)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Running a container with --read-only mounts its entire root filesystem as read-only so no process can modify binaries, drop webshells, alter configuration files, or fill the overlay2 writable layer. Any scratch paths the application legitimately needs (such as /tmp, /var/run, or framework caches) are explicitly carved out as size-bounded, in-memory tmpfs mounts.",
+      "underTheHood": "When --read-only is enabled, the OCI runtime spec sets root.readonly=true, instructing runc to remount the merged OverlayFS root mount with the MS_RDONLY flag via mount(2) after pivot_root(). Every write(2), open(O_CREAT), or unlink(2) outside explicit mount points immediately returns EROFS (Read-only file system) directly from the kernel VFS layer. Pairing this with --tmpfs /tmp:rw,noexec,nosuid,size=64m creates an isolated RAM-backed filesystem that blocks executing dropped binaries (MS_NOEXEC) and caps memory consumption.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Run hardened API container with read-only rootfs and bounded tmpfs scratch\ndocker run -d \\\n  --name payments-api \\\n  --read-only \\\n  --tmpfs /tmp:rw,noexec,nosuid,size=64m \\\n  --tmpfs /var/run:rw,noexec,nosuid,size=16m \\\n  --user 10001:10001 \\\n  --cap-drop ALL \\\n  --security-opt no-new-privileges:true \\\n  -p 8080:8080 \\\n  registry.example.com/payments-api:sha-9f3a1c",
+      "productionUseCase": "PCI-DSS and SOC2 regulated services deploy stateless APIs and reverse proxies (NGINX, Envoy, Go, Node.js) with readOnlyRootFilesystem: true to neutralize file-dropper malware, prevent rogue log files from exhausting host disk, and guarantee runtime immutability.",
+      "pitfalls": [
+        "Forgetting to mount a writable tmpfs for framework temp paths (such as /var/cache/nginx, /tmp, or Node.js /tmp/v8-compile-cache) causes the container to crash immediately at startup with EROFS errors.",
+        "Omitting noexec and size limits on /tmp tmpfs mounts allows an attacker to download and execute a payload in /tmp or trigger a container OOM kill (Exit 137) by filling RAM-backed tmpfs storage.",
+        "Using a read-only rootfs on a container that generates self-signed certificates or compiles templates into /app at startup without moving those steps to docker build time breaks deployment."
+      ],
+      "whenToUse": "Enable --read-only with explicit noexec,nosuid,size-bounded tmpfs mounts for all stateless microservices, web servers, API gateways, and worker processes in production.",
+      "whenNotToUse": "Avoid forcing --read-only without careful mount mapping on legacy stateful applications that scatter temporary state across arbitrary root paths, or interactive developer tooling containers where installing packages ad hoc is the primary goal.",
+      "relatedTerms": [
+        {
+          "label": "In-Memory tmpfs Mounts",
+          "href": "#docker-026",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Dropping Linux Kernel Capabilities (--cap-drop ALL)",
+          "href": "#docker-045",
+          "relation": "Next"
+        },
+        {
+          "label": "Ephemeral Disk Exhaustion & Node Pressure",
+          "href": "#docker-098",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 45,
+      "id": "docker-045",
+      "term": "Dropping Linux Kernel Capabilities (--cap-drop ALL & Minimal --cap-add)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Linux splits traditional monolithic root power into roughly 40 discrete kernel capabilities (such as CAP_NET_BIND_SERVICE, CAP_NET_RAW, and CAP_CHOWN). Docker grants 14 default capabilities to every container, most of which normal web applications never need. Hardening follows a deny-all allowlist model: strip everything with --cap-drop ALL, then add back only the single capability a workload provably requires.",
+      "underTheHood": "The Linux kernel stores per-thread capability bitmasks in struct cred (effective, permitted, inheritable, bounding, and ambient sets). When runc configures a container, it drops capabilities from the bounding set using prctl(PR_CAPBSET_DROP) and updates the thread capability sets via capset(2) before executing the entrypoint. Passing --cap-drop ALL zeros the bounding set (CapBnd: 0000000000000000 in /proc/self/status), making it cryptographically impossible for the process or any child it spawns to ever reacquire those kernel privileges.",
+      "exampleLabel": "Compose",
+      "example": "services:\n  edge-proxy:\n    image: nginx:1.27-alpine\n    read_only: true\n    tmpfs:\n      - /var/cache/nginx:rw,noexec,nosuid,size=64m\n      - /var/run:rw,noexec,nosuid,size=16m\n    cap_drop:\n      - ALL\n    cap_add:\n      # Allow binding port 80/443 without granting full root powers\n      - NET_BIND_SERVICE\n    security_opt:\n      - no-new-privileges:true",
+      "productionUseCase": "Security teams drop ALL capabilities across all microservices—specifically eliminating Docker's default CAP_NET_RAW (which allows crafting raw ARP/ICMP packets for network spoofing) and CAP_CHOWN/CAP_SETUID—reducing kernel exploit reachability to the absolute minimum.",
+      "pitfalls": [
+        "Passing --privileged to fix a capability error disables all capability drops, seccomp, and AppArmor simultaneously and exposes every host /dev device, effectively handing host root to the container.",
+        "Adding CAP_SYS_ADMIN as a quick workaround for FUSE or mount issues grants a catch-all capability that security researchers treat as equivalent to full host root escape.",
+        "Dropping CAP_SETUID and CAP_SETGID on an entrypoint script that starts as root and uses gosu or su-exec to step down to a non-root user causes the entrypoint to fail; set USER directly in the Dockerfile instead."
+      ],
+      "whenToUse": "Apply --cap-drop ALL to every production container by default, and add back only tightly scoped capabilities like NET_BIND_SERVICE when binding ports below 1024 is unavoidable.",
+      "whenNotToUse": "Do not expect --cap-drop ALL to work unchanged on network diagnostic containers (tcpdump/ping require NET_RAW), VPN/WireGuard sidecars (require NET_ADMIN), or container-in-container builders without explicitly allowlisting their required capabilities.",
+      "relatedTerms": [
+        {
+          "label": "Blocking Privilege Escalation (no-new-privileges)",
+          "href": "#docker-046",
+          "relation": "Next"
+        },
+        {
+          "label": "Seccomp System-Call Filtering Profiles",
+          "href": "#docker-074",
+          "relation": "Related"
+        },
+        {
+          "label": "Admission Controllers & Policy-as-Code Gates",
+          "href": "#docker-099",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 46,
+      "id": "docker-046",
+      "term": "Blocking Privilege Escalation (--security-opt no-new-privileges)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Even inside a non-root container, setuid/setgid binaries (like su, sudo, or mount) or binaries carrying file capabilities can silently elevate a process's privileges during execve(). Enabling --security-opt no-new-privileges:true sets a one-way kernel latch on the container process and all its descendants so no child process can ever gain more privileges than its parent.",
+      "underTheHood": "Setting no-new-privileges instructs runc to invoke prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) immediately before executing the container entrypoint. Once this bit is set in the kernel task_struct, it is strictly inherited across fork()/clone() and execve() and can never be cleared. Whenever execve() runs a binary with S_ISUID, S_ISGID, or security.capability extended attributes (file caps), the Linux kernel ignores those elevation bits and keeps the caller's existing UID, GID, and capability sets.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Verify that no-new-privileges sets NoNewPrivs: 1 in /proc/self/status\ndocker run --rm \\\n  --user 10001:10001 \\\n  --cap-drop ALL \\\n  --security-opt no-new-privileges:true \\\n  debian:bookworm-slim \\\n  sh -c \"grep -E '^(Uid|CapEff|CapBnd|NoNewPrivs):' /proc/self/status\"\n\n# Expected hardened output:\n# Uid:        10001 10001 10001 10001\n# CapEff:     0000000000000000\n# CapBnd:     0000000000000000\n# NoNewPrivs: 1",
+      "productionUseCase": "Production Docker Compose stacks, ECS task definitions, and Kubernetes deployments (allowPrivilegeEscalation: false) pair no-new-privileges with non-root USER and --cap-drop ALL to close setuid binary escalation paths in Debian or Alpine base images.",
+      "pitfalls": [
+        "Assuming non-root USER alone prevents privilege escalation ignores setuid-root binaries left in OS base images (like /bin/su or /usr/bin/passwd) unless no-new-privileges is enabled or setuid bits are stripped.",
+        "Enabling no-new-privileges breaks legacy entrypoint wrappers that invoke sudo or su as a non-root user to elevate temporarily; refactor those containers to perform setup at build time or via a separate init container.",
+        "Forgetting to set allowPrivilegeEscalation: false in Kubernetes when migrating from Docker CLI leaves the pod vulnerable even if the Dockerfile specifies USER 10001."
+      ],
+      "whenToUse": "Enable --security-opt no-new-privileges:true on every production container unless a documented requirement proves the workload must execute a setuid helper.",
+      "whenNotToUse": "Avoid enabling no-new-privileges on specialized administrative containers that intentionally invoke setuid/file-capability binaries such as ping with CAP_NET_RAW file caps or SSH bastion tools requiring PAM privilege transitions.",
+      "relatedTerms": [
+        {
+          "label": "Dropping Linux Kernel Capabilities (--cap-drop ALL)",
+          "href": "#docker-045",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Mandatory Access Control: AppArmor & SELinux",
+          "href": "#docker-075",
+          "relation": "Next"
+        },
+        {
+          "label": "Admission Controllers & Policy-as-Code Gates",
+          "href": "#docker-099",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 47,
+      "id": "docker-047",
+      "term": "Container HEALTHCHECK Directives & Failure Threshold Tuning",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "A running container process (docker ps showing Up) only proves PID 1 has not exited; the application inside might be deadlocked, out of database connections, or stuck in an infinite event-loop block. The HEALTHCHECK directive teaches Docker how to periodically probe the service and transition its status from starting to healthy or unhealthy after a configured number of consecutive failures.",
+      "underTheHood": "The Docker daemon runs an internal timer loop per container that executes the HEALTHCHECK command inside the container's namespaces (via containerd exec) every --interval, enforcing --timeout on each execution. Exit code 0 marks the check healthy, exit code 1 marks it unhealthy, and consecutive failures during --start-period are ignored while the service warms up. Only after --retries consecutive failures outside the start period does the daemon flip State.Health.Status to unhealthy and emit a health_status: unhealthy event.",
+      "exampleLabel": "Dockerfile",
+      "example": "FROM gcr.io/distroless/static-debian12:nonroot\nCOPY --from=builder /out/api /api\n\n# Distroless has no curl/wget, so embed a lightweight -healthcheck subcommand\nHEALTHCHECK \\\n  --interval=15s \\\n  --timeout=3s \\\n  --start-period=20s \\\n  --retries=3 \\\n  CMD [\"/api\", \"-healthcheck\"]\n\nEXPOSE 8080\nENTRYPOINT [\"/api\"]",
+      "productionUseCase": "Docker Compose stacks use HEALTHCHECK paired with depends_on: condition: service_healthy to gate API startup until PostgreSQL and Redis are genuinely accepting queries, while Docker Swarm and AWS ECS automatically drain and replace tasks that transition to unhealthy.",
+      "pitfalls": [
+        "Writing HEALTHCHECK CMD curl -f http://localhost:8080/health inside a Distroless or slim image without curl installed causes every probe to fail with exit 127, marking healthy services permanently unhealthy.",
+        "Making the health endpoint query every downstream microservice or run heavy SQL queries turns a transient downstream hiccup into a cascading restart storm across your entire fleet.",
+        "Setting --interval too aggressive (e.g., 1s) spawns a new exec process inside the container every second, burning significant CPU and PIDs across dozens of containers on a host."
+      ],
+      "whenToUse": "Define a fast, cheap, self-contained HEALTHCHECK for Docker Compose, Docker Swarm, and AWS ECS workloads to verify that the listening socket and core event loop are responsive.",
+      "whenNotToUse": "Do not rely on Dockerfile HEALTHCHECK in Kubernetes clusters, which ignore OCI HEALTHCHECK metadata entirely and require explicit livenessProbe, readinessProbe, and startupProbe definitions in Pod specs.",
+      "relatedTerms": [
+        {
+          "label": "Startup Ordering & Readiness Gating (depends_on service_healthy)",
+          "href": "#docker-032",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Liveness vs. Readiness vs. Startup Probes in Orchestrated Clusters",
+          "href": "#docker-095",
+          "relation": "Next"
+        },
+        {
+          "label": "Liveness, Readiness & Startup Health Probes",
+          "href": "system-design.html#system-design-056",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 48,
+      "id": "docker-048",
+      "term": "PID 1 Signal Handling, SIGTERM Traps & Graceful Shutdown",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "Every container starts inside its own PID namespace where the ENTRYPOINT/CMD process becomes PID 1. In Linux, PID 1 is special: the kernel ignores default signal dispositions for SIGTERM and SIGINT unless the process explicitly installs a signal handler. If your app ignores SIGTERM or is wrapped in a shell that swallows signals, docker stop hangs for 10 seconds and then brutally kills the process with SIGKILL (Exit 137), dropping in-flight HTTP requests and corrupting state.",
+      "underTheHood": "When you run docker stop (or Kubernetes terminates a Pod), containerd sends SIGTERM (signal 15) to the container's PID 1. Inside the Linux kernel, signal_wake_up checks SIGNAL_UNKILLABLE on PID 1 of a PID namespace and silently drops any fatal signal that lacks an explicit user-space sigaction() handler. Using shell form (CMD node server.js) makes /bin/sh PID 1, which does not forward SIGTERM to child processes; using exec form (CMD [\"node\", \"server.js\"]) makes the runtime PID 1 directly so its signal handler receives SIGTERM, drains connections, flushes logs, and exits cleanly with code 0.",
+      "exampleLabel": "Dockerfile",
+      "example": "FROM node:22-bookworm-slim\nWORKDIR /app\nCOPY --chown=root:root package*.json ./\nRUN npm ci --omit=dev\nCOPY --chown=root:root dist ./dist\nUSER 10001:10001\n\n# Optionally customize stop signal (e.g., SIGQUIT for NGINX graceful drain)\nSTOPSIGNAL SIGTERM\n\n# Exec form ensures node is PID 1 and directly receives SIGTERM\n# Avoid shell form (CMD node dist/server.js) or npm start wrappers!\nCMD [\"node\", \"dist/server.js\"]",
+      "productionUseCase": "Zero-downtime rolling deployments rely on PID 1 receiving SIGTERM immediately, failing readiness probes, waiting for load balancers to deregister the container, draining active HTTP/gRPC streams, and closing database pools cleanly within the orchestrator's terminationGracePeriodSeconds.",
+      "pitfalls": [
+        "Using CMD [\"npm\", \"start\"] or shell-form CMD node server.js spawns sh or npm as PID 1, which fails to forward SIGTERM to Node.js and causes every deploy to stall for 10–30 seconds until SIGKILL drops live traffic.",
+        "Writing a custom entrypoint.sh script without exec \"$@\" at the final line leaves bash as PID 1 instead of replacing the shell process image with the application binary.",
+        "Starting graceful shutdown instantaneously on SIGTERM without a brief propagation delay can still drop requests in Kubernetes because kube-proxy/endpoints deregistration happens asynchronously in parallel with SIGTERM delivery."
+      ],
+      "whenToUse": "Always use JSON exec-form ENTRYPOINT/CMD (or exec \"$@\" in entrypoint scripts) and register explicit SIGTERM/SIGINT handlers in every long-running network server and queue consumer.",
+      "whenNotToUse": "Short-lived batch jobs or CLI tools that run to completion and exit immediately do not need HTTP connection draining, though they should still trap SIGTERM to flush partial checkpoints cleanly.",
+      "relatedTerms": [
+        {
+          "label": "Process Execution: CMD vs. ENTRYPOINT (Exec vs. Shell Form)",
+          "href": "#docker-012",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Reaping Zombie Processes with an Init Wrapper (--init / tini)",
+          "href": "#docker-049",
+          "relation": "Next"
+        },
+        {
+          "label": "Graceful Shutdown (signal.NotifyContext & Connection Draining)",
+          "href": "golang.html#golang-049",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 49,
+      "id": "docker-049",
+      "term": "Reaping Zombie Processes with an Init Wrapper (--init / tini)",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "When a subprocess exits in Linux, it remains in the kernel process table as a defunct 'zombie' until its parent reads its exit status via wait(). If a grandchild's parent exits first, the kernel reparents the orphan to PID 1. Standard application runtimes like Node.js, Python, or Java are not written to reap adopted orphans, so a minimal init wrapper like tini (or docker run --init) takes PID 1 to both reap zombies and forward signals cleanly.",
+      "underTheHood": "An exited Linux process releases its memory pages and file descriptors, but its task_struct and PID slot remain allocated in the kernel until a parent calls waitpid(2). Without a reaping PID 1, long-running containers that spawn helper binaries (ffmpeg, headless Chrome, git, shell commands) slowly accumulate defunct entries until the cgroup pids.max limit or host kernel.pid_max is exhausted, causing all future fork() calls to fail with EAGAIN. Tini sits at PID 1 with a ~20 KB static footprint, loops on waitpid(-1, &status, WNOHANG) upon receiving SIGCHLD, and forwards SIGTERM/SIGINT directly to the child process group.",
+      "exampleLabel": "Dockerfile",
+      "example": "FROM python:3.12-slim-bookworm\n\n# Install tini so zombie subprocesses (e.g., ffmpeg/wkhtmltopdf) are reaped\nRUN apt-get update \\\n    && apt-get install -y --no-install-recommends tini \\\n    && rm -rf /var/lib/apt/lists/*\n\nWORKDIR /app\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\nCOPY . .\nUSER 10001:10001\n\n# Tini runs as PID 1, forwards signals to gunicorn, and reaps orphans\nENTRYPOINT [\"/usr/bin/tini\", \"--\"]\nCMD [\"gunicorn\", \"--workers=4\", \"--bind=0.0.0.0:8080\", \"app:create_app()\"]",
+      "productionUseCase": "Media-processing workers, PDF generators running headless Chromium, CI runner containers, and multi-worker Gunicorn/Node.js services bake tini into ENTRYPOINT (or enable init: true in Compose) to prevent silent PID-table exhaustion over multi-week uptimes.",
+      "pitfalls": [
+        "Relying solely on docker run --init in local development works because Docker injects docker-init, but fails in Kubernetes where --init is not passed automatically; bake tini into the Dockerfile ENTRYPOINT for orchestrator portability.",
+        "Forgetting the -- separator after /usr/bin/tini causes tini to misparse application flags like -v or -s as tini's own CLI options.",
+        "Passing --init while your application itself still fails to close connections on SIGTERM only solves zombie reaping and signal delivery—tini forwards SIGTERM, but your app must still handle it."
+      ],
+      "whenToUse": "Use tini (or dumb-init) as PID 1 whenever a container spawns child processes, runs a shell entrypoint, or executes a runtime (Node.js, Python, JVM) that does not implement an orphan-reaping waitpid loop.",
+      "whenNotToUse": "Skip tini for single-process static Go or Rust binaries running on Distroless or scratch that never fork external subprocesses and already register explicit signal.NotifyContext handlers.",
+      "relatedTerms": [
+        {
+          "label": "PID 1 Signal Handling, SIGTERM Traps & Graceful Shutdown",
+          "href": "#docker-048",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Control Groups (cgroups v2): Memory, CPU, I/O & PIDs Controllers",
+          "href": "#docker-066",
+          "relation": "Related"
+        },
+        {
+          "label": "Graceful Shutdown Pattern (SIGTERM, Server Drain & DB Cleanup)",
+          "href": "nodejs-patterns.html#nodejs-patterns-058",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 50,
+      "id": "docker-050",
+      "term": "BuildKit Architecture & Parallel Build Graph Execution",
+      "tier": 3,
+      "difficulty": "Tier 3 · Production",
+      "mentalModel": "BuildKit is Docker's modern build engine that replaces the legacy sequential line-by-line builder with a concurrent compiler-style execution engine. Instead of executing Dockerfile instructions one after another and transferring the entire build context upfront, BuildKit compiles the Dockerfile into a dependency graph (DAG), runs independent stages in parallel, skips unused stages, and streams only the files actually referenced by COPY instructions.",
+      "underTheHood": "A BuildKit frontend (such as docker/dockerfile:1) translates the Dockerfile into LLB (Low-Level Builder), a content-addressed binary directed acyclic graph of filesystem operations. The BuildKit solver walks the LLB graph backwards from the target output, checking content hashes (rather than only parent layer IDs) in its local or remote cache, and dispatches independent branches concurrently across worker threads. Because context transfer uses an interactive gRPC session with the client, BuildKit requests only changed files matching COPY paths, eliminating full-tarball uploads on every build.",
+      "exampleLabel": "Dockerfile",
+      "example": "# syntax=docker/dockerfile:1.10\n# Independent frontend and backend stages execute concurrently in BuildKit\nFROM node:22-bookworm-slim AS web-builder\nWORKDIR /web\nCOPY web/package*.json ./\nRUN npm ci\nCOPY web/ ./\nRUN npm run build\n\nFROM golang:1.23-bookworm AS api-builder\nWORKDIR /api\nCOPY api/go.mod api/go.sum ./\nRUN go mod download\nCOPY api/ ./\nRUN CGO_ENABLED=0 go build -o /out/server ./cmd/server\n\n# Final stage waits for both parallel branches to converge\nFROM gcr.io/distroless/static-debian12:nonroot\nCOPY --from=api-builder /out/server /server\nCOPY --from=web-builder /web/dist /static\nENTRYPOINT [\"/server\"]",
+      "productionUseCase": "Monorepo CI pipelines building full-stack services (e.g., React frontend + Go API + Protobuf codegen) cut build wall-clock times by 40–70% by restructuring Dockerfiles into independent BuildKit stages that execute concurrently and leverage content-addressed remote registry caches.",
+      "pitfalls": [
+        "Omitting # syntax=docker/dockerfile:1 at line 1 of the Dockerfile pins you to whatever older syntax version ships with the host daemon, breaking newer BuildKit features like --mount or COPY --link in CI.",
+        "Passing --progress=auto in non-interactive CI logs collapses RUN stdout output, hiding compiler warnings; use --progress=plain in CI jobs when diagnosing failing builds.",
+        "Assuming COPY --from=unused-stage still runs tests in an unreferenced stage leads to silent CI bypasses because BuildKit prunes any stage not reachable from the final target."
+      ],
+      "whenToUse": "Always use BuildKit (the default in modern Docker Engine and docker buildx) with # syntax=docker/dockerfile:1 for every local and CI image build to unlock parallel DAG execution, cache mounts, and secret mounts.",
+      "whenNotToUse": "There is practically no reason to fall back to the deprecated legacy builder (DOCKER_BUILDKIT=0) except when maintaining obsolete third-party CI tooling that has not migrated to BuildKit-compatible daemons.",
+      "relatedTerms": [
+        {
+          "label": "Multi-Stage Builds",
+          "href": "#docker-041",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "BuildKit Persistent Package Cache Mounts (--mount=type=cache)",
+          "href": "#docker-051",
+          "relation": "Next"
+        },
+        {
+          "label": "Distributed CI Build Caching (Registry & GitHub Actions Cache)",
+          "href": "#docker-087",
+          "relation": "Related"
+        }
+      ]
     }
   ]
 };
