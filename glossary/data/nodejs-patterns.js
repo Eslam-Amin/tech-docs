@@ -2582,6 +2582,366 @@ window.GLOSSARY_TRACKS["nodejs-patterns"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 71,
+      "id": "nodejs-patterns-071",
+      "term": "Memory Leak Anti-Patterns (Unbounded Caches, Closures, Timers, Listeners)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "In a garbage-collected language like JavaScript, a memory leak happens whenever your code accidentally keeps a live reference path from a GC root (global variables, module caches, active timers, or event emitters) to objects you no longer need. The heap climbs steadily over hours like a staircase that never returns to baseline after Major GC, eventually crashing the process with 'FATAL ERROR: JavaScript heap out of memory' or a container OOMKill.",
+      "underTheHood": "V8's reachability graph starts from GC roots: global objects, active stack frames, active libuv handle wrappers (timers, sockets, EventEmitters), and module-level bindings. Four classic retention traps dominate production Node.js services: (1) module-scoped Map/Object caches without LRU eviction or TTL bounds; (2) V8's shared closure Context object—if two inner functions are defined in the same outer scope and one escapes (e.g., as a callback), the shared Context retains every variable closed over by ANY sibling function in that scope; (3) uncleaned setInterval handles; and (4) attaching per-request listeners to long-lived EventEmitters (like process or a shared Redis client) without matching off()/removeListener() calls.",
+      "exampleLabel": "Node.js",
+      "example": "// BAD: Unbounded module-level Map grows forever until OOM\n// const cache = new Map();\n\n// GOOD: Bounded LRU cache with explicit max entries and eviction\nexport class BoundedLruCache {\n  constructor(maxEntries = 1000) {\n    this.maxEntries = maxEntries;\n    this.map = new Map();\n  }\n  get(key) {\n    if (!this.map.has(key)) return undefined;\n    const val = this.map.get(key);\n    this.map.delete(key); // Refresh recency order\n    this.map.set(key, val);\n    return val;\n  }\n  set(key, val) {\n    if (this.map.has(key)) this.map.delete(key);\n    else if (this.map.size >= this.maxEntries) {\n      this.map.delete(this.map.keys().next().value); // Evict oldest\n    }\n    this.map.set(key, val);\n  }\n}",
+      "productionUseCase": "Stopping a 14-hour OOM crash cycle in a WebSocket notification server where every connecting client registered a listener on a shared EventEmitter, but network drop paths forgot to remove the listener on socket 'error' and 'close', retaining thousands of closed socket buffers and user session closures.",
+      "pitfalls": [
+        "Silencing Node.js's MaxListenersExceededWarning by calling emitter.setMaxListeners(0) instead of fixing the underlying per-request listener leak.",
+        "Capturing a large Buffer or HTTP request object inside a sibling closure's shared V8 Context, causing a tiny retained health-check callback to pin megabytes of dead payload data.",
+        "Using a plain JavaScript object or unbounded Map as a memoization cache keyed by high-cardinality inputs like user IDs, URLs, or correlation tokens."
+      ],
+      "whenToUse": "Enforce strict lifecycle ownership—bounded LRU caches, AbortSignal-driven listener cleanup, and timer unref/clearInterval in finally blocks—for every long-lived Node.js service.",
+      "whenNotToUse": "Do not mistake normal V8 lazy GC growth (sawtooth patterns that drop back to a flat baseline after Major GC) for a memory leak and waste time adding manual null assignments everywhere.",
+      "relatedTerms": [
+        {
+          "label": "V8 Generational Garbage Collection (Scavenger & Mark-Sweep-Compact)",
+          "href": "#nodejs-patterns-070",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Heap Snapshots, Allocation Timelines & Retained Size Forensics",
+          "href": "#nodejs-patterns-072",
+          "relation": "Next"
+        },
+        {
+          "label": "EventEmitter Error Handling & Listener Memory Leak Prevention",
+          "href": "#nodejs-patterns-032",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 72,
+      "id": "nodejs-patterns-072",
+      "term": "Heap Snapshots, Allocation Timelines & Retained Size Forensics",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Guessing where a memory leak lives by reading code rarely works in large services; instead, you take X-rays of V8's live object graph. Using the three-snapshot comparison method (warmup, snapshot 1, exercise traffic, snapshot 2, exercise again, snapshot 3), you isolate objects allocated between snapshots 1 and 2 that are still alive in snapshot 3, then trace their Retainers path back to the exact GC root pinning them in RAM.",
+      "underTheHood": "v8.writeHeapSnapshot() (or the --heapsnapshot-signal=SIGUSR2 flag) triggers a full Major GC and serializes the entire V8 heap graph—every object, string, closure Context, and edge—into a Chrome DevTools-compatible JSON file. In DevTools Memory analysis, Shallow Size is the memory held directly by an object itself, whereas Retained Size is the total memory that would be freed if that object were deleted (its dominator subtree). Because writing a full heap snapshot blocks the event loop and temporarily doubles memory usage, production fleets often prefer the low-overhead V8 Sampling Heap Profiler (inspector HeapProfiler.startSampling) to capture continuous allocation flamegraphs without OOMing the container.",
+      "exampleLabel": "Node CLI",
+      "example": "# 1. Start Node with on-demand SIGUSR2 heap snapshots (zero overhead until signaled)\nnode --heapsnapshot-signal=SIGUSR2 dist/server.js &\nPID=$!\n\n# 2. Warm up the service, then capture 3 snapshots under steady load\nkill -USR2 $PID   # Snapshot 1 (baseline after warmup)\n# ... run 2 minutes of representative traffic ...\nkill -USR2 $PID   # Snapshot 2 (compare #2 vs #1 in Chrome DevTools)\n# ... run 2 more minutes of traffic ...\nkill -USR2 $PID   # Snapshot 3 (filter: Objects allocated between #1 and #2)\n\n# 3. Inspect generated Heap.*.heapsnapshot files in Chrome DevTools -> Memory\n# Focus on positive '# Delta' and 'Retained Size', then inspect the Retainers tree.",
+      "productionUseCase": "Isolating a 3MB/minute leak in a production checkout service by taking two SIGUSR2 snapshots on a single canary pod drained from live traffic. The DevTools Comparison view immediately highlighted 45,000 retained Closure Context objects pinned by a third-party retry wrapper's global metrics array.",
+      "pitfalls": [
+        "Taking a heap snapshot on a container that is already at 80% of its cgroup memory limit; serializing the snapshot requires significant extra native memory and will trigger an immediate OOMKill (Exit 137).",
+        "Comparing snapshot 1 taken immediately at cold start against snapshot 2 under load, which floods the diff with normal one-time module caches, JIT code, and connection pool warmup allocations.",
+        "Sorting only by Shallow Size instead of Retained Size; a tiny 64-byte Map or Closure Context often retains tens of megabytes of downstream buffers and strings."
+      ],
+      "whenToUse": "Use the three-snapshot comparison method in staging or on a drained canary pod whenever heapUsed shows a monotonic upward trend across multiple Major GC cycles.",
+      "whenNotToUse": "Do not trigger synchronous v8.writeHeapSnapshot() on live traffic-serving pods under heavy load, as it freezes the event loop for several seconds and spikes RSS.",
+      "relatedTerms": [
+        {
+          "label": "Memory Leak Anti-Patterns (Unbounded Caches, Closures, Timers, Listeners)",
+          "href": "#nodejs-patterns-071",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "V8 Heap Sizing (--max-old-space-size) Inside Containers",
+          "href": "#nodejs-patterns-075",
+          "relation": "Next"
+        },
+        {
+          "label": "Live Production Profiling with pprof (CPU, Heap, Block, Mutex)",
+          "href": "golang.html#golang-078",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 73,
+      "id": "nodejs-patterns-073",
+      "term": "V8 Hidden Classes, Shapes & Monomorphic Inline Caching",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "JavaScript objects look like dynamic hash maps, but looking up a property in a hash table on every line of code would be painfully slow. Behind the scenes, V8 assigns every object a Hidden Class (called a Map or Shape) that describes its exact property layout and fixed memory offsets, just like a C struct. When a hot function always receives objects with the exact same Hidden Class, V8's Inline Cache compiles property reads into a single pointer-offset load.",
+      "underTheHood": "As properties are added to an object in a consistent order, V8 walks a deterministic transition tree of Hidden Classes (Maps). Inline Caches (ICs) at property access sites record the observed Hidden Class(es): 1 shape is Monomorphic (fastest, single shape check + fixed offset load), 2–4 shapes is Polymorphic (small linear check table), and 5+ shapes becomes Megamorphic (falls back to a global stub cache/dictionary lookup, blocking TurboFan/Maglev speculative optimizations). Using the delete operator on an object property or adding properties in inconsistent orders forces V8 to transition the object into slow Dictionary Mode (hash-table backing store), deoptimizing hot loops.",
+      "exampleLabel": "Node.js",
+      "example": "// GOOD: Consistent property initialization order -> single Monomorphic Hidden Class\nfunction createMetric(name, value, unit = 'ms') {\n  return { name, value, unit, tag: null }; // Pre-declare optional fields as null/undefined\n}\n\n// BAD: Conditional property addition creates multiple Hidden Classes (Polymorphic/Megamorphic)\nfunction createMetricSlow(name, value, tag) {\n  const obj = { name };\n  if (tag) obj.tag = tag;   // Different transition path when tag is present!\n  obj.value = value;\n  return obj;\n}\n\n// Hot loop stays Monomorphic when every element shares the same Shape\nfunction sumValues(metrics) {\n  let total = 0;\n  for (let i = 0; i < metrics.length; i++) total += metrics[i].value;\n  return total;\n}",
+      "productionUseCase": "Accelerating a hot-path JSON log serializer and binary telemetry encoder by 3.5x in a high-volume ingestion pipeline. Replacing dynamic property deletion (delete obj.secret) with setting obj.secret = undefined and normalizing field initialization order eliminated Megamorphic IC deoptimizations observed in V8's --trace-opt/--trace-deopt output.",
+      "pitfalls": [
+        "Using the delete operator on hot objects to strip fields before serialization, which kicks the object out of fast-properties mode into slow Dictionary Mode.",
+        "Mixing element kinds in hot numeric arrays (such as pushing undefined or a string into a PACKED_SMI_ELEMENTS array), causing permanent array representation transitions to HOLEY_ELEMENTS.",
+        "Initializing optional object properties conditionally in different orders across factory branches, turning a monomorphic hot function into a megamorphic bottleneck."
+      ],
+      "whenToUse": "Apply shape discipline (consistent property order, explicit null/undefined defaults, avoiding delete) in hot loops, parsers, serializers, and high-frequency data structures identified by CPU profiles.",
+      "whenNotToUse": "Do not contort cold configuration builders, one-off CLI scripts, or I/O-dominated CRUD handlers for micro-level Hidden Class purity when database or network latency dominates 99% of execution time.",
+      "relatedTerms": [
+        {
+          "label": "V8 Generational Garbage Collection (Scavenger & Mark-Sweep-Compact)",
+          "href": "#nodejs-patterns-070",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Buffer Internals, Off-Heap Memory & Buffer.allocUnsafe Hazards",
+          "href": "#nodejs-patterns-074",
+          "relation": "Next"
+        },
+        {
+          "label": "Function Inlining & Bounds Check Elimination (BCE)",
+          "href": "golang.html#golang-075",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 74,
+      "id": "nodejs-patterns-074",
+      "term": "Buffer Internals, Off-Heap Memory & Buffer.allocUnsafe Hazards",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "A Node.js Buffer is a Uint8Array wrapper around raw binary memory allocated outside V8's garbage-collected JavaScript heap. Because this memory lives in native C++ space (ArrayBuffer backing stores), a service processing large files or network streams can blow past its container RAM limit and get OOMKilled even while V8's heapUsed metric looks tiny and healthy.",
+      "underTheHood": "Node.js optimizes small binary allocations by maintaining a pre-allocated 8KB slab pool (Buffer.poolSize = 8192). Calls to Buffer.allocUnsafe(size) or Buffer.from(str) with size < 4096 slice a view out of the current 8KB slab without calling memset() to zero the bytes—making allocation fast, but exposing stale process memory (potentially containing previous requests' tokens, passwords, or private keys) if unread bytes are sent over the wire. Conversely, Buffer.alloc(size) always zero-fills the memory. Native backing stores are tracked under process.memoryUsage().arrayBuffers and external, not heapUsed, and are only freed when V8 garbage-collects their tiny JS wrapper objects.",
+      "exampleLabel": "Node.js",
+      "example": "// SAFE: Zero-filled buffer; never leaks stale heap/slab memory\nconst safeFrame = Buffer.alloc(64);\nsafeFrame.writeUInt32BE(1024, 0);\n\n// FAST BUT HAZARDOUS: Must overwrite EVERY byte before exposing\nconst fastBuf = Buffer.allocUnsafe(16);\nfastBuf.fill(0); // Or write exact 16 bytes immediately\n\n// SLAB RETENTION TRAP: Slicing a tiny view pins the entire 8KB/large parent buffer\nconst hugePayload = Buffer.alloc(10 * 1024 * 1024); // 10MB off-heap\nconst headerView = hugePayload.subarray(0, 32);     // Pins all 10MB!\n// GOOD: Copy small slices you intend to retain long-term\nconst detachedHeader = Buffer.from(hugePayload.subarray(0, 32));\n\nconsole.log('Off-heap ArrayBuffers MB:', (process.memoryUsage().arrayBuffers / 1e6).toFixed(2));",
+      "productionUseCase": "Solving a mysterious Kubernetes Exit 137 OOMKill in an image proxy where V8 heapUsed stayed under 120MB while container RSS hit 2GB. Monitoring process.memoryUsage().arrayBuffers revealed that an in-memory cache was storing 16-byte .subarray() metadata slices extracted from 4MB image Buffers, pinning the full 4MB native backing stores off-heap.",
+      "pitfalls": [
+        "Sending a Buffer.allocUnsafe() buffer over a network socket or writing it to disk without overwriting all allocated bytes first, creating a Heartbleed-style sensitive memory disclosure vulnerability.",
+        "Retaining a small .subarray() view of a large Buffer inside a long-lived cache or Map, which keeps the entire parent ArrayBuffer pinned in native memory.",
+        "Monitoring only process.memoryUsage().heapUsed in dashboards and missing off-heap leaks in external and arrayBuffers until the OS OOM killer terminates the container."
+      ],
+      "whenToUse": "Default to Buffer.alloc() for safety; reserve Buffer.allocUnsafe() strictly for hot binary codecs where you immediately overwrite every byte, and always copy small retained slices with Buffer.from().",
+      "whenNotToUse": "Never use Buffer.allocUnsafe() for user-facing response buffers, cryptographic buffers, or variable-length protocol frames where partial writes could leave uninitialized bytes exposed.",
+      "relatedTerms": [
+        {
+          "label": "Zero-Copy Shared Memory (SharedArrayBuffer, Atomics & MessageChannel)",
+          "href": "#nodejs-patterns-068",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "V8 Heap Sizing (--max-old-space-size) Inside Containers",
+          "href": "#nodejs-patterns-075",
+          "relation": "Next"
+        },
+        {
+          "label": "End-to-End Stream Backpressure & stream.pipeline()",
+          "href": "#nodejs-patterns-035",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 75,
+      "id": "nodejs-patterns-075",
+      "term": "V8 Heap Sizing (--max-old-space-size) Inside Containers",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "A Node.js process inside a Docker or Kubernetes container shares its memory ceiling with more than just the V8 JavaScript heap: native Buffers, V8 code space, libuv thread stacks, C++ addons, and OpenSSL buffers all count toward the container's cgroup memory limit. If you set --max-old-space-size too close to the container limit—or rely on mismatched defaults—the Linux OOM killer terminates the container with Exit 137 before V8 ever realizes it should run an aggressive garbage collection.",
+      "underTheHood": "Modern Node.js LTS builds read Linux cgroups v1/v2 memory limits (memory.max) to auto-configure V8's default Old Space limit (typically ~50% of available RAM up to ~2–4GB depending on architecture and Node version). However, V8's Old Space ceiling does not constrain total process RSS: New Space, Code Space, native ArrayBuffers, Worker Thread heaps (each Worker has its own V8 Isolate!), and glibc malloc arena fragmentation sit outside --max-old-space-size. Setting --max-old-space-size to 70–75% of the container memory limit (leaving 25–30% headroom for native allocations and OS buffers) ensures V8 triggers Major GC and fails deterministically with a JS OOM stack trace rather than a silent kernel SIGKILL.",
+      "exampleLabel": "Node CLI",
+      "example": "# Container limit: 1024MiB -> budget ~70% (720MB) for V8 Old Space\n# Leave ~300MiB headroom for New Space, Buffers, native addons, and RSS overhead\nNODE_OPTIONS=\"--max-old-space-size=720\" node dist/server.js\n\n# Inspect effective V8 heap limit vs live RSS inside a running container:\nnode -e \"\n  const v8 = require('node:v8');\n  const limitMB = (v8.getHeapStatistics().heap_size_limit / 1e6).toFixed(0);\n  const rssMB = (process.memoryUsage().rss / 1e6).toFixed(0);\n  console.log({ heapLimitMB: limitMB, currentRssMB: rssMB });\n\"",
+      "productionUseCase": "Eliminating sudden Exit 137 pod restarts in a 2GiB Kubernetes deployment running Node.js with 2 Worker Threads. Because each Worker allocated its own V8 heap and native Buffers consumed 350MiB, lowering --max-old-space-size from 1800MB to 1200MB and capping worker resourceLimits.maxOldGenerationSizeMb stopped kernel OOMKills completely.",
+      "pitfalls": [
+        "Setting --max-old-space-size equal to the Docker --memory limit (e.g., 1024MB in a 1GiB container), leaving zero headroom for off-heap Buffers, V8 code space, and native threads, guaranteeing Exit 137 OOMKills.",
+        "Forgetting that Worker Threads each spin up an independent V8 Isolate; pass resourceLimits: { maxOldGenerationSizeMb } to new Worker() so workers do not multiply total container memory consumption.",
+        "Using Alpine Linux (musl) or default glibc malloc arenas under heavy Buffer churn without monitoring RSS vs heapUsed, where native allocator fragmentation keeps RSS elevated long after V8 frees objects."
+      ],
+      "whenToUse": "Explicitly budget --max-old-space-size (typically 65–75% of container memory limit, adjusted downward for heavy Buffer or Worker Thread usage) in production Dockerfiles and Kubernetes manifests.",
+      "whenNotToUse": "Do not raise --max-old-space-size to mask an actual memory leak; a larger heap only delays the crash and makes Major GC pauses noticeably longer.",
+      "relatedTerms": [
+        {
+          "label": "Buffer Internals, Off-Heap Memory & Buffer.allocUnsafe Hazards",
+          "href": "#nodejs-patterns-074",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Hard & Soft Memory Limits (--memory, --memory-reservation & OOM Killer Exit 137)",
+          "href": "docker.html#docker-053",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "GC Tuning with GOGC & GOMEMLIMIT",
+          "href": "golang.html#golang-072",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 76,
+      "id": "nodejs-patterns-076",
+      "term": "HTTP Keep-Alive, Socket Starvation & undici Connection Pooling",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Opening a fresh TCP + TLS connection for every outbound HTTP request wastes tens of milliseconds on handshakes and rapidly exhausts the OS's ephemeral port range (putting thousands of sockets into TIME_WAIT). HTTP Keep-Alive reuses persistent TCP sockets via a connection pool, and Node.js's modern HTTP/1.1 & HTTP/2 client engine, undici (which powers global fetch()), eliminates legacy http.Agent overhead—provided you always drain or cancel response bodies so sockets actually return to the pool.",
+      "underTheHood": "Legacy node:http requests use an http.Agent (which historically defaulted to keepAlive: false prior to Node 19) and wrap sockets in heavy Node.js Stream layers. Undici bypasses node:http completely, writing directly to raw libuv TCP/TLS sockets with a lightweight C/Wasm llhttp parser, per-origin Pool instances, pipelining support, and configurable connect/headers/body timeouts. Critically, in both undici and global fetch(), a pooled TCP socket remains checked out until the response body stream is either fully consumed (res.json(), res.arrayBuffer(), res.body.dump()) or explicitly canceled (res.body.cancel()); leaking unconsumed bodies causes silent socket pool starvation and eventual ConnectTimeoutError hangs.",
+      "exampleLabel": "Node.js",
+      "example": "import { Agent, setGlobalDispatcher } from 'undici';\n\n// Configure a tuned global connection pool for Node's built-in fetch()\nsetGlobalDispatcher(new Agent({\n  connections: 64,         // Max concurrent TCP sockets per origin\n  keepAliveTimeout: 30_000,\n  keepAliveMaxTimeout: 60_000,\n  headersTimeout: 10_000,\n  bodyTimeout: 30_000\n}));\n\nexport async function checkUpstream(url, signal) {\n  const res = await fetch(url, { signal });\n  if (!res.ok) {\n    await res.body?.cancel(); // CRITICAL: release socket back to pool on error\n    throw new Error(`Upstream HTTP ${res.status}`);\n  }\n  return res.json();\n}",
+      "productionUseCase": "Fixing a recurring production freeze in a Node.js BFF (Backend for Frontend) where outbound fetch() calls to an internal microservice hung after ~100 errors. On HTTP 4xx/5xx responses, the wrapper threw an exception without calling res.body.cancel(), permanently pinning all pooled sockets until undici hit its connection cap.",
+      "pitfalls": [
+        "Throwing an error on non-2xx fetch() responses without calling await res.body?.cancel() or consuming the body, leaking pooled TCP sockets and eventually stalling all outbound traffic to that origin.",
+        "Setting server.keepAliveTimeout shorter than an upstream load balancer's idle timeout (such as AWS ALB's 60s default), causing intermittent ECONNRESET / HTTP 502 races when the LB reuses a socket Node just closed.",
+        "Leaving outbound fetch() calls without an AbortSignal.timeout() or undici headersTimeout/bodyTimeout, allowing a single hung downstream server to tie up connection pool slots indefinitely."
+      ],
+      "whenToUse": "Configure a tuned undici Agent/Pool with explicit connection limits and timeouts for every Node.js service making outbound HTTP calls, and align inbound server.keepAliveTimeout > LB idle timeout + 1s.",
+      "whenNotToUse": "Do not enable HTTP/1.1 pipelining (pipelining > 1) against arbitrary third-party APIs or proxies that do not strictly support it, as head-of-line blocking and broken proxy framing will corrupt responses.",
+      "relatedTerms": [
+        {
+          "label": "TCP vs. UDP, Handshakes & Persistent Connection Pooling",
+          "href": "system-design.html#system-design-010",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Graceful Shutdown Pattern (SIGTERM, Server Drain & DB Cleanup)",
+          "href": "#nodejs-patterns-058",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Bulkhead Isolation Pattern (Dedicated Pools & Concurrency Quotas)",
+          "href": "#nodejs-patterns-090",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 77,
+      "id": "nodejs-patterns-077",
+      "term": "WeakRef, WeakMap & FinalizationRegistry Cache Patterns",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Standard JavaScript Maps and Sets hold strong references, meaning cached entries stay in memory until you manually delete them. WeakMap lets you attach private metadata to an object so the metadata disappears automatically the moment the object is garbage-collected, while WeakRef and FinalizationRegistry let you hold soft pointers to large cached values and clean up map keys after V8 reclaims them.",
+      "underTheHood": "WeakMap keys must be non-registered Symbols or Objects; V8 traces WeakMap entries ephemerally during Major GC marking so a key's presence in a WeakMap never keeps it alive, and once the key dies, its associated value becomes unreachable too. A WeakRef(target) holds a weak reference whose .deref() returns target if still alive (and pins it for the remainder of the current JavaScript turn to guarantee deterministic behavior within a tick) or undefined after collection. FinalizationRegistry invokes a cleanup callback asynchronously on a future event loop turn after a registered target is reclaimed—but the ECMAScript spec provides zero guarantees on exact timing or even that the callback will run before process exit.",
+      "exampleLabel": "Node.js",
+      "example": "// Weak-value cache: large parsed schemas stay cached only while referenced\nexport class WeakValueCache {\n  #map = new Map();\n  #registry = new FinalizationRegistry((key) => {\n    // Guard against deleting a newer entry inserted under the same key\n    const ref = this.#map.get(key);\n    if (ref && ref.deref() === undefined) this.#map.delete(key);\n  });\n\n  set(key, objectValue) {\n    this.#map.set(key, new WeakRef(objectValue));\n    this.#registry.register(objectValue, key);\n  }\n  get(key) {\n    return this.#map.get(key)?.deref();\n  }\n}",
+      "productionUseCase": "Attaching parsed authentication claims and per-socket telemetry metadata to Node.js IncomingMessage or net.Socket instances using a WeakMap so that when a connection closes and drops out of scope, all associated metadata is reclaimed automatically with zero risk of forgetting a cleanup hook.",
+      "pitfalls": [
+        "Using FinalizationRegistry to release critical OS resources like file descriptors, database connections, or native locks; GC timing is non-deterministic and may never run before the process exhausts FDs.",
+        "Forgetting to re-check ref.deref() === undefined inside a FinalizationRegistry callback, causing a delayed cleanup from an evicted value to accidentally delete a freshly inserted entry with the same key.",
+        "Building a primary application cache solely on WeakRef; V8's GC may evict unreferenced entries unpredictably under memory pressure, causing erratic cache hit-rate cliffs."
+      ],
+      "whenToUse": "Use WeakMap for associating private metadata or memoized derivations with object identities (requests, sockets, AST nodes), and WeakRef + FinalizationRegistry sparingly for canonicalizing large shared objects.",
+      "whenNotToUse": "Do not replace explicit bounded LRU caches or try/finally/using (Symbol.dispose) resource cleanup with WeakRef or FinalizationRegistry.",
+      "relatedTerms": [
+        {
+          "label": "Memory Leak Anti-Patterns (Unbounded Caches, Closures, Timers, Listeners)",
+          "href": "#nodejs-patterns-071",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "V8 Generational Garbage Collection (Scavenger & Mark-Sweep-Compact)",
+          "href": "#nodejs-patterns-070",
+          "relation": "Related"
+        },
+        {
+          "label": "Cache-Aside, Read-Through & Stampede Locking in Node.js",
+          "href": "#nodejs-patterns-096",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 78,
+      "id": "nodejs-patterns-078",
+      "term": "Unhandled Promise Rejections & Crash-Only Recovery Policy",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "When an exception escapes all try/catch blocks or a Promise rejects without a .catch() handler, your Node.js process has entered an unknown, potentially corrupted state—locks may be stuck, transactions half-open, and in-memory structures inconsistent. Rather than swallowing the error and limping along as a zombie process, production Node.js follows a crash-only policy: log the full structured fatal error, stop accepting new traffic, flush telemetry, and exit non-zero so the orchestrator restarts a clean instance.",
+      "underTheHood": "Since Node.js v15, the default --unhandled-rejections=throw mode escalates any unhandled Promise rejection into an uncaught exception that terminates the process with a non-zero exit code. Internally, V8 fires a host promise rejection tracker callback when a Promise rejects with no attached reaction at the end of a microtask checkpoint; Node.js emits the 'unhandledRejection' event on process, and if no listener suppresses it, throws the rejection reason. Attaching a global process.on('uncaughtException') handler without exiting leaves the process running with unwound stacks and leaked resources, violating Node.js's own stability contract—whereas process.on('uncaughtExceptionMonitor') lets you log/flush synchronously without suppressing the crash.",
+      "exampleLabel": "Node.js",
+      "example": "import { createServer } from 'node:http';\n\nconst server = createServer((req, res) => res.end('ok')).listen(3000);\nlet shuttingDown = false;\n\nfunction fatalShutdown(origin, err) {\n  console.error(JSON.stringify({ level: 'fatal', origin, err: err?.stack || String(err) }));\n  if (shuttingDown) return;\n  shuttingDown = true;\n\n  // Stop accepting new connections, force-exit if drain stalls\n  server.close(() => process.exit(1));\n  setTimeout(() => process.exit(1), 5000).unref();\n}\n\nprocess.on('uncaughtException', (err, origin) => fatalShutdown(origin, err));\nprocess.on('unhandledRejection', (reason) => fatalShutdown('unhandledRejection', reason));",
+      "productionUseCase": "Preventing silent data corruption in a payment worker where an unawaited async callback threw a TypeError after acquiring an in-memory semaphore. Swallowing uncaughtException previously left the semaphore permanently locked and the pod passing liveness checks while processing zero jobs; switching to crash-only exit let Kubernetes restart the pod cleanly in 3 seconds.",
+      "pitfalls": [
+        "Attaching process.on('uncaughtException', () => {}) or process.on('unhandledRejection', () => {}) just to log and keep running, which turns programmer bugs into silent memory leaks and deadlocked connection pools.",
+        "Performing complex asynchronous cleanup (like remote HTTP log shipping) inside an uncaughtException handler without a hard setTimeout(() => process.exit(1), 5000).unref() fallback, causing the dying process to hang forever.",
+        "Firing off a background Promise (doWork()) without attaching .catch() or awaiting it, triggering an immediate process crash in Node 15+ whenever the background task fails."
+      ],
+      "whenToUse": "Always enforce crash-only termination on uncaughtException and unhandledRejection in production services, paired with an external process supervisor (Kubernetes, systemd, or ECS) and structured fatal logging.",
+      "whenNotToUse": "Never use global uncaughtException handlers to catch expected operational errors (invalid user input, network timeouts, HTTP 404s); handle operational errors locally with explicit try/catch and error middleware.",
+      "relatedTerms": [
+        {
+          "label": "Error Classification: Operational Errors vs. Programmer Bugs",
+          "href": "#nodejs-patterns-019",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Graceful Shutdown Pattern (SIGTERM, Server Drain & DB Cleanup)",
+          "href": "#nodejs-patterns-058",
+          "relation": "Related"
+        },
+        {
+          "label": "Liveness, Readiness & Startup Health Check Endpoints",
+          "href": "#nodejs-patterns-098",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 79,
+      "id": "nodejs-patterns-079",
+      "term": "Child Processes (spawn vs. execFile vs. fork) & Shell Injection Safety",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "When Node.js needs to invoke an external binary (like ffmpeg, git, or ImageMagick) or run an isolated Node script, node:child_process launches a separate OS process with its own memory space. Choosing the right primitive is both a performance and security decision: exec() invokes a system shell and buffers all output in RAM (inviting shell injection and OOMs), whereas execFile() and spawn() execute binaries directly with an argument array, bypassing the shell entirely.",
+      "underTheHood": "On Unix, libuv's uv_spawn() uses posix_spawn() or fork()+execve() to start the child process, wiring stdin/stdout/stderr to OS pipes monitored by the parent's event loop. spawn(cmd, args) streams stdout/stderr incrementally via Node.js Readable streams with zero output size ceiling, making it safe for multi-gigabyte media or archive pipelines. execFile(cmd, args) skips /bin/sh like spawn() but buffers output up to maxBuffer (default 1MB) for convenience. fork(modulePath) is a specialized spawn() that launches a new Node.js V8 process pre-connected via a Unix domain socket / named pipe IPC channel for JSON/structured message passing. Passing shell: true or using exec() hands a concatenated string to /bin/sh -c (or cmd.exe), where metacharacters like ;, |, $(), or & execute arbitrary attacker commands.",
+      "exampleLabel": "Node.js",
+      "example": "import { spawn } from 'node:child_process';\n\n// SAFE: Direct binary execution with args array (shell: false by default)\nexport function transcodeThumbnail(inputPath, outputPath, signal) {\n  return new Promise((resolve, reject) => {\n    const child = spawn('ffmpeg', ['-y', '-i', inputPath, '-vf', 'scale=320:-1', outputPath], {\n      shell: false,\n      signal, // Sends SIGTERM automatically if AbortController aborts\n      stdio: ['ignore', 'ignore', 'pipe']\n    });\n    let stderr = '';\n    child.stderr.on('data', (chunk) => { if (stderr.length < 8192) stderr += chunk; });\n    child.once('error', reject);\n    child.once('close', (code) => {\n      code === 0 ? resolve() : reject(new Error(`ffmpeg exit ${code}: ${stderr}`));\n    });\n  });\n}",
+      "productionUseCase": "Eliminating a critical Remote Code Execution (RCE) vulnerability and memory crash in a document conversion API. Replacing exec(`pdftoppm ${filename}`) with spawn('pdftoppm', ['-png', '--', safePath]) closed the shell injection vector while streaming megabytes of PNG output directly to S3 without hitting exec's 1MB maxBuffer limit.",
+      "pitfalls": [
+        "Passing unsanitized user input to child_process.exec() or setting shell: true on spawn()/execFile(), enabling trivial OS command injection via filenames containing ;, &&, backticks, or $().",
+        "Forgetting to drain or ignore child stdout/stderr pipes (e.g., leaving stdio: 'pipe' unread); once the 64KB OS pipe buffer fills, the child process blocks indefinitely on write(), causing a silent deadlock.",
+        "Passing user-controlled filenames starting with a hyphen (like -rf or --option) as positional arguments without a '--' end-of-options separator, enabling argument injection even when shell: false."
+      ],
+      "whenToUse": "Use spawn() with shell: false and explicit argument arrays for streaming external binaries, execFile() for tiny bounded CLI outputs, and fork() only when you need full OS process isolation for a Node.js script.",
+      "whenNotToUse": "Do not use child_process.fork() for general CPU-bound JavaScript parallelism when Worker Threads suffice; each forked process incurs a full OS process and higher baseline RSS (~30–50MB).",
+      "relatedTerms": [
+        {
+          "label": "Worker Threads & Bounded Worker Pool Pattern",
+          "href": "#nodejs-patterns-067",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Multi-Process Scaling (node:cluster vs. Container Orchestrator Replicas)",
+          "href": "#nodejs-patterns-081",
+          "relation": "Next"
+        },
+        {
+          "label": "Reaping Zombie Processes with an Init Wrapper (--init / tini)",
+          "href": "docker.html#docker-049",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 80,
+      "id": "nodejs-patterns-080",
+      "term": "Native Addons (Node-API / N-API) & Thread-Safe Function Boundaries",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "When pure JavaScript is too slow or you need to bind directly to a battle-tested C, C++, or Rust library (like sharp/libvips, SQLite, or tree-sitter), Node.js lets you load compiled native shared libraries (.node files). Node-API (N-API) provides a stable C ABI boundary so addons do not break every time V8 upgrades, while Threadsafe Functions (napi_threadsafe_function) let background native C++/Rust threads safely push callbacks back onto the single-threaded JavaScript event loop.",
+      "underTheHood": "Legacy V8/NAN addons coupled directly to unstable V8 C++ headers, forcing recompilation on every Node.js major release. Node-API abstracts V8 behind an opaque C interface (napi_env, napi_value) versioned independently of V8, enabling prebuilt binaries (via node-addon-api for C++ or napi-rs for Rust) to run across Node.js versions unchanged. Because V8 is strictly single-threaded per Isolate, native background threads must never touch napi_value handles directly; instead, they marshal C structs across a libuv async handle using napi_create_async_work (for one-shot libuv thread-pool jobs) or napi_threadsafe_function (for streaming callbacks from external native threads back into JS).",
+      "exampleLabel": "Node.js",
+      "example": "import { createRequire } from 'node:module';\n\n// Native .node addons are loaded via CJS require() even inside ESM modules\nconst require = createRequire(import.meta.url);\nconst imageCodec = require('./build/Release/fast_codec.node');\n\n// Async Node-API call: runs C++/Rust work off the main thread via napi_async_work\n// and resolves the Promise on the JS event loop via a thread-safe callback\nexport async function resizeOffThread(inputBuffer, width, height) {\n  if (!Buffer.isBuffer(inputBuffer)) {\n    throw new TypeError('Expected a Node.js Buffer for zero-copy native handoff');\n  }\n  // Native code borrows the Buffer pointer safely until the Promise settles\n  return imageCodec.resizeAsync(inputBuffer, width, height);\n}",
+      "productionUseCase": "Replacing a slow pure-JS image resizing and cryptographic verification module with a Rust napi-rs addon that accepts Node.js Buffers zero-copy and executes work on a native thread pool via ThreadsafeFunction, cutting p99 CPU time from 140ms to 4ms while shipping prebuilt musl/glibc binaries without requiring node-gyp compilers in production Docker images.",
+      "pitfalls": [
+        "Making millions of tiny synchronous JS-to-C++ boundary crossings in a tight loop; marshaling napi_value arguments and handles across the FFI boundary can cost more than doing simple math directly in V8.",
+        "Invoking a synchronous blocking native addon function on the main thread, which stalls the entire libuv event loop just like synchronous JS—and cannot be interrupted by V8 timeouts.",
+        "Assuming a native memory leak or segfault inside a C/C++ addon will throw a catchable JavaScript Error; native UB immediately aborts the entire Node.js process with SIGSEGV, bypassing all try/catch and shutdown hooks."
+      ],
+      "whenToUse": "Use Node-API (preferably via napi-rs in Rust or node-addon-api in C++) when wrapping existing high-performance C/C++/Rust libraries or executing heavy SIMD/binary compute that saturates Worker Threads.",
+      "whenNotToUse": "Do not write custom C++ native addons for routine JSON processing, HTTP logic, or tasks where WebAssembly or standard Node.js built-ins already meet latency SLOs, as native addons complicate cross-platform builds and memory safety.",
+      "relatedTerms": [
+        {
+          "label": "Buffer Internals, Off-Heap Memory & Buffer.allocUnsafe Hazards",
+          "href": "#nodejs-patterns-074",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "libuv Thread Pool Mechanics & UV_THREADPOOL_SIZE Tuning",
+          "href": "#nodejs-patterns-065",
+          "relation": "Related"
+        },
+        {
+          "label": "cgo FFI Mechanics, Thread Pinning & C-Stack Overhead",
+          "href": "golang.html#golang-077",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
