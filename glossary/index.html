@@ -81,12 +81,12 @@
     <section class="page-hero">
       <div class="hero-top">
         <div>
-          <p class="hero-eyebrow">5 Tracks &middot; 500 Terms &middot; Zero Dependencies</p>
-          <h1>Progressive Engineering Glossary</h1>
+          <p class="hero-eyebrow">5 Tracks &middot; 500 Deep-Dive Topics &middot; Beginner to Staff Mastery</p>
+          <h1>Progressive Engineering Reference</h1>
           <p class="hero-subtitle">
-            A self-contained technical reference organized into 100 high-signal terms per technology.
-            Each track progresses strictly from language and tooling foundations through production patterns,
-            runtime internals, and distributed scale trade-offs.
+            An exhaustive, zero-dependency engineering curriculum covering 100 progressive topics per track.
+            Every single entry includes all 7 deep-dive layers: Plain-English Mental Model, Under-the-Hood Mechanics,
+            Annotated Code/CLI Examples, Production Use Cases, Edge-Case Pitfalls, When to Use vs. Avoid, and Cross-Track Links.
           </p>
         </div>
       </div>
@@ -115,28 +115,28 @@
     <section class="progression-grid" aria-label="Difficulty progression">
       <div class="progression-step">
         <div class="progression-step-num">TIER 01 &middot; #001–#020</div>
-        <h3>Foundations</h3>
-        <p>Core primitives, syntax, object models, and everyday commands you need before writing production code.</p>
+        <h3>Absolute Beginner / Foundations</h3>
+        <p>Mental models, why the tool or pattern exists, core syntax/CLI basics, and your first working examples.</p>
       </div>
       <div class="progression-step">
         <div class="progression-step-num">TIER 02 &middot; #021–#040</div>
-        <h3>Core Mechanics</h3>
-        <p>Execution models, data flow, state transitions, and the mechanics that explain why the tool behaves as it does.</p>
+        <h3>Core Mechanics &amp; Workflows</h3>
+        <p>The 80/20 patterns, data structures, and daily commands engineers rely on in real codebases.</p>
       </div>
       <div class="progression-step">
         <div class="progression-step-num">TIER 03 &middot; #041–#060</div>
-        <h3>Production Patterns</h3>
-        <p>Battle-tested idioms, reliability patterns, testing hooks, and operational conventions used in real teams.</p>
+        <h3>Intermediate Production Patterns</h3>
+        <p>Error handling, testing, modularity, multi-file setups, security hygiene, and production service architecture.</p>
       </div>
       <div class="progression-step">
         <div class="progression-step-num">TIER 04 &middot; #061–#080</div>
-        <h3>Internals &amp; Edge Cases</h3>
-        <p>Memory layouts, kernel namespaces, scheduler internals, subtle failure modes, and performance diagnostics.</p>
+        <h3>Internals, Performance &amp; Edge Cases</h3>
+        <p>Schedulers, storage engines, kernel namespaces, memory/GC internals, and diagnosing subtle bugs.</p>
       </div>
       <div class="progression-step">
         <div class="progression-step-num">TIER 05 &middot; #081–#100</div>
-        <h3>Scale &amp; Distributed Trade-offs</h3>
-        <p>Multi-node consistency, backpressure, fleet deployments, monorepo governance, and failure-domain isolation.</p>
+        <h3>Distributed Scale &amp; Mastery</h3>
+        <p>Concurrency/scaling trade-offs, supply-chain hardening, multi-region resilience, and staff-level decisions.</p>
       </div>
     </section>
 
@@ -152,23 +152,23 @@
         </thead>
         <tbody>
           <tr>
-            <td>Go Channels, Context &amp; Worker Pools</td>
-            <td><a href="system-design.html">System Design</a></td>
+            <td><a href="golang.html#golang-031">Go Channels (#031)</a>, <a href="golang.html#golang-038">Context (#038)</a> &amp; <a href="golang.html#golang-044">Worker Pools (#044)</a></td>
+            <td><a href="system-design.html#system-design-046">System Design: Backpressure (#046)</a></td>
             <td>Bounded channels and context deadlines implement in-process backpressure, load shedding, and cascading-failure prevention.</td>
           </tr>
           <tr>
-            <td>Node.js Streams, Event Loop &amp; Circuit Breakers</td>
-            <td><a href="docker.html">Docker</a> &amp; <a href="system-design.html">System Design</a></td>
+            <td><a href="nodejs-patterns.html#nodejs-patterns-035">Node.js Stream Backpressure (#035)</a> &amp; <a href="nodejs-patterns.html#nodejs-patterns-089">Circuit Breakers (#089)</a></td>
+            <td><a href="docker.html#docker-053">Docker Memory Limits (#053)</a> &amp; <a href="system-design.html#system-design-047">System Design (#047)</a></td>
             <td>Respecting container cgroup memory/CPU limits requires streaming backpressure and non-blocking event-loop discipline.</td>
           </tr>
           <tr>
-            <td>Docker Multi-Stage Builds &amp; Distroless Images</td>
-            <td><a href="golang.html">Golang</a> &amp; <a href="git.html">Git</a></td>
+            <td><a href="docker.html#docker-041">Docker Multi-Stage Builds (#041)</a> &amp; <a href="docker.html#docker-042">Distroless (#042)</a></td>
+            <td><a href="golang.html#golang-082">Golang Static Binaries (#082)</a> &amp; <a href="git.html#git-090">Git Signed Commits (#090)</a></td>
             <td>Static Go binaries paired with Git SHA image tags yield minimal, auditable, reproducible container artifacts.</td>
           </tr>
           <tr>
-            <td>Git Rebase, Bisect &amp; Signed Releases</td>
-            <td><a href="docker.html">Docker</a> &amp; <a href="system-design.html">System Design</a></td>
+            <td><a href="git.html#git-041">Git Rebase (#041)</a>, <a href="git.html#git-049">Bisect (#049)</a> &amp; <a href="git.html#git-033">Release Tags (#033)</a></td>
+            <td><a href="docker.html#docker-090">Docker Immutable Tags (#090)</a> &amp; <a href="system-design.html#system-design-060">Zero-Downtime Deploys (#060)</a></td>
             <td>Linear commit history and bisectable releases make rollbacks, canary verification, and incident forensics deterministic.</td>
           </tr>
         </tbody>

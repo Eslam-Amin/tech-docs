@@ -316,13 +316,25 @@
       if (searchQuery) {
         const q = searchQuery;
         const idxStr = padIndex(item.index).toLowerCase();
+        const pitfallsText = Array.isArray(item.pitfalls)
+          ? item.pitfalls.join(' ')
+          : (item.pitfall || '');
+        const relatedText = Array.isArray(item.relatedTerms)
+          ? item.relatedTerms.map(function (r) { return r.label || ''; }).join(' ')
+          : '';
         const haystack = (
           idxStr + ' ' +
-          item.term + ' ' +
-          item.difficulty + ' ' +
-          item.definition + ' ' +
-          item.example + ' ' +
-          item.pitfall
+          (item.term || '') + ' ' +
+          (item.difficulty || '') + ' ' +
+          (item.definition || '') + ' ' +
+          (item.mentalModel || '') + ' ' +
+          (item.underTheHood || '') + ' ' +
+          (item.example || '') + ' ' +
+          (item.productionUseCase || '') + ' ' +
+          pitfallsText + ' ' +
+          (item.whenToUse || '') + ' ' +
+          (item.whenNotToUse || '') + ' ' +
+          relatedText
         ).toLowerCase();
         if (haystack.indexOf(q) === -1) return false;
       }
@@ -335,8 +347,89 @@
       const doneClass = isDone ? ' is-understood' : '';
       const checkId = 'chk-' + item.id;
 
+      const mentalModel = item.mentalModel || item.definition || '';
+      const underTheHood = item.underTheHood || '';
+      const productionUseCase = item.productionUseCase || '';
+      const pitfallsList = Array.isArray(item.pitfalls)
+        ? item.pitfalls
+        : (item.pitfall ? [item.pitfall] : []);
+      const whenToUse = item.whenToUse || '';
+      const whenNotToUse = item.whenNotToUse || '';
+      const relatedTerms = Array.isArray(item.relatedTerms) ? item.relatedTerms : [];
+
+      const conceptsHtml = underTheHood
+        ? (
+          '<div class="term-concepts-grid">' +
+            '<div class="term-section-box box-mental">' +
+              '<span class="term-section-heading">01 &middot; Plain-English Mental Model</span>' +
+              '<p class="term-section-body">' + escapeHtml(mentalModel) + '</p>' +
+            '</div>' +
+            '<div class="term-section-box box-hood">' +
+              '<span class="term-section-heading">02 &middot; How It Works Under the Hood</span>' +
+              '<p class="term-section-body">' + escapeHtml(underTheHood) + '</p>' +
+            '</div>' +
+          '</div>'
+        )
+        : '<p class="term-definition">' + escapeHtml(mentalModel) + '</p>';
+
+      const productionHtml = productionUseCase
+        ? (
+          '<div class="term-section-box box-production">' +
+            '<span class="term-section-heading">04 &middot; Real-World Production Use Case</span>' +
+            '<p class="term-section-body">' + escapeHtml(productionUseCase) + '</p>' +
+          '</div>'
+        )
+        : '';
+
+      const pitfallsHtml = pitfallsList.length > 0
+        ? (
+          '<div class="term-pitfall">' +
+            '<span class="term-pitfall-label">05 &middot; Common Pitfalls, Anti-Patterns &amp; Edge Cases</span>' +
+            '<ul class="term-pitfall-list">' +
+              pitfallsList.map(function (p) { return '<li>' + escapeHtml(p) + '</li>'; }).join('') +
+            '</ul>' +
+          '</div>'
+        )
+        : '';
+
+      const decisionsHtml = (whenToUse || whenNotToUse)
+        ? (
+          '<div class="term-decisions-grid">' +
+            '<div class="decision-box decision-use">' +
+              '<span class="term-section-heading">06a &middot; When to Use</span>' +
+              '<p class="term-section-body">' + escapeHtml(whenToUse) + '</p>' +
+            '</div>' +
+            '<div class="decision-box decision-avoid">' +
+              '<span class="term-section-heading">06b &middot; When NOT to Use</span>' +
+              '<p class="term-section-body">' + escapeHtml(whenNotToUse) + '</p>' +
+            '</div>' +
+          '</div>'
+        )
+        : '';
+
+      const relatedHtml = relatedTerms.length > 0
+        ? (
+          '<div class="term-related">' +
+            '<span class="term-section-heading">07 &middot; Prerequisites &amp; Related Terms</span>' +
+            '<div class="related-chips">' +
+              relatedTerms.map(function (rel) {
+                const relTag = rel.relation
+                  ? '<span class="related-relation">' + escapeHtml(rel.relation) + '</span>'
+                  : '';
+                return (
+                  '<a class="related-chip" href="' + escapeHtml(rel.href) + '">' +
+                    relTag +
+                    '<span>' + escapeHtml(rel.label) + '</span>' +
+                  '</a>'
+                );
+              }).join('') +
+            '</div>' +
+          '</div>'
+        )
+        : '';
+
       return (
-        '<article class="term-card' + doneClass + '" data-term-id="' + escapeHtml(item.id) + '">' +
+        '<article class="term-card' + doneClass + '" id="' + escapeHtml(item.id) + '" data-term-id="' + escapeHtml(item.id) + '">' +
           '<div class="term-card-header">' +
             '<div class="term-title-group">' +
               '<div class="term-meta-row">' +
@@ -344,6 +437,7 @@
                 '<span class="difficulty-badge difficulty-tier-' + item.tier + '">' +
                   escapeHtml(item.difficulty) +
                 '</span>' +
+                '<a class="term-permalink" href="#' + escapeHtml(item.id) + '" aria-label="Direct link to ' + escapeHtml(item.term) + '">#</a>' +
               '</div>' +
               '<h3 class="term-name">' + escapeHtml(item.term) + '</h3>' +
             '</div>' +
@@ -352,15 +446,18 @@
               '<span>Understood</span>' +
             '</label>' +
           '</div>' +
-          '<p class="term-definition">' + escapeHtml(item.definition) + '</p>' +
+          conceptsHtml +
           '<div class="term-example">' +
-            '<div class="term-example-label"><span>' + escapeHtml(item.exampleLabel || 'Example') + '</span></div>' +
+            '<div class="term-example-label">' +
+              '<span>03 &middot; ' + escapeHtml(item.exampleLabel || 'Example') + '</span>' +
+              '<button type="button" class="copy-code-btn" aria-label="Copy example code">Copy</button>' +
+            '</div>' +
             '<pre><code>' + escapeHtml(item.example) + '</code></pre>' +
           '</div>' +
-          '<div class="term-pitfall">' +
-            '<span class="term-pitfall-label">Watch out for:</span>' +
-            escapeHtml(item.pitfall) +
-          '</div>' +
+          productionHtml +
+          pitfallsHtml +
+          decisionsHtml +
+          relatedHtml +
         '</article>'
       );
     }
@@ -505,7 +602,84 @@
       }
     });
 
+    // Copy-code button & intra-page related-term hash navigation
+    root.addEventListener('click', function (e) {
+      const copyBtn = e.target.closest('.copy-code-btn');
+      if (copyBtn) {
+        const exampleBox = copyBtn.closest('.term-example');
+        const codeEl = exampleBox && exampleBox.querySelector('code');
+        if (codeEl && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(codeEl.textContent || '').then(function () {
+            copyBtn.textContent = 'Copied';
+            copyBtn.classList.add('is-copied');
+            setTimeout(function () {
+              copyBtn.textContent = 'Copy';
+              copyBtn.classList.remove('is-copied');
+            }, 1500);
+          }).catch(function () {});
+        }
+        return;
+      }
+
+      const anchor = e.target.closest('a[href^="#"]');
+      if (anchor) {
+        const hash = anchor.getAttribute('href') || '';
+        if (hash.length > 1) {
+          revealHashTarget(hash.slice(1), true);
+        }
+      }
+    });
+
+    function revealHashTarget(targetId, shouldScroll) {
+      if (!targetId) return;
+      // Check if targetId belongs to a term in this track that is currently filtered out
+      let targetTerm = null;
+      for (let i = 0; i < track.terms.length; i++) {
+        if (track.terms[i].id === targetId) {
+          targetTerm = track.terms[i];
+          break;
+        }
+      }
+      if (targetTerm && !document.getElementById(targetId)) {
+        activeTier = 'all';
+        searchQuery = '';
+        hideUnderstood = false;
+        if (searchInput) searchInput.value = '';
+        if (hideToggle) hideToggle.checked = false;
+        if (tierFiltersEl) {
+          const buttons = tierFiltersEl.querySelectorAll('.tier-filter-btn');
+          for (let i = 0; i < buttons.length; i++) {
+            buttons[i].classList.toggle('is-active', buttons[i].getAttribute('data-tier') === 'all');
+          }
+        }
+        renderTrack();
+      }
+
+      const el = document.getElementById(targetId);
+      if (!el) return;
+
+      const prev = root.querySelectorAll('.term-card.is-targeted');
+      for (let i = 0; i < prev.length; i++) prev[i].classList.remove('is-targeted');
+      if (el.classList.contains('term-card')) {
+        el.classList.add('is-targeted');
+      }
+      if (shouldScroll) {
+        requestAnimationFrame(function () {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+      }
+    }
+
+    window.addEventListener('hashchange', function () {
+      if (window.location.hash && window.location.hash.length > 1) {
+        revealHashTarget(decodeURIComponent(window.location.hash.slice(1)), true);
+      }
+    });
+
     renderTrack();
+    if (window.location.hash && window.location.hash.length > 1) {
+      revealHashTarget(decodeURIComponent(window.location.hash.slice(1)), true);
+    }
   }
 
   // --------------------------------------------------------------------------
