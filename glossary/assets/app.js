@@ -602,7 +602,84 @@
       }
     });
 
+    // Copy-code button & intra-page related-term hash navigation
+    root.addEventListener('click', function (e) {
+      const copyBtn = e.target.closest('.copy-code-btn');
+      if (copyBtn) {
+        const exampleBox = copyBtn.closest('.term-example');
+        const codeEl = exampleBox && exampleBox.querySelector('code');
+        if (codeEl && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(codeEl.textContent || '').then(function () {
+            copyBtn.textContent = 'Copied';
+            copyBtn.classList.add('is-copied');
+            setTimeout(function () {
+              copyBtn.textContent = 'Copy';
+              copyBtn.classList.remove('is-copied');
+            }, 1500);
+          }).catch(function () {});
+        }
+        return;
+      }
+
+      const anchor = e.target.closest('a[href^="#"]');
+      if (anchor) {
+        const hash = anchor.getAttribute('href') || '';
+        if (hash.length > 1) {
+          revealHashTarget(hash.slice(1), true);
+        }
+      }
+    });
+
+    function revealHashTarget(targetId, shouldScroll) {
+      if (!targetId) return;
+      // Check if targetId belongs to a term in this track that is currently filtered out
+      let targetTerm = null;
+      for (let i = 0; i < track.terms.length; i++) {
+        if (track.terms[i].id === targetId) {
+          targetTerm = track.terms[i];
+          break;
+        }
+      }
+      if (targetTerm && !document.getElementById(targetId)) {
+        activeTier = 'all';
+        searchQuery = '';
+        hideUnderstood = false;
+        if (searchInput) searchInput.value = '';
+        if (hideToggle) hideToggle.checked = false;
+        if (tierFiltersEl) {
+          const buttons = tierFiltersEl.querySelectorAll('.tier-filter-btn');
+          for (let i = 0; i < buttons.length; i++) {
+            buttons[i].classList.toggle('is-active', buttons[i].getAttribute('data-tier') === 'all');
+          }
+        }
+        renderTrack();
+      }
+
+      const el = document.getElementById(targetId);
+      if (!el) return;
+
+      const prev = root.querySelectorAll('.term-card.is-targeted');
+      for (let i = 0; i < prev.length; i++) prev[i].classList.remove('is-targeted');
+      if (el.classList.contains('term-card')) {
+        el.classList.add('is-targeted');
+      }
+      if (shouldScroll) {
+        requestAnimationFrame(function () {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+      }
+    }
+
+    window.addEventListener('hashchange', function () {
+      if (window.location.hash && window.location.hash.length > 1) {
+        revealHashTarget(decodeURIComponent(window.location.hash.slice(1)), true);
+      }
+    });
+
     renderTrack();
+    if (window.location.hash && window.location.hash.length > 1) {
+      revealHashTarget(decodeURIComponent(window.location.hash.slice(1)), true);
+    }
   }
 
   // --------------------------------------------------------------------------
