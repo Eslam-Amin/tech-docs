@@ -3282,6 +3282,366 @@ window.GLOSSARY_TRACKS["git"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 91,
+      "id": "git-091",
+      "term": "Verifying Signatures Locally & in CI (allowedSignersFile & verify-commit)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Signing commits is only half the security loop—a signature means nothing unless downstream engineers, release pipelines, and deployment gates cryptographically verify it against a trusted list of identities before building or deploying artifacts. Git verifies SSH signatures using an allowedSignersFile (analogous to authorized_keys) and exposes exit-code-safe plumbing commands like git verify-commit and git verify-tag for CI automation.",
+      "underTheHood": "When running git verify-commit <rev>, git verify-tag <tag>, or git log --show-signature, Git extracts the embedded gpgsig header (or tag signature block) and passes the canonical payload to ssh-keygen -Y verify (for SSH) or gpg --verify (for OpenPGP). For SSH signatures, Git consults gpg.ssh.allowedSignersFile, which maps principal emails to trusted public keys, optional namespaces=\"git\", and valid-after/valid-before timestamps so rotated keys remain valid for historical commits without authorizing new ones. A companion gpg.ssh.revocationFile lists compromised public keys that must always fail verification, and git log --format=\"%H %G? %GS\" emits machine-readable trust status codes (G good, B bad, U untrusted, E cannot check, N none).",
+      "exampleLabel": "Git CLI",
+      "example": "# Create an allowedSignersFile mapping verified principals to SSH public keys\ncat <<'EOF' > .gitsigners\nalice@corp.io namespaces=\"git\",valid-before=\"20270101\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI...\nrelease-bot@corp.io namespaces=\"git\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAJ...\nEOF\n\n# Point Git to the trusted signers and revocation files\ngit config gpg.ssh.allowedSignersFile .gitsigners\ngit config gpg.ssh.revocationFile .gitrevoked\n\n# Fail a CI release pipeline immediately if the target tag or commit is unverified\ngit verify-tag --raw v2.4.0\ngit verify-commit HEAD\n\n# Audit signature status codes across a release range (G=Good, B=Bad, N=None)\ngit log --format=\"%h %G? %GS %s\" v2.3.0..v2.4.0",
+      "productionUseCase": "Production CD pipelines run git verify-tag against a pinned, out-of-band allowedSignersFile before triggering Terraform applies or signing container images with Cosign, preventing compromised CI webhook triggers or unauthorized tag pushes from shipping unapproved code to production.",
+      "pitfalls": [
+        "Storing the allowedSignersFile inside the same branch being verified allows an attacker with push access to add their own public key in the same commit; always load the trusted signers file from a protected external source or pinned commit.",
+        "Omitting namespaces=\"git\" in allowedSignersFile entries permits a signature generated for a different SSH namespace to be replayed or confuses key-scope auditing across tools.",
+        "Checking only git log --show-signature visually in CI without asserting exit codes from git verify-commit/verify-tag or parsing %G? allows U (good signature, unknown validity) or N (unsigned) commits to slip past gates."
+      ],
+      "whenToUse": "Use git verify-commit, git verify-tag, and a centrally managed allowedSignersFile in release pipelines, GitOps controllers (Argo CD/Flux), and pre-deploy verification gates.",
+      "whenNotToUse": "Do not manually maintain per-developer allowedSignersFile lists in dozens of repos by hand; automate distribution from your identity provider or adopt keyless OIDC verification with Sigstore Gitsign.",
+      "relatedTerms": [
+        {
+          "label": "Cryptographic Commit & Tag Signing",
+          "href": "#git-090",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Server-Side Hooks & Push Policy Gates",
+          "href": "#git-092",
+          "relation": "Next"
+        },
+        {
+          "label": "Admission Controllers & Policy-as-Code Gates",
+          "href": "docker.html#docker-099",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 92,
+      "id": "git-092",
+      "term": "Server-Side Hooks (pre-receive, update, post-receive) & Push Policy Gates",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Client-side hooks like pre-commit are helpful developer guardrails, but anyone can skip them with --no-verify. Server-side hooks run inside the bare repository on the Git server during git-receive-pack, making them an unbypassable enforcement boundary for security policies, commit metadata rules, branch naming, and post-push CI triggers.",
+      "underTheHood": "When a client pushes, git-receive-pack unpacks incoming objects into a temporary quarantine directory (.git/objects/incoming-XXXXXX) so rejected pushes never pollute the main object store. It then invokes pre-receive once per push, streaming one line per ref update to stdin as <old-oid> <new-oid> <refname> (using 40/64 zeros for ref creation or deletion); a non-zero exit rejects the entire atomic push. Next, update runs once per individual ref with (<refname>, <old-oid>, <new-oid>) as arguments, allowing granular per-branch accept/reject decisions. After refs are updated and quarantined objects are migrated, post-receive receives the accepted ref tuples on stdin for asynchronous notifications without blocking ref updates.",
+      "exampleLabel": "Plumbing",
+      "example": "#!/usr/bin/env bash\n# .git/hooks/pre-receive: reject force-pushes to main and oversized blobs (>10 MB)\nset -euo pipefail\nZERO=\"0000000000000000000000000000000000000000\"\n\nwhile read -r old_oid new_oid ref_name; do\n  # Block deletion or non-fast-forward force-push on refs/heads/main\n  if [[ \"$ref_name\" == \"refs/heads/main\" ]]; then\n    if [[ \"$new_oid\" == \"$ZERO\" ]] || ! git merge-base --is-ancestor \"$old_oid\" \"$new_oid\"; then\n      echo \"ERROR: Non-fast-forward push or deletion of main is forbidden.\" >&2\n      exit 1\n    fi\n  fi\n  # Reject any newly introduced blob larger than 10 MB\n  if [[ \"$new_oid\" != \"$ZERO\" ]]; then\n    git rev-list --objects \"${old_oid}..${new_oid}\" | \\\n      git cat-file --batch-check='%(objecttype) %(objectsize) %(rest)' | \\\n      awk '$1==\"blob\" && $2>10485760 {print \"ERROR: Blob >10MB: \" $3 > \"/dev/stderr\"; exit 1}'\n  fi\ndone",
+      "productionUseCase": "Self-hosted GitHub Enterprise Server, GitLab Self-Managed, and Gitea/Gerrit deployments run pre-receive hooks to enforce organization-wide invariants—such as blocking raw secrets, forbidding binaries over 10 MB outside LFS, and verifying JIRA/issue trailers or signed commits—before a single ref moves.",
+      "pitfalls": [
+        "Scanning the entire repository tree instead of only the newly introduced commit range (git rev-list --objects <new> --not --all) causes pre-receive hooks to time out on large repos and stall every developer push.",
+        "Handling new-branch creation naively with old_oid..new_oid fails because old_oid is all zeros (000000...); always branch on zero OIDs and use --not --all to inspect only genuinely new objects.",
+        "Performing slow synchronous network calls (external HTTP APIs or full test suites) inside pre-receive or post-receive blocks the client's git push terminal until the hook exits; offload heavy work to asynchronous queues."
+      ],
+      "whenToUse": "Use server-side pre-receive and update hooks on self-hosted Git servers when you need non-bypassable, real-time policy enforcement across every push before objects enter the repository.",
+      "whenNotToUse": "Do not run expensive linters, unit test suites, or multi-second API scans inside pre-receive hooks; enforce those asynchronously via CI required status checks and merge queues instead.",
+      "relatedTerms": [
+        {
+          "label": "Client-Side Git Hooks (pre-commit, commit-msg)",
+          "href": "#git-053",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Secret Scanning & Pre-Receive Push Protection",
+          "href": "#git-093",
+          "relation": "Next"
+        },
+        {
+          "label": "Bare Repositories vs. Mirror Clones",
+          "href": "#git-078",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 93,
+      "id": "git-093",
+      "term": "Secret Scanning, Pre-Receive Push Protection & Credential Helper Security",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Once a secret hits a remote Git repository, automated bots scrape public repos in seconds and internal clones replicate it across dozens of laptops. Secret defense requires three concentric layers: local pre-commit scanners to catch mistakes early, server-side push protection to reject pushes containing high-confidence tokens before refs update, and OS-keychain credential helpers so Git itself never stores your own auth tokens in plaintext.",
+      "underTheHood": "Pre-receive push protection inspects newly quarantined blobs during git-receive-pack using deterministic provider token prefixes (such as ghp_, AKIA, xoxb-), high-entropy regex heuristics, and structural validators, aborting the push before any object leaves the incoming quarantine directory. Locally, tools like gitleaks or trufflehog scan staged blobs via git diff --cached, while Git's credential subsystem delegates HTTPS authentication to credential.helper backends (osxkeychain, manager/GCM, libsecret) over a stdin/stdout key=value protocol rather than writing plaintext URLs into ~/.git-credentials (the store helper) or embedding tokens in .git/config remote URLs.",
+      "exampleLabel": "Git CLI",
+      "example": "# Configure secure OS-backed credential storage (never use credential.helper=store)\ngit config --global credential.helper manager\n\n# Audit all git configs to ensure no plaintext tokens are embedded in remote URLs\ngit config --list --show-origin | grep -E \"credential|url|http\"\n\n# Run a local staged-diff secret scan (e.g. inside .git/hooks/pre-commit)\ngitleaks protect --staged --verbose --redact\n\n# Scan full repository history for historical leaks before open-sourcing\ngitleaks detect --source . --report-format json --report-path leaks.json",
+      "productionUseCase": "Security engineering teams enable GitHub Push Protection (or GitLab Secret Push Protection) across every organization repository, blocking thousands of accidental AWS key, Stripe secret, and private PEM pushes annually before they ever land in remote history and trigger costly rotation incidents.",
+      "pitfalls": [
+        "Using git config credential.helper store writes personal access tokens in cleartext to ~/.git-credentials with 0600 permissions, making them trivial to exfiltrate via compromised build scripts or npm postinstall hooks.",
+        "Embedding tokens directly in remote URLs (https://x-access-token:TOKEN@github.com/...) persists the credential inside .git/config and leaks it into CI logs, shell history, and error stack traces.",
+        "Relying solely on local pre-commit secret scanners fails whenever engineers pass --no-verify, commit from the web UI, or forget to install hooks on a new machine; server-side push protection is mandatory."
+      ],
+      "whenToUse": "Enable server-side push protection on every production repository, pair it with local pre-commit scanning for fast feedback, and use short-lived OIDC/SSO or OS-keychain credential helpers exclusively.",
+      "whenNotToUse": "Never rely on .gitignore alone or post-merge alerting as your primary secret defense; prevention at push time is orders of magnitude cheaper than post-leak rotation and git-filter-repo cleanup.",
+      "relatedTerms": [
+        {
+          "label": "Server-Side Hooks & Push Policy Gates",
+          "href": "#git-092",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Purging Secrets & Bloated Files (git-filter-repo)",
+          "href": "#git-084",
+          "relation": "Related"
+        },
+        {
+          "label": "Leak-Free Build Credentials with BuildKit Secrets",
+          "href": "docker.html#docker-052",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 94,
+      "id": "git-094",
+      "term": "Branch Protection Rulesets, Required Status Checks & CODEOWNERS",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "At team and enterprise scale, repository governance cannot depend on tribal memory or polite Slack reminders. Branch protection rulesets codify enforceable invariants on protected refs (no direct pushes, no force-pushes, required CI checks, signed commits, linear history), while CODEOWNERS automatically routes changes in sensitive directories to the exact domain teams authorized to approve them.",
+      "underTheHood": "Modern Git hosting platforms evaluate layered rulesets at push and merge time inside the server-side ref-update pipeline, matching target ref patterns (refs/heads/main, refs/tags/v*) and aggregating constraints across organization-wide and repo-level rules without allowing lower scopes to weaken higher ones. When a pull request touches files matching paths in .github/CODEOWNERS (evaluated bottom-up, last matching pattern wins, similar to .gitignore), the platform resolves team memberships and blocks merge until at least one member of every matched owner group submits an approval on the latest commit SHA (dismissing stale approvals on new pushes) and all required CI status contexts report success against the merge-base or merge queue commit.",
+      "exampleLabel": "Git Config",
+      "example": "# .github/CODEOWNERS — last matching pattern wins for each file path\n# Default fallback owner for unowned paths\n*                               @org/platform-engineering\n\n# Security-sensitive paths require explicit Security + Infra sign-off\n/.github/workflows/             @org/secops @org/devprod\n/terraform/prod/                @org/sre-oncall @org/secops\n/migrations/                    @org/dba-reviewers\n\n# Service-scoped ownership inside a monorepo\n/services/payments/             @org/payments-team\n/services/auth/                 @org/identity-team\n\n# Protect CODEOWNERS itself so teams cannot silently remove reviewers\n/.github/CODEOWNERS             @org/secops @org/engineering-leads",
+      "productionUseCase": "A SOC 2 Type II audited SaaS company enforces organization-wide rulesets requiring two-person review, CODEOWNERS approval on production Terraform and database migrations, green CI checks via a merge queue, and immutable v* release tags, generating an automatic compliance audit trail for every production change.",
+      "pitfalls": [
+        "Leaving repository admins exempt from branch protection (without break-glass auditing) allows emergency hotfixes to bypass CI and review silently, violating segregation-of-duties compliance controls.",
+        "Configuring required status checks on path-filtered CI workflows causes PRs that do not trigger that workflow to hang forever in 'Expected — Waiting for status to be reported' unless a lightweight aggregator job always reports success.",
+        "Assigning individual engineers instead of GitHub/GitLab teams in CODEOWNERS creates single points of failure during vacations or offboarding and breaks silently when usernames change."
+      ],
+      "whenToUse": "Use layered rulesets, required status checks, and team-based CODEOWNERS on every production branch and release tag pattern to enforce security, code quality, and compliance automatically.",
+      "whenNotToUse": "Do not over-constrain experimental prototype repos or personal sandboxes with heavy multi-team CODEOWNERS gates that slow down early exploration without protecting production assets.",
+      "relatedTerms": [
+        {
+          "label": "Merge Queues & Keeping Main Always Green",
+          "href": "#git-058",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Server-Side Hooks & Push Policy Gates",
+          "href": "#git-092",
+          "relation": "Related"
+        },
+        {
+          "label": "Zero-Downtime Deployments & Feature Flags",
+          "href": "system-design.html#system-design-060",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 95,
+      "id": "git-095",
+      "term": "Transfer & Fetch Corruption Guards (transfer.fsckObjects)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "By default, Git trusts incoming packfiles during fetch and push for raw speed, checking only basic zlib/SHA integrity rather than validating every object's internal syntax and security invariants. Enabling transfer.fsckObjects turns every clone, fetch, and push into a strict cryptographic and structural firewall that rejects malformed commits, crafted .gitmodules exploits, and silent bit-rot before they ever enter your object database.",
+      "underTheHood": "Setting transfer.fsckObjects=true activates both fetch.fsckObjects and receive.fsckObjects, instructing git-index-pack and git-unpack-objects to run full fsck semantic verification on every incoming blob, tree, commit, and tag before moving the packfile out of quarantine. This catches malformed tree sorting, duplicate entries, invalid mode bits, bad author timestamps, and historical path-traversal CVEs (such as malicious .git or .gitmodules entries targeting Windows/macOS filesystems). Because some legacy repositories contain harmless historical quirks (like zero-padded file modes from 2006), Git supports fine-grained fsck.<msg-id>=warn|ignore overrides (e.g., receive.fsck.zeroPaddedFilemode=warn) so strict validation stays enabled without blocking legacy imports.",
+      "exampleLabel": "Git Config",
+      "example": "# Enable strict object validation on all fetches, clones, and pushes\ngit config --global transfer.fsckObjects true\ngit config --global fetch.fsckObjects true\ngit config --global receive.fsckObjects true\n\n# On a Git server hosting legacy repos, downgrade specific harmless historic quirks\ngit config receive.fsck.zeroPaddedFilemode warn\ngit config receive.fsck.missingSpaceBeforeEmail warn\n\n# Run an explicit full-connectivity and object integrity audit locally\ngit fsck --full --strict --connectivity-only\n\n# Verify packfile checksums across the entire object database\ngit verify-pack -v .git/objects/pack/*.idx | tail -n 5",
+      "productionUseCase": "Enterprise Git hosting fleets and security-hardened CI runners enable transfer.fsckObjects=true universally so that a corrupted disk write on a developer's laptop or a maliciously crafted third-party submodule repository is rejected at the network boundary before it can poison shared mirrors or exploit client checkouts.",
+      "pitfalls": [
+        "Enabling receive.fsckObjects=true on a server receiving mirrored legacy open-source repositories without configuring known-quirk overrides (like zeroPaddedFilemode) can unexpectedly reject legitimate upstream syncs.",
+        "transfer.fsckObjects adds measurable CPU overhead during massive initial clones or multi-gigabyte packfile pushes because every object header and tree entry is parsed and validated during index-pack.",
+        "Forgetting that fetch.fsckObjects does not retroactively audit objects already stored on disk; schedule periodic git fsck --full on server replicas to catch silent storage bit-rot."
+      ],
+      "whenToUse": "Enable transfer.fsckObjects=true on all Git servers, CI build runners, and developer machines cloning untrusted or third-party repositories to guarantee structural and security integrity.",
+      "whenNotToUse": "Only selectively downgrade specific historic fsck message IDs (never disable fsckObjects entirely) when mirroring ancient repositories with known non-security formatting defects.",
+      "relatedTerms": [
+        {
+          "label": "Dangling vs. Unreachable Objects & git fsck",
+          "href": "#git-073",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Diagnosing & Repairing Corrupted Repositories",
+          "href": "#git-080",
+          "relation": "Related"
+        },
+        {
+          "label": "Cryptographic Hardening & TLS Configs in Go",
+          "href": "golang.html#golang-098",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 96,
+      "id": "git-096",
+      "term": "Monorepo vs. Polyrepo Architecture & Git Tooling Boundaries",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Choosing between a monorepo and polyrepo is not a Git syntax preference—it is an organizational coupling and tooling investment decision. A monorepo gives you atomic cross-service refactors, single-version dependency discipline, and unified discovery, but shifts complexity onto Git scaling (partial clones, sparse-checkout, merge queues) and hermetic build systems (Bazel, Buck2, Turborepo); a polyrepo keeps Git effortless and isolates blast radius, but shifts complexity onto versioned contracts, dependency bump PRs, and cross-repo coordination.",
+      "underTheHood": "Git's core data model assumes a single repository-wide commit DAG, a single flat staging index, and ref-level (not directory-level) access control. In a monorepo, commit velocity creates contention on refs/heads/main (requiring merge queues and speculative batch testing), working-tree size stresses stat() syscalls (requiring FSMonitor and sparse-index), and CI must compute affected dependency graphs rather than running all tests on every commit. In a polyrepo, each repository stays small enough for vanilla Git and granular per-repo RBAC, but atomic changes spanning a shared library and 20 consumers degrade into multi-step expand-and-contract releases tracked across separate commit graphs.",
+      "exampleLabel": "Git CLI",
+      "example": "# Compute changed top-level packages since merge-base for monorepo CI routing\nBASE=$(git merge-base origin/main HEAD)\ngit diff --name-only \"$BASE\"...HEAD | awk -F/ '$1==\"services\" {print $1\"/\"$2}' | sort -u\n\n# Audit monorepo object growth and largest paths driving clone overhead\ngit count-objects -vH\ngit rev-list --objects --all | git cat-file --batch-check='%(objectsize:disk) %(rest)' | \\\n  sort -rn | head -n 10\n\n# Enforce directory ownership and partial-clone defaults for monorepo contributors\ngit config core.fsmonitor true\ngit config fetch.writeCommitGraph true",
+      "productionUseCase": "A 150-engineer fintech scales smoothly in a single monorepo for its core Go/TypeScript backend services using Bazel remote caching, GitHub Merge Queue, CODEOWNERS, and blobless sparse clones, while keeping its PCI-scoped cardholder environment and open-source SDKs in separate polyrepos to satisfy strict network and RBAC isolation.",
+      "pitfalls": [
+        "Adopting a monorepo without investing in affected-target CI caching and a merge queue turns main into a permanent bottleneck where unrelated teams break each other's builds and wait hours to merge.",
+        "Attempting to enforce strict read-access confidentiality inside a single Git monorepo fails because Git's object database and packfiles do not support per-directory read ACLs.",
+        "Over-fragmenting a small startup into 40 polyrepos creates 'distributed monolith' drag where a simple schema change requires opening, reviewing, and coordinating five sequential pull requests."
+      ],
+      "whenToUse": "Choose a monorepo when teams share libraries, schemas, and deployment infrastructure closely and you can invest in build caching, sparse-checkout, and merge queues; choose polyrepo when strict read-ACL isolation, independent open-source licensing, or autonomous release lifecycles dominate.",
+      "whenNotToUse": "Do not migrate to a monorepo solely to fix poor API boundaries (it creates a tightly coupled big ball of mud), and do not split into polyrepos merely because git status feels slow before trying partial clones and FSMonitor.",
+      "relatedTerms": [
+        {
+          "label": "Sparse-Checkout & Sparse Index for Monorepos",
+          "href": "#git-087",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Merge Queues & Keeping Main Always Green",
+          "href": "#git-058",
+          "relation": "Related"
+        },
+        {
+          "label": "Modular Monolith Architecture in Node.js",
+          "href": "nodejs-patterns.html#nodejs-patterns-060",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 97,
+      "id": "git-097",
+      "term": "Managing Database Migrations, Lockfiles & Generated Code in Git",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Not every file in a repository behaves like hand-written source code. Lockfiles (go.sum, package-lock.json), database migration scripts, and generated stubs (Protobuf/OpenAPI) create high-frequency merge conflicts, noisy diffs, and subtle runtime drift if teams do not establish explicit Git hygiene rules—combining deterministic generators, timestamped migration naming, .gitattributes diff/linguist markers, and CI drift checks.",
+      "underTheHood": "Git's default three-way text merge algorithm treats lockfiles and generated code as ordinary line-based text, which routinely produces syntactically valid files with broken integrity hashes or colliding sequential migration numbers (0042_add_users.sql vs. 0042_add_orders.sql). Configuring .gitattributes with linguist-generated=true collapses generated diffs in code review UIs, while custom merge drivers (merge=ours or a tool-specific regenerator) prevent broken manual conflict edits. For database migrations, replacing sequential integers with UTC timestamps (YYYYMMDDHHMMSS_desc.sql) eliminates filename collisions across parallel branches, and CI drift verification runs the generator (e.g., buf generate or go mod tidy) and fails if git diff --exit-code reports uncommitted differences.",
+      "exampleLabel": "Git Config",
+      "example": "# .gitattributes — keep code reviews clean and prevent bogus lockfile diffs\npackage-lock.json       linguist-generated=true -diff\npnpm-lock.yaml          linguist-generated=true -diff\ngo.sum                  linguist-generated=true\n**/gen/**/*.pb.go       linguist-generated=true\n\n# CI drift-detection step: fail PR if generated code or lockfiles are stale\n# (run inside CI after regenerating protobufs and tidying modules)\ngo mod tidy\nbuf generate\ngit diff --exit-code -- go.mod go.sum gen/ || \\\n  (echo \"ERROR: Generated artifacts or lockfiles are out of sync.\" >&2; exit 1)",
+      "productionUseCase": "A backend platform team stops weekly production migration collisions and broken go.sum merges by switching all SQL migrations to UTC-timestamped filenames, checking deterministic Protobuf stubs into Git with linguist-generated=true, and gating every PR on a CI git diff --exit-code drift check.",
+      "pitfalls": [
+        "Manually editing conflict markers inside package-lock.json or go.sum frequently corrupts cryptographic checksums or dependency trees; always resolve by checking out one side and re-running the package manager to regenerate cleanly.",
+        "Using sequential integer prefixes (001, 002) for database migrations causes two concurrent PRs to both merge cleanly or collide on the same sequence number, breaking production migration runners.",
+        "Committing non-deterministic generated code (embedding build timestamps or absolute file paths) triggers endless spurious diffs and breaks reproducible builds across developer machines."
+      ],
+      "whenToUse": "Commit lockfiles always for reproducible builds, commit timestamped immutable database migrations always, and commit generated code when consumers need zero-toolchain builds (guarded by CI drift checks).",
+      "whenNotToUse": "Never commit compiled binaries, node_modules, or non-deterministic build artifacts; if all consumers share a fast hermetic build tool (like Bazel or Nix), generate code at build time instead of committing it to Git.",
+      "relatedTerms": [
+        {
+          "label": "Custom Merge Drivers & Diff Textconv Filters",
+          "href": "#git-077",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Cross-Platform Line Endings & .gitattributes",
+          "href": "#git-019",
+          "relation": "Related"
+        },
+        {
+          "label": "Go Modules & Dependency Manifests (go.mod & go.sum)",
+          "href": "golang.html#golang-002",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 98,
+      "id": "git-098",
+      "term": "High-Availability Git Hosting, Geo-Mirrors & CI Cache Mirrors",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "At global scale, a single central Git server becomes both a latency bottleneck for distant continents and a single point of failure that halts every CI pipeline and production deployment during an outage. High-availability Git hosting combines replicated storage clusters (such as GitHub Spokes or GitLab Gitaly Cluster) with regional read-only geo-mirrors and local CI reference cache mirrors so thousands of build runners fetch locally in milliseconds while writes route cleanly to the primary.",
+      "underTheHood": "Because Git repositories are collections of immutable content-addressed objects plus mutable refs, HA Git platforms replicate packfiles and coordinate ref updates through a consensus or three-phase voting transaction (e.g., GitHub Spokes/DGit or GitLab Praefect with Raft/SQL metadata) to prevent split-brain ref divergence. Read-only geo-mirrors synchronize continuously via git fetch --mirror or push-triggered replication, serving read-heavy git-upload-pack traffic locally while proxying git-receive-pack pushes back to the primary region. Inside CI fleets, local bare mirror caches serve as --reference-if-able object alternates or local fetch origins, slashing WAN egress and Git server CPU pack-generation load by over 90%.",
+      "exampleLabel": "Git CLI",
+      "example": "# Maintain a local bare CI cache mirror updated on a tight cron/webhook loop\ngit clone --mirror https://git.corp.internal/org/monorepo.git /cache/monorepo.git\ngit -C /cache/monorepo.git remote update --prune\n\n# CI job clones using the local cache mirror as a dissociated object reference\ngit clone --reference-if-able /cache/monorepo.git --dissociate \\\n  https://git.corp.internal/org/monorepo.git workspace\n\n# Developer config: fetch from nearby regional geo-mirror, push directly to primary\ngit remote set-url origin https://eu-mirror.git.corp.internal/org/monorepo.git\ngit remote set-url --push origin https://us-primary.git.corp.internal/org/monorepo.git\ngit remote -v",
+      "productionUseCase": "A globally distributed engineering organization with 4,000 CI runners in AWS us-east-1 and eu-central-1 deploys regional bare cache mirrors backed by NVMe disks, cutting CI checkout p99 latency from 45 seconds to 1.8 seconds and eliminating GitHub Enterprise API/SSH rate-limit outages during peak merge hours.",
+      "pitfalls": [
+        "Using git clone --reference without --dissociate creates a fragile .git/objects/info/alternates symlink to the cache mirror; if the cache runs git gc and prunes an object, every dependent working tree immediately becomes corrupted.",
+        "Allowing writes to multiple active geo-mirrors without distributed ref locking creates split-brain branch divergence where two regions accept conflicting fast-forward pushes to the same ref.",
+        "Failing to serve packfile bitmaps (.bitmap) and commit-graphs on read mirrors shifts massive CPU load onto mirror nodes during thundering-herd CI storms."
+      ],
+      "whenToUse": "Deploy regional read mirrors and local CI cache mirrors when WAN clone latency exceeds a few seconds, CI egress costs spike, or central Git server CPU saturates during peak build storms.",
+      "whenNotToUse": "Do not build custom multi-primary Git replication scripts by hand; rely on proven HA Git storage layers (Gitaly Cluster, GitHub Enterprise HA, Gerrit multi-site) and keep mirrors strictly read-only with push-to-primary routing.",
+      "relatedTerms": [
+        {
+          "label": "Bare Repositories vs. Mirror Clones",
+          "href": "#git-078",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Reachability Bitmaps (.bitmap) for Fast Clones",
+          "href": "#git-071",
+          "relation": "Related"
+        },
+        {
+          "label": "Registry Pull-Through Caches & Mirrors",
+          "href": "docker.html#docker-082",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 99,
+      "id": "git-099",
+      "term": "Automating Git Safely in Scripts (Porcelain v2, -z Null Termination & Plumbing)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Human-friendly Git porcelain commands (git status, git branch, git log) change formatting across Git versions, respect user aliases/color configs, and break catastrophically on filenames containing spaces, quotes, or newlines. Production automation scripts must use stable plumbing commands (rev-parse, for-each-ref, diff-tree, update-ref) or machine-readable --porcelain=v2 combined with -z NUL-byte delimiters so parsing is 100% deterministic.",
+      "underTheHood": "Git separates commands into Porcelain (UI-facing, subject to locale, pager, color.ui, and user config) and Plumbing (machine-facing, backward-compatible contracts). Passing --porcelain=v2 to git status disables user color/status configs and emits structured header lines (# branch.oid, # branch.head, # branch.ab) plus typed file records (1 ordinary, 2 rename, u unmerged). Appending -z replaces newline separators and C-style path quoting with literal NUL (\\0) bytes, which are the only bytes forbidden in POSIX filenames. Scripts should also pass -c core.quotepath=false or --no-pager, avoid parsing git branch output, and use git update-ref --stdin for atomic multi-ref mutations.",
+      "exampleLabel": "Plumbing",
+      "example": "#!/usr/bin/env bash\n# Safe, config-immune Git automation using porcelain v2, -z, and plumbing\nset -euo pipefail\n\n# 1. Resolve current branch and exact 40-char HEAD SHA safely\nHEAD_SHA=$(git rev-parse --verify HEAD)\nBRANCH=$(git symbolic-ref --quiet --short HEAD || echo \"DETACHED\")\n\n# 2. Read modified/untracked files safely even with spaces or newlines in filenames\nwhile IFS= read -r -d '' entry; do\n  printf 'STATUS_ENTRY: %s\\n' \"$entry\"\ndone < <(git --no-pager status --porcelain=v2 -z --branch)\n\n# 3. Iterate all local branches deterministically without parsing `git branch`\ngit for-each-ref --format='%(refname:short) %(objectname:short) %(committerdate:iso-strict)' refs/heads/",
+      "productionUseCase": "Release engineering tools, Bazel/Nx workspace analyzers, and security compliance bots rely exclusively on git status --porcelain=v2 -z, git for-each-ref, and git rev-list plumbing so they never break when developers customize log.decorate, color.ui=always, or commit filenames with Unicode and spaces.",
+      "pitfalls": [
+        "Parsing human-formatted git branch or git status output with grep/awk breaks silently when a user has color.ui=always, localized Git messages (LC_ALL), or filenames with spaces and C-escaped UTF-8 octal sequences.",
+        "Forgetting -- before file paths in scripted git diff or git checkout commands allows a maliciously named file starting with a dash (e.g., --output=...) to be interpreted as a command-line option (argument injection).",
+        "Mutating multiple branches with sequential git branch -f calls leaves the repository partially updated if a failure occurs mid-script; batch updates atomically with git update-ref --stdin using start/commit transactions."
+      ],
+      "whenToUse": "Use plumbing commands (rev-parse, for-each-ref, diff-tree, ls-tree, update-ref) and --porcelain=v2 -z in every CI script, Git hook, release bot, and developer CLI wrapper.",
+      "whenNotToUse": "Do not force --porcelain=v2 -z into interactive human terminal aliases where readable colorized output (git status -sb, git log --graph) is the goal.",
+      "relatedTerms": [
+        {
+          "label": "Plumbing vs. Porcelain (cat-file, hash-object)",
+          "href": "#git-064",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "How git rev-parse Resolves Refs & SHAs",
+          "href": "#git-066",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Staff-Level Git Incident Recovery War Stories",
+          "href": "#git-100",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 100,
+      "id": "git-100",
+      "term": "Staff-Level Git Incident Recovery & Repository Governance War Stories",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "At staff level, Git incidents rarely look like simple merge conflicts—they look like a force-pushed release branch wiping 80 commits right before a deploy, a leaked cloud root key replicated across 200 forks, a 12 GB accidental commit stalling CI across 300 engineers, or a subtle evil-merge backdoor hidden in a conflict resolution. Mastery means combining Git's immutable object-graph forensics (reflog, fsck --lost-found, server audit logs, git log --cc) with calm, non-destructive recovery playbooks and preventive governance.",
+      "underTheHood": "Because Git objects are content-addressed and garbage collection retains unreferenced objects for gc.pruneExpire (default 2 weeks locally, often preserved via server-side audit/push event SHAs remotely), almost every 'deleted' branch or overwritten force-push is recoverable as long as you freeze GC, locate the prior OID from reflog, CI build logs, or hosting Push Events API, and atomically restore the ref with git update-ref. For forensic audits of subtle regressions or malicious conflict resolutions ('evil merges'), git log --cc -p and git show --remerge-diff expose lines introduced solely inside a merge commit that existed in neither parent. Post-incident, staff engineers convert every war story into structural guardrails: branch rulesets, push protection, transfer.fsckObjects, signed tags, and merge queues.",
+      "exampleLabel": "Plumbing",
+      "example": "# Incident Playbook 1: Recover a force-pushed branch using the prior OID from CI/audit logs\n# Fetch the dangling commit directly by SHA (if server allows uploadpack.allowAnySHA1InWant)\ngit fetch origin 7c4e9a1b2d3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b\ngit branch rescue/main-before-force-push FETCH_HEAD\n\n# Incident Playbook 2: Inspect an 'evil merge' that injected code not in either parent\ngit show --remerge-diff <merge-commit-sha>\n\n# Incident Playbook 3: Freeze local GC and recover dangling commits after a destructive reset\ngit config gc.auto 0\ngit fsck --lost-found --dangling\ngit log --oneline --graph --all $(git fsck --no-reflogs | awk '/dangling commit/ {print $3}')",
+      "productionUseCase": "During a high-severity production outage triggered by a broken merge commit that silently reverted a security patch, a staff engineer uses git show --remerge-diff to isolate the exact conflict-resolution mistake in 90 seconds, restores service via a clean git revert -m 1, and follows up by enabling merge queues and required CODEOWNERS approvals on that subsystem.",
+      "pitfalls": [
+        "Panicking and running git gc --prune=now or re-cloning over a broken local repo during an incident permanently destroys the unreachable objects and reflog entries needed to recover lost work.",
+        "Treating a secret leak purely as a Git cleanup problem delays credential revocation by precious minutes; always revoke/rotate compromised credentials first, then scrub history with git-filter-repo.",
+        "Fixing an incident manually without encoding the guardrail into server-side rulesets, push protection, or CI checks guarantees the same failure mode will recur as the organization grows."
+      ],
+      "whenToUse": "Apply structured Git forensics (freeze GC, inspect reflog/dangling commits, use --remerge-diff, restore via update-ref) during any repository integrity, history-loss, or supply-chain security incident.",
+      "whenNotToUse": "Never experiment with destructive recovery commands (reset --hard, push --force, filter-repo) directly on your only copy of a repository; always clone a backup tarball or mirror first.",
+      "relatedTerms": [
+        {
+          "label": "The Safety Net: Recovering Lost Commits with git reflog",
+          "href": "#git-048",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Diagnosing & Repairing Corrupted Repositories",
+          "href": "#git-080",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Staff-Level Container Hardening & War Stories",
+          "href": "docker.html#docker-100",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
