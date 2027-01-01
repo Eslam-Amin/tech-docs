@@ -2222,6 +2222,366 @@ window.GLOSSARY_TRACKS["system-design"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 61,
+      "id": "system-design-061",
+      "term": "Write-Ahead Log (WAL) & Crash Recovery Mechanics",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Think of a Write-Ahead Log (WAL) like an accountant's sequential journal that records every debit and credit before updating the main ledger pages. Updating scattered 8 KB B-Tree pages directly on disk is slow and risks leaving half-written pages if power fails mid-update. By appending a compact, sequential log record and flushing it with fsync first, the database guarantees durability in a single sequential I/O while deferring random page writes to background checkpoints.",
+      "underTheHood": "When a transaction modifies a page in the buffer pool, the storage engine assigns a monotonically increasing Log Sequence Number (LSN) and writes a physical or physiological redo/undo record into the WAL buffer. Before acknowledging COMMIT, the WAL buffer is flushed to non-volatile storage via fsync or fdatasync, often amortized across concurrent transactions via group commit. Each dirty data page tracks its pageLSN so the checkpoint process knows which pages have been safely flushed to disk. On crash recovery, engines implementing ARIES run three passes: Analysis (scanning forward from the last checkpoint to rebuild the dirty page table and active transaction table), Redo (replaying every logged change from the earliest recLSN to restore the exact pre-crash state, including uncommitted writes), and Undo (rolling back uncommitted transactions backward using Compensation Log Records so recovery itself is idempotent).",
+      "exampleLabel": "Architecture",
+      "example": "# WAL Commit & ARIES Crash Recovery Timeline\n1. Client -> BEGIN; UPDATE accounts SET bal = bal - 100 WHERE id = 7; COMMIT;\n2. Buffer Pool: modify Page #42 in RAM (dirty), stamp pageLSN = 1048\n3. WAL Buffer:  append [LSN=1048, Tx=91, Page=42, Redo=+(-100), Undo=+(+100)]\n4. Commit Sync: fsync(wal_segment_0001)  // Sequential I/O; durability achieved\n5. Client <- OK (Page #42 is STILL only in RAM; background checkpointer flushes later)\n\n# --- POWER FAILURE BEFORE CHECKPOINT ---\n6. Restart (ARIES Pass 1 - Analysis): Read last checkpoint LSN=1000 -> find Tx=91 committed, Tx=92 active\n7. Restart (ARIES Pass 2 - Redo):     Replay LSN 1001..1055 onto disk pages (restores Page #42)\n8. Restart (ARIES Pass 3 - Undo):     Walk Tx=92 prevLSN chain backward, emit CLRs, restore clean state",
+      "productionUseCase": "PostgreSQL, MySQL InnoDB, RocksDB, and SQLite all rely on WAL to deliver ACID durability at tens of thousands of writes per second. In PostgreSQL, WAL segments also double as the replication stream shipped to streaming standbys and archived to object storage (via pgBackRest or WAL-G) for Point-in-Time Recovery (PITR) to any exact second before an accidental DROP TABLE.",
+      "pitfalls": [
+        "Disabling synchronous_commit or fsync to chase benchmark TPS silently breaks durability: a kernel panic or host power loss drops committed transactions even though the application received HTTP 200.",
+        "Torn pages occur when a crash interrupts an 8 KB or 16 KB page flush halfway through a 4 KB OS block write; disabling full_page_writes (PostgreSQL) or the doublewrite buffer (InnoDB) causes unrecoverable page corruption during Redo.",
+        "Unbounded WAL retention from a stalled replication slot or broken archive_command fills the WAL volume to 100%, immediately panicking the primary database and halting all writes."
+      ],
+      "whenToUse": "Use WAL-backed storage whenever a database, message broker, or coordination service requires crash-safe durability, atomic multi-page commits, or continuous physical replication without paying random disk fsync penalties per write.",
+      "whenNotToUse": "Avoid WAL overhead for purely ephemeral in-memory caches (like Redis configured as a volatile LRU cache) or bulk one-time ETL staging tables (PostgreSQL UNLOGGED tables) where data can be trivially recomputed after a crash.",
+      "relatedTerms": [
+        {
+          "label": "ACID Transactions & Durability Guarantees",
+          "href": "#system-design-029",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "B-Tree vs. LSM-Tree + SSTable Storage Engine Internals",
+          "href": "#system-design-062",
+          "relation": "Next"
+        },
+        {
+          "label": "Leader-Follower Replication (Synchronous, Semi-Synchronous & Asynchronous)",
+          "href": "#system-design-070",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 62,
+      "id": "system-design-062",
+      "term": "B-Tree vs. LSM-Tree + SSTable Storage Engine Internals",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "A B-Tree is like a neatly indexed filing cabinet where every update walks straight to the exact folder and edits the page in place, giving predictable, fast reads at the cost of random disk writes and page splits. An LSM-Tree (Log-Structured Merge-Tree) is like dropping new notes into a fast in-memory inbox and periodically flushing sorted, immutable binders (SSTables) to disk, turning random writes into blazing-fast sequential appends at the cost of background compaction and multi-file read lookups.",
+      "underTheHood": "B+Trees (used by PostgreSQL, InnoDB, and SQLite) store keys and row pointers in fixed-size pages (typically 8 KB or 16 KB) with high fan-out (hundreds of children per internal node), keeping tree height at 3 to 4 levels even for billions of rows. Modifying a key acquires a page latch, updates the page in place in the buffer pool, and splits full pages (copying half the keys to a sibling page), causing random I/O and internal fragmentation. Conversely, LSM-Trees (used by RocksDB, Cassandra, Pebble, and ScyllaDB) write mutations sequentially to a WAL and an in-memory sorted structure called a MemTable (SkipList or Red-Black Tree). When the MemTable fills, it becomes immutable and flushes sequentially to disk as a Level-0 Sorted String Table (SSTable) with a sparse index and Bloom filter; deletes are written as special tombstone markers rather than erasing old bytes in place.",
+      "exampleLabel": "Architecture",
+      "example": "# LSM-Tree Write & Read Path (RocksDB / Cassandra Model)\nWRITE (k=\"user:42\", v=\"{bal:900}\"):\n  1. Append to WAL (sequential disk fsync)\n  2. Insert into Active MemTable (RAM SkipList, O(log M))\n  3. When MemTable > 64 MB -> freeze as Immutable MemTable -> flush sequentially to L0 SSTable\n\nREAD (k=\"user:42\"):\n  1. Check Active MemTable -> Immutable MemTable\n  2. Check L0 SSTables (newest first; key ranges OVERLAP in L0)\n  3. Check L1 -> L2 -> L3 SSTables (non-overlapping key ranges; Bloom filter skips missing files)\n  4. Return first matching entry (or NOT FOUND if a tombstone is hit first)\n\n# Contrast: B+Tree updates Page #812 in place -> O(log_B N) single-path read, random write I/O",
+      "productionUseCase": "Meta migrated MySQL workloads from InnoDB (B-Tree) to MyRocks (LSM-Tree via RocksDB) for write-heavy social graph and messaging tables, cutting SSD write amplification and storage footprint by over 50% because compressed immutable SSTables eliminate B-Tree page fragmentation. Meanwhile, OLTP financial ledgers remain on PostgreSQL/InnoDB B+Trees for deterministic low-latency point lookups and transactional range scans.",
+      "pitfalls": [
+        "Deleting millions of rows in an LSM-Tree writes millions of tombstones that remain until compaction reaches the bottom level, causing range scans to crawl through dead keys and spike p99 latency.",
+        "Using random UUIDv4 primary keys in a clustered B+Tree (like InnoDB) forces every insert to land on a random leaf page, triggering constant page splits, 50% average page fill, and buffer-pool thrashing.",
+        "Ignoring L0 SSTable accumulation during sustained write bursts triggers write stalls in LSM engines when background compaction threads cannot flush and merge L0 files fast enough."
+      ],
+      "whenToUse": "Choose B-Tree engines for read-heavy OLTP, low-latency point queries, predictable p99 tail latency, and strong in-place row locking; choose LSM-Tree engines for high-throughput write ingestion, time-series/telemetry streams, append-heavy workloads, and dense on-disk compression.",
+      "whenNotToUse": "Avoid LSM-Trees when your workload requires ultra-predictable sub-millisecond read latency with zero compaction I/O jitter or frequent wide range scans over heavily deleted keyspaces; avoid B-Trees for massive random-write ingestion on wear-limited NVMe SSDs.",
+      "relatedTerms": [
+        {
+          "label": "Write-Ahead Log (WAL) & Crash Recovery Mechanics",
+          "href": "#system-design-061",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "LSM Compaction Strategies & Read/Write/Space Amplification",
+          "href": "#system-design-063",
+          "relation": "Next"
+        },
+        {
+          "label": "Database Indexing (Clustered, Secondary, Composite & Covering Indexes)",
+          "href": "#system-design-030",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 63,
+      "id": "system-design-063",
+      "term": "LSM Compaction Strategies & Read/Write/Space Amplification",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Compaction is the background housekeeping process that merges immutable SSTables, discards overwritten values, and drops expired tombstones. Every storage engine is bound by the RUM Conjecture (Read, Update/Write, and Memory/Space overhead): you can optimize any two of Read Amplification, Write Amplification, and Space Amplification, but never minimize all three simultaneously.",
+      "underTheHood": "Read Amplification (RA) is the number of disk reads required per logical query; Write Amplification (WA) is the ratio of total physical bytes written to disk (including compactions) to logical bytes written by the application; Space Amplification (SA) is the ratio of disk space occupied to actual live logical data size. Size-Tiered Compaction Strategy (STCS) merges SSTables of similar size into a larger tier, yielding low Write Amplification (~10x) but high Space Amplification (temporarily requiring up to 50% free disk headroom during a major merge) and higher Read Amplification because multiple runs overlap. Leveled Compaction Strategy (LCS, default in RocksDB/LevelDB) partitions each level Li (i >= 1) into non-overlapping key-range SSTables with a 10x size multiplier per level, bounding Space Amplification to ~1.11x and improving reads, at the cost of higher Write Amplification (10x–30x) as keys get rewritten across levels. Time-Window Compaction Strategy (TWCS) groups SSTables by time buckets so expired TTL data drops entire files cleanly with zero compaction rewrite.",
+      "exampleLabel": "Formula",
+      "example": "# RUM Trade-off Formulas (T = level size ratio, typically 10; L = number of levels)\nWrite Amplification (WA) = Physical Bytes Written to SSD / Logical Bytes Ingested\nRead Amplification  (RA) = SSTables Checked per Point Lookup (mitigated by Bloom filters)\nSpace Amplification (SA) = Total Bytes on Disk / Live Logical Dataset Size\n\n# Strategy Comparison at T = 10, L = 4 levels:\n# 1. Size-Tiered (STCS):  WA ~ O(L) [Low]    | SA ~ 2.0x [50% free disk needed] | RA ~ O(T * L) [High]\n# 2. Leveled     (LCS):   WA ~ O(T * L) [Hi] | SA ~ 1.11x [~10% overhead]       | RA ~ O(L)     [Low]\n# 3. Time-Window (TWCS):  WA ~ 1-2x [Lowest] | SA ~ 1.0x after TTL file drop    | Best for append-only TTL",
+      "productionUseCase": "Discord famously migrated trillions of chat messages from Cassandra (using STCS, which caused massive disk space spikes and GC/compaction pauses) to ScyllaDB with carefully tuned compaction and workload isolation, stabilizing p99 read latency from seconds down to single-digit milliseconds while keeping disk utilization predictable.",
+      "pitfalls": [
+        "Running Size-Tiered Compaction on a disk at 70% utilization causes compaction to fail with ENOSPC when a large major merge tries to write a new combined SSTable before deleting the old ones.",
+        "Applying Time-Window Compaction (TWCS) to workloads with out-of-order updates or manual deletes across old time buckets breaks file-drop assumptions and leaves ghost data consuming disk indefinitely.",
+        "Failing to rate-limit background compaction I/O saturates NVMe bandwidth and page cache, causing foreground OLTP read/write latencies to spike by 10x during compaction bursts."
+      ],
+      "whenToUse": "Use Leveled Compaction (LCS) for update-heavy and read-sensitive key-value workloads with tight SSD capacity; use Size-Tiered Compaction (STCS) for write-heavy ingestion with ample disk headroom; use Time-Window Compaction (TWCS) for immutable time-series logs with uniform TTL expiration.",
+      "whenNotToUse": "Avoid Leveled Compaction on write-dominant workloads with low-endurance SSDs where 25x–30x write amplification exhausts drive TBW (Terabytes Written) or saturates write bandwidth; avoid STCS on update-heavy datasets where stale duplicates bloat disk usage.",
+      "relatedTerms": [
+        {
+          "label": "B-Tree vs. LSM-Tree + SSTable Storage Engine Internals",
+          "href": "#system-design-062",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Bloom Filters & Probabilistic Data Structures (HyperLogLog, Count-Min Sketch)",
+          "href": "#system-design-064",
+          "relation": "Next"
+        },
+        {
+          "label": "Specialized Stores: Full-Text Inverted Indexes, Time-Series & Vector DBs",
+          "href": "#system-design-040",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 64,
+      "id": "system-design-064",
+      "term": "Bloom Filters & Probabilistic Data Structures (HyperLogLog, Count-Min Sketch)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "When exact tracking of billions of keys would require tens of gigabytes of RAM, probabilistic data structures trade a tiny, mathematically bounded error rate for orders-of-magnitude memory savings. A Bloom filter answers 'is this key definitely absent?' in a few bits per item, HyperLogLog counts billions of unique visitors in 12 KB, and a Count-Min Sketch estimates heavy-hitter frequencies in fixed space.",
+      "underTheHood": "A Bloom filter is an m-bit array initialized to zero paired with k independent hash functions. Inserting an item sets the k hashed bit positions to 1; querying checks all k bits—if any bit is 0, the item is 100% guaranteed absent (zero false negatives), while all 1s means 'probably present' with false-positive probability p approx (1 - e^(-kn/m))^k (about 10 bits per key yields ~1% false positives with k = 7). Standard Bloom filters cannot delete items because clearing a bit could corrupt colliding keys (Counting Bloom Filters or Cuckoo Filters solve deletion). HyperLogLog hashes items into 64-bit integers, splits them into m = 2^p registers, tracks the maximum leading-zero run per register, and computes their harmonic mean to estimate cardinality within ~0.81% standard error using only 12 KB (m = 16,384 registers). Count-Min Sketch uses a d x w matrix of counters incremented by d pairwise-independent hashes and returns the minimum across all d cells, guaranteeing no undercounting while bounding overcount error.",
+      "exampleLabel": "Formula",
+      "example": "# Bloom Filter Sizing Math (n = 100,000,000 keys, target false positive p = 0.01)\n# Optimal bits m = -(n * ln(p)) / (ln(2)^2)  ~= 9.585 bits per key\nm = 100_000_000 * 9.585 bits = 958.5 Mbits ~= 119.8 MB (vs ~3.2 GB for a raw hash set)\n# Optimal hash count k = (m / n) * ln(2)    ~= 6.64 -> use k = 7 hashes\n\n# HyperLogLog (Redis PFADD / PFCOUNT):\n# 16,384 registers * 6 bits = 12 KB fixed RAM -> counts up to 2^64 uniques (+/- 0.81% error)\n\n# Count-Min Sketch (Heavy Hitter Detection):\n# Width w = ceil(e / epsilon), Depth d = ceil(ln(1 / delta))\n# Estimate(x) = min_{i=1..d} Matrix[i][hash_i(x)]  // Never underestimates true frequency",
+      "productionUseCase": "RocksDB and Cassandra attach a per-SSTable Bloom filter (~10 bits/key) so point lookups for non-existent keys skip 99% of disk SSTables without a single SSD read. CDNs like Akamai use Bloom filters to avoid caching 'one-hit-wonder' objects on the first request, and Redis HyperLogLog powers real-time unique-viewer dashboards across millions of concurrent streams.",
+      "pitfalls": [
+        "Exceeding the planned item capacity n in a fixed-size Bloom filter rapidly drives the bit array toward all 1s, causing the false-positive rate to collapse toward 100% and silently turning it into a no-op.",
+        "Attempting to delete elements from a standard Bloom filter by flipping bits back to 0 introduces false negatives, which violates the core invariant and causes LSM engines to return missing data.",
+        "Using Count-Min Sketch for low-frequency tail items instead of heavy hitters produces high relative error because hash collisions inflate small counts by epsilon * N."
+      ],
+      "whenToUse": "Use Bloom filters in LSM-Tree read paths and cache-penetration guards to reject missing keys in O(k) RAM lookups; use HyperLogLog for approximate DISTINCT counts over huge streams; use Count-Min Sketch for real-time top-K heavy-hitter and DDoS rate detection.",
+      "whenNotToUse": "Never use probabilistic structures where exactness is legally or financially required (account balances, billing deduplication, access-control allowlists) or when the dataset is small enough to fit cleanly in an exact hash set.",
+      "relatedTerms": [
+        {
+          "label": "Cache Avalanche & Cache Penetration (Negative Caching & Bloom Guards)",
+          "href": "#system-design-039",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "LSM Compaction Strategies & Read/Write/Space Amplification",
+          "href": "#system-design-063",
+          "relation": "Related"
+        },
+        {
+          "label": "Hot Keys, Celebrity Partitions & Key Salting / Splitting",
+          "href": "#system-design-079",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 65,
+      "id": "system-design-065",
+      "term": "MVCC (Multi-Version Concurrency Control) & Vacuum/Garbage Collection",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "MVCC lets readers and writers work on the same row simultaneously without blocking each other by keeping multiple timestamped snapshots of each row. Instead of overwriting a record in place and forcing readers to wait behind a write lock, every update creates a new version stamped with the writer's transaction ID, so readers simply view the latest committed version older than their snapshot.",
+      "underTheHood": "Databases implement MVCC in two primary ways. PostgreSQL uses append-only heap tuples: every row version stores xmin (creating transaction ID) and xmax (deleting/updating transaction ID) directly in the heap table, so an UPDATE inserts a brand-new tuple and marks the old tuple's xmax. Because dead tuples accumulate in heap pages and secondary indexes, PostgreSQL requires background autovacuum to reclaim dead space and freeze old 32-bit transaction IDs before XID wraparound occurs at ~2 billion transactions. MySQL InnoDB instead updates the clustered index page in place and writes the prior version as a delta into a separate Undo Log linked by a roll_ptr; readers needing an older snapshot walk the undo chain backward, and background purge threads discard undo logs once no active transaction snapshot needs them.",
+      "exampleLabel": "SQL",
+      "example": "-- PostgreSQL MVCC Tuple Visibility Trace (xmin / xmax)\n-- Initial row in heap: (ctid=(0,1), xmin=100, xmax=0,   id=1, status='pending')\n\n-- Session A (Tx 105) starts a snapshot at xid=105\nBEGIN ISOLATION LEVEL REPEATABLE READ;\nSELECT status FROM orders WHERE id = 1;  -- Sees 'pending' (xmin=100 < 105, xmax=0)\n\n-- Session B (Tx 106) updates and commits concurrently\nUPDATE orders SET status = 'shipped' WHERE id = 1; -- Marks (0,1) xmax=106; inserts (0,2) xmin=106\nCOMMIT;\n\n-- Session A re-reads without blocking Session B:\nSELECT status FROM orders WHERE id = 1;  -- Still sees 'pending' (ignores xmin=106 > snapshot)\n-- Once Session A commits, (0,1) becomes a dead tuple eligible for AUTOVACUUM reclamation.",
+      "productionUseCase": "High-concurrency e-commerce and SaaS platforms rely on MVCC so analytical reporting queries and user reads never block checkout writes. However, Sentry and Mailchimp have both documented major PostgreSQL incidents where transaction ID wraparound or autovacuum falling behind on high-churn queue tables forced emergency downtime to run manual VACUUM FREEZE.",
+      "pitfalls": [
+        "Leaving a single 'idle in transaction' session open for hours pins the database's oldest active snapshot horizon, preventing autovacuum (PostgreSQL) or undo purge (InnoDB) from reclaiming any dead versions created anywhere in the database.",
+        "High-frequency UPDATEs on indexed columns in PostgreSQL defeat Heap-Only Tuple (HOT) optimization, amplifying write I/O across every secondary index and causing severe table and index bloat.",
+        "Ignoring PostgreSQL 32-bit XID wraparound age (max_freeze_age) triggers an emergency read-only shutdown that refuses all writes until single-user VACUUM FREEZE completes."
+      ],
+      "whenToUse": "Rely on MVCC engines (PostgreSQL, InnoDB, CockroachDB, Oracle) for mixed OLTP workloads where concurrent readers and writers must operate without reader-writer lock contention.",
+      "whenNotToUse": "Avoid storing high-churn ephemeral job queues or per-second counters inside an MVCC relational table with frequent in-place UPDATEs; use Redis, a dedicated queue broker, or append-only tables with partition drops instead.",
+      "relatedTerms": [
+        {
+          "label": "ACID Transactions & Durability Guarantees",
+          "href": "#system-design-029",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "SQL Isolation Levels (Read Uncommitted, Read Committed, Repeatable Read, Serializable)",
+          "href": "#system-design-066",
+          "relation": "Next"
+        },
+        {
+          "label": "database/sql Connection Pooling & Transaction Lifecycle",
+          "href": "golang.html#golang-051",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 66,
+      "id": "system-design-066",
+      "term": "SQL Isolation Levels (Read Uncommitted, Read Committed, Repeatable Read, Serializable)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "SQL isolation levels are a dial trading concurrency throughput against the subtle bugs allowed when transactions overlap. The strongest level, Serializable, makes concurrent execution behave as if transactions ran one after another in strict sequence, while weaker levels like Read Committed (PostgreSQL's default) run faster by letting each statement see newly committed changes from other sessions.",
+      "underTheHood": "The ANSI SQL-92 standard defines four isolation levels by the anomalies they forbid, though real engines implement them differently via MVCC and locking. Read Uncommitted allows reading uncommitted writes (PostgreSQL treats it as Read Committed). Read Committed acquires a fresh MVCC snapshot per SQL statement (preventing dirty reads and dirty writes) and holds row-level exclusive locks until commit. Repeatable Read acquires a single MVCC snapshot at the first statement of the transaction; in PostgreSQL and Oracle this is actually Snapshot Isolation (preventing non-repeatable reads and phantoms, but still vulnerable to write skew), whereas MySQL InnoDB uses gap locks and next-key locks alongside MVCC. Serializable guarantees true serial equivalence via either strict Two-Phase Locking (2PL) or Serializable Snapshot Isolation (SSI, used in PostgreSQL and CockroachDB), which tracks rw-antidependency cycles using SIREAD predicate locks and aborts one transaction with SQLSTATE 40001 when a dangerous cycle forms.",
+      "exampleLabel": "SQL",
+      "example": "-- Comparing Snapshot Boundaries & Serialization Retries in PostgreSQL\n-- 1. READ COMMITTED (default): each statement gets a NEW snapshot\nBEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED;\nSELECT balance FROM accounts WHERE id = 1; -- Snapshot S1: returns 500\n-- (Another Tx commits UPDATE balance = 400)\nSELECT balance FROM accounts WHERE id = 1; -- Snapshot S2: returns 400 (non-repeatable read)\nCOMMIT;\n\n-- 2. SERIALIZABLE (SSI): detects rw-antidependency cycles without blocking readers\nBEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE;\nSELECT SUM(amount) FROM ledger WHERE account_id = 1;\nINSERT INTO ledger (account_id, amount) VALUES (1, -100);\nCOMMIT; -- May fail with ERROR 40001 (serialization_failure) -> application MUST retry!",
+      "productionUseCase": "Double-entry financial ledgers, inventory reservation systems, and multi-tenant quota enforcers often run critical mutation transactions at SERIALIZABLE (or READ COMMITTED plus explicit SELECT FOR UPDATE) while leaving read-heavy catalog browsing at READ COMMITTED to avoid unnecessary SSI predicate-lock overhead and retry storms.",
+      "pitfalls": [
+        "Assuming Repeatable Read prevents all concurrency bugs: under MVCC Snapshot Isolation, two transactions reading overlapping sets and writing disjoint rows still commit a Write Skew anomaly.",
+        "Enabling SERIALIZABLE without implementing an idempotent application-level retry loop for SQLSTATE 40001 (serialization_failure) turns normal concurrent traffic into HTTP 500 errors.",
+        "Porting code between MySQL InnoDB (default Repeatable Read with gap locks) and PostgreSQL (default Read Committed with MVCC) silently alters deadlock behavior and read visibility semantics."
+      ],
+      "whenToUse": "Use Read Committed for standard single-row CRUD; use Repeatable Read for consistent multi-query reports and backups; use Serializable (with retry loops) when business invariants span multiple rows or tables that cannot be locked with a single row lock.",
+      "whenNotToUse": "Avoid setting SERIALIZABLE globally across high-contention read/write OLTP databases without load testing, as false-positive SIREAD lock granularity escalations and serialization aborts can severely degrade throughput under hot-row contention.",
+      "relatedTerms": [
+        {
+          "label": "MVCC (Multi-Version Concurrency Control) & Vacuum/Garbage Collection",
+          "href": "#system-design-065",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Concurrency Anomalies: Dirty Reads, Lost Updates, Phantom Reads & Write Skew",
+          "href": "#system-design-067",
+          "relation": "Next"
+        },
+        {
+          "label": "Consistency Models: Linearizability vs. Serializability vs. Causal Consistency",
+          "href": "#system-design-083",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 67,
+      "id": "system-design-067",
+      "term": "Concurrency Anomalies: Dirty Reads, Lost Updates, Phantom Reads & Write Skew",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Concurrency anomalies are silent data-corruption bugs that never appear in single-user unit tests because they require two transactions to interleave in a specific order. They range from obvious bugs like Dirty Reads (seeing uncommitted data that later rolls back) to sneaky multi-row invariant violations like Write Skew, where two transactions each pass a validation check on a shared snapshot and then write to different rows, breaking the global rule.",
+      "underTheHood": "A Dirty Read occurs when Tx2 reads a row modified by uncommitted Tx1, which then aborts. A Lost Update occurs in a read-modify-write cycle when Tx1 and Tx2 both read value V=10, compute V+1=11 independently, and overwrite each other so one increment disappears—prevented by atomic SQL updates (SET count = count + 1), SELECT FOR UPDATE, or CAS version checks. A Phantom Read happens when Tx1 executes a range query (WHERE status = 'open'), Tx2 inserts a new matching row and commits, and Tx1's second query sees the newly appeared row. Write Skew is a generalization of Lost Update under Snapshot Isolation: Tx1 and Tx2 read the same premise (e.g., two doctors on call >= 1 required), and each updates a distinct row (Alice signs off, Bob signs off); because they modify different rows, row-level write-write conflict detection never fires, leaving zero doctors on call.",
+      "exampleLabel": "SQL",
+      "example": "-- Classic Write Skew Anomaly Under Snapshot Isolation (REPEATABLE READ)\n-- Invariant: At least 1 doctor must remain on_call = true. Initially: Alice=true, Bob=true.\n\n-- Tx 1 (Alice)                                | -- Tx 2 (Bob)\nBEGIN ISOLATION LEVEL REPEATABLE READ;         | BEGIN ISOLATION LEVEL REPEATABLE READ;\nSELECT count(*) FROM doctors WHERE on_call;    | SELECT count(*) FROM doctors WHERE on_call;\n-- Returns 2 (safe to leave)                   | -- Returns 2 (safe to leave)\nUPDATE doctors SET on_call=false               | UPDATE doctors SET on_call=false\n  WHERE name = 'Alice';                        |   WHERE name = 'Bob';\nCOMMIT;  -- Succeeds (different row than Tx2)  | COMMIT;  -- Succeeds! NOW 0 DOCTORS ON CALL!\n\n-- Fix: Use SERIALIZABLE (SSI aborts Tx2 with 40001) OR lock a parent shift row with SELECT FOR UPDATE.",
+      "productionUseCase": "Double-spending bugs in fintech wallets, double-booking in airline/hotel reservation systems, and over-redeemed promo codes are classic manifestations of Lost Updates and Write Skew. Many high-profile crypto exchange and coupon exploits stemmed directly from checking a balance in application memory under Read Committed before issuing a separate UPDATE.",
+      "pitfalls": [
+        "Relying on ORM read-modify-write patterns (fetch entity -> decrement balance in code -> save entity) under default Read Committed guarantees Lost Updates under concurrent requests.",
+        "Attempting to prevent Write Skew with SELECT FOR UPDATE fails when no matching row exists yet (e.g., booking a free meeting room slot), because you cannot row-lock a row that does not exist—requiring a unique constraint, materializing conflicts, or SERIALIZABLE.",
+        "Assuming PostgreSQL REPEATABLE READ prevents Write Skew just because it prevents Lost Updates on the same row leads to subtle multi-row invariant corruption under load."
+      ],
+      "whenToUse": "Audit every multi-statement business invariant (balances, quotas, bookings, on-call rules, unique reservations) against this anomaly taxonomy during design reviews to pick the minimum safe isolation level or locking primitive.",
+      "whenNotToUse": "Do not add heavy SERIALIZABLE isolation or table-level locks to idempotent single-row upserts or append-only event logs where no cross-row read-before-write invariant exists.",
+      "relatedTerms": [
+        {
+          "label": "SQL Isolation Levels (Read Uncommitted, Read Committed, Repeatable Read, Serializable)",
+          "href": "#system-design-066",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Pessimistic Locking (2PL, SELECT FOR UPDATE) vs. Optimistic Concurrency (OCC)",
+          "href": "#system-design-068",
+          "relation": "Next"
+        },
+        {
+          "label": "Unit of Work Pattern (Coordinating Multi-Repository Transactions)",
+          "href": "nodejs-patterns.html#nodejs-patterns-055",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 68,
+      "id": "system-design-068",
+      "term": "Pessimistic Locking (2PL, SELECT FOR UPDATE) vs. Optimistic Concurrency (OCC)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Pessimistic locking assumes conflicts are likely, so it locks the record upfront before reading or modifying it—like reserving a conference room before walking in. Optimistic Concurrency Control (OCC) assumes conflicts are rare, lets everyone read and prepare edits freely, and checks a version number at commit time—aborting and retrying only if someone else modified the record in the meantime.",
+      "underTheHood": "Strict Two-Phase Locking (2PL) acquires shared (S) locks for reads and exclusive (X) locks for writes during a growing phase, holding all locks until commit or abort (shrinking phase). In MVCC databases, developers selectively apply pessimistic row locks using SELECT ... FOR UPDATE (or FOR NO KEY UPDATE / SKIP LOCKED for job queues), blocking concurrent writers until commit and risking deadlocks when two transactions acquire locks in opposite order (resolved by a lock-wait graph detector aborting one victim). OCC avoids holding database locks across network round-trips or human think time by adding a monotonic version column (or ETag/updated_at) and executing an atomic Compare-And-Swap update: UPDATE items SET qty = $1, version = version + 1 WHERE id = $2 AND version = $3. If affected_rows == 0, a concurrent writer won the race and the caller re-reads and retries.",
+      "exampleLabel": "SQL",
+      "example": "-- Pessimistic Locking (High Contention: hot inventory row)\nBEGIN;\nSELECT qty FROM inventory WHERE sku = 'GPU-5090' FOR UPDATE; -- Acquires X-lock; others wait\n-- Application checks qty >= 1\nUPDATE inventory SET qty = qty - 1 WHERE sku = 'GPU-5090';\nCOMMIT; -- Releases X-lock\n\n-- Optimistic Concurrency Control (Low Contention: wiki edit / user profile)\n-- Step 1 (no transaction held): SELECT id, body, version FROM docs WHERE id = 42; -- version=7\n-- Step 2 (user edits for 2 minutes, then submits):\nUPDATE docs SET body = $1, version = version + 1\nWHERE id = 42 AND version = 7;\n-- If rowCount === 0 -> return HTTP 409 Conflict (or retry with fresh version)",
+      "productionUseCase": "Flash-sale ticket booking and ledger account updates use pessimistic SELECT FOR UPDATE (ordered deterministically by account_id ASC to prevent deadlocks) because high contention would cause OCC retry thrashing. Conversely, collaborative document editors, Kubernetes resource updates (resourceVersion), and REST APIs using HTTP If-Match ETags use OCC so clients never hold database locks across user think time.",
+      "pitfalls": [
+        "Acquiring SELECT FOR UPDATE locks on multiple rows in inconsistent order (Tx1 locks A then B; Tx2 locks B then A) triggers frequent deadlocks; always sort lock targets by primary key.",
+        "Holding a pessimistic database transaction open while making an external HTTP call (such as charging Stripe) pins both the row lock and a precious database connection for seconds, cascading into pool exhaustion.",
+        "Using OCC on a hot counter or celebrity inventory SKU under heavy load causes livelock and wasted CPU as 99% of concurrent transactions fail the version check and repeatedly retry."
+      ],
+      "whenToUse": "Use pessimistic locking (SELECT FOR UPDATE / SKIP LOCKED) for short, high-contention transactions where retry cost is high; use OCC (version column / ETag) for low-contention updates, stateless REST APIs, and multi-step workflows spanning user think time.",
+      "whenNotToUse": "Never hold pessimistic DB locks across user interaction or third-party network calls; avoid OCC on fiercely contended hot rows where collision rates exceed ~10–15%.",
+      "relatedTerms": [
+        {
+          "label": "Concurrency Anomalies: Dirty Reads, Lost Updates, Phantom Reads & Write Skew",
+          "href": "#system-design-067",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Database Connection Pool Sizing & Transaction Multiplexers (PgBouncer)",
+          "href": "#system-design-069",
+          "relation": "Next"
+        },
+        {
+          "label": "Distributed Locks: Safety vs. Efficiency & Fencing Token Verification",
+          "href": "#system-design-086",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 69,
+      "id": "system-design-069",
+      "term": "Database Connection Pool Sizing & Transaction Multiplexers (PgBouncer)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Every active database connection consumes OS memory, file descriptors, and CPU context-switching overhead, so opening 2,000 connections to an 8-core PostgreSQL server actually makes it slower than 30 connections. A connection pooler like PgBouncer sits between your fleet of app servers and the database like a restaurant host, multiplexing thousands of mostly-idle client connections onto a small, optimal number of active backend database connections.",
+      "underTheHood": "PostgreSQL forks a dedicated OS process per client connection (~5–10 MB RAM each plus snapshot scanning overhead across ProcArray), meaning throughput peaks near (2 * CPU_cores + effective_spindle_count) and degrades sharply under thousands of concurrent active connections due to LWLock contention and context switching. Application-side pools (HikariCP, Go database/sql) limit connections per app instance, but horizontally scaling to 200 microservices with 20 connections each still hits 4,000 DB connections. Transaction-mode multiplexers like PgBouncer or AWS RDS Proxy accept thousands of client TCP connections and assign a backend server connection only for the duration of an active SQL transaction, returning it to the pool immediately upon COMMIT or ROLLBACK.",
+      "exampleLabel": "Architecture",
+      "example": "# Connection Multiplication Without vs. With PgBouncer (Transaction Pooling)\n# Problem: 150 App Pods x 20 local pool conns = 3,000 PostgreSQL backends -> OOM & LWLock thrash\n\n[150 App Pods (3,000 client sockets)] ---> [PgBouncer (pool_mode = transaction)]\n                                                 |\n                                                 v (max 40 active server connections)\n                                           [PostgreSQL Primary (16 vCPU)]\n\n# Key PgBouncer Config (/etc/pgbouncer/pgbouncer.ini):\n# pool_mode = transaction        # Reassigns server conn after every COMMIT/ROLLBACK\n# max_client_conn = 5000         # Cheap epoll client sockets\n# default_pool_size = 40         # Tightly sized to DB CPU cores (~2-4x vCPU)\n# max_prepared_statements = 200  # Required for protocol-level prepared statements (PgBouncer 1.21+)",
+      "productionUseCase": "Serverless architectures (AWS Lambda, Vercel Functions) and auto-scaling Kubernetes fleets routinely spawn thousands of short-lived app instances during traffic spikes. Placing PgBouncer or RDS Proxy in transaction pooling mode prevents connection storms from crashing PostgreSQL while keeping p99 query latency flat.",
+      "pitfalls": [
+        "Using session-scoped SQL features (SET LOCAL omitted, advisory session locks, LISTEN/NOTIFY, temporary tables) through PgBouncer transaction pooling leaks state into another user's transaction or breaks silently.",
+        "Setting default_pool_size to 500+ on a 16-core database defeats the purpose of pooling, causing CPU thrashing and slower throughput than a smaller pool of 32–64 connections.",
+        "Forgetting to configure statement_timeout and idle_in_transaction_session_timeout lets a single hung client pin a pooled backend connection indefinitely, starving the entire application fleet."
+      ],
+      "whenToUse": "Deploy transaction-mode connection pooling (PgBouncer, Odyssey, RDS Proxy) whenever total client instances multiplied by per-instance pool size exceeds ~100–200 connections, or when using serverless functions with bursty connection churn.",
+      "whenNotToUse": "Avoid transaction pooling for workloads that heavily depend on session-level state (LISTEN/NOTIFY, session advisory locks, temp tables) unless you route those specific connections to a separate session-mode pool.",
+      "relatedTerms": [
+        {
+          "label": "Pessimistic Locking (2PL, SELECT FOR UPDATE) vs. Optimistic Concurrency (OCC)",
+          "href": "#system-design-068",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "database/sql Connection Pooling & Transaction Lifecycle",
+          "href": "golang.html#golang-051",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Head-of-Line (HoL) Blocking Across Network, Queues & Storage",
+          "href": "#system-design-080",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 70,
+      "id": "system-design-070",
+      "term": "Leader-Follower Replication (Synchronous, Semi-Synchronous & Asynchronous)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Leader-Follower replication designates one primary node to accept all writes while followers stream and replay its change log to serve read traffic and stand ready for failover. The core trade-off is how long the leader waits before confirming a write: Asynchronous confirms immediately (fast, risks data loss on crash), Synchronous waits for all followers (zero data loss, stalls if one follower dies), and Semi-Synchronous waits for at least one follower to confirm receipt.",
+      "underTheHood": "The leader transmits mutations via statement-based, row-based (MySQL binlog RBR), or physical Write-Ahead Log streaming (PostgreSQL WAL shipping). In Asynchronous replication, the leader commits locally and returns to the client before followers receive the WAL; if the leader suffers an unrecoverable disk failure, any unshipped WAL bytes (the Recovery Point Objective, RPO) are permanently lost. In Synchronous replication, the leader blocks COMMIT until the standby confirms WAL flush (synchronous_commit = on or remote_apply). Semi-Synchronous replication (e.g., PostgreSQL synchronous_standby_names = 'FIRST 1 (s1, s2)') ensures durability on at least two nodes while remaining available if one follower goes offline; if all synchronous standbys stall, semi-sync engines either block writes indefinitely or degrade to async after a timeout.",
+      "exampleLabel": "Architecture",
+      "example": "# Leader-Follower Commit Latency vs. Durability Trade-off\nClient -> [Leader (Primary)]\n  1. Write WAL locally (fsync: ~1 ms)\n  2a. ASYNC:     Return OK immediately (~1 ms)  -> Ship WAL in background (RPO > 0 on crash)\n  2b. SEMI-SYNC: Stream WAL to Follower-A & Follower-B -> Wait for FIRST 1 ACK (~3-5 ms) -> Return OK\n  2c. FULL SYNC: Stream WAL to ALL Followers -> Wait for ALL ACKs -> Return OK (1 slow node stalls all!)\n\n# Failover Hazard (Async Promotion):\n# Leader committed LSN 900, crashed before shipping LSN 895..900 -> Follower promoted at LSN 894\n# Old Leader recovers -> LSN 895..900 are discarded (diverged timeline) -> silent data loss!",
+      "productionUseCase": "Managed relational services like AWS RDS Multi-AZ and Cloud SQL HA run semi-synchronous replication across two Availability Zones within the same region (~1–2 ms RTT) to achieve RPO=0 automatic failover, while using asynchronous replication for cross-region disaster-recovery replicas and read-scaling analytics standbys.",
+      "pitfalls": [
+        "Using statement-based replication with non-deterministic functions (NOW(), RAND(), UUID()) causes follower data to silently drift from the leader; always prefer row-based or physical WAL replication.",
+        "Promoting a lagging asynchronous follower without fencing the old leader loses committed transactions and can create duplicate primary-key collisions if the old leader briefly accepts writes.",
+        "Enabling synchronous replication across high-latency WAN regions (e.g., US-East to EU-West at 80 ms RTT) adds 80+ ms to every single COMMIT, collapsing OLTP throughput."
+      ],
+      "whenToUse": "Use Semi-Synchronous replication across local Availability Zones for high-durability OLTP primaries; use Asynchronous replication for read-scaling replicas, analytics offloading, and cross-region disaster recovery.",
+      "whenNotToUse": "Avoid strict all-node synchronous replication in production because a single rebooting or network-partitioned follower halts every write across the entire cluster; avoid single-leader topology when multi-region low-latency local writes are mandatory.",
+      "relatedTerms": [
+        {
+          "label": "Read Replicas, Replication Lag & Read-Your-Own-Writes Consistency",
+          "href": "#system-design-033",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Multi-Leader Replication & Write Conflict Resolution",
+          "href": "#system-design-071",
+          "relation": "Next"
+        },
+        {
+          "label": "Split-Brain Syndrome, Quorum Loss & Fencing Tokens",
+          "href": "#system-design-076",
+          "relation": "Related"
+        }
+      ]
     }
   ]
 };
