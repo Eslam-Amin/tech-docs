@@ -762,6 +762,366 @@ window.GLOSSARY_TRACKS["docker"] = {
           "relation": "Related"
         }
       ]
+    },
+    {
+      "index": 21,
+      "id": "docker-021",
+      "term": "Image Layers, Immutability & Copy-on-Write (CoW) Mechanics",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A Docker image is not a single monolithic blob; it is a vertical stack of read-only filesystem diffs called layers, each produced by an instruction like FROM, RUN, or COPY. Multiple containers launched from the same image share these identical immutable lower layers in memory and on disk, rather than duplicating gigabytes of OS files. Whenever a running container modifies a file that lives in a read-only image layer, the storage driver intercepts the write, copies the file up into the container's private writable layer, and applies the mutation there so the underlying image remains untouched.",
+      "underTheHood": "On modern Linux hosts, Docker uses the overlay2 storage driver, which mounts all read-only image layers as a colon-separated lowerdir stack and pairs them with a container-specific upperdir and workdir to present a unified merged view. Each layer is identified by a content-addressable SHA256 digest (DiffID for the uncompressed tar archive, ChainID for the cumulative stack). During a Copy-on-Write (copy_up) event, the kernel allocates a new inode in upperdir, copies the entire file from lowerdir even if only a single byte is changed, and redirects subsequent reads and writes to the upper copy. Deleting a file from a lower layer cannot modify the read-only layer, so overlay2 writes a zero-byte character device (0/0) whiteout file in upperdir that masks the original file from directory listings.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Inspect the read-only layers and size contribution of an image\ndocker history --no-trunc node:22-alpine\n\n# View the exact lowerdir/upperdir/merged paths of a running container\ndocker run -d --name cow-demo alpine:3.20 sleep 300\ndocker inspect cow-demo --format '{{json .GraphDriver.Data}}' | jq\n\n# Trigger a Copy-on-Write copy_up by appending to a lower-layer file\ndocker exec cow-demo sh -c 'echo \"127.0.0.1 demo.local\" >> /etc/hosts'\n# Observe added (A), changed (C), and deleted (D) files in the upperdir\ndocker diff cow-demo\ndocker rm -f cow-demo",
+      "productionUseCase": "Microservice fleets running dozens of replicas of the same Node.js or Go service on a single host rely on shared immutable layers to keep disk utilization and page-cache memory pressure low. When rolling out a patch that only changes the final application layer, container nodes only download the few megabytes of the changed top layer instead of re-fetching the entire base OS image.",
+      "pitfalls": [
+        "Running chmod -R or chown -R across large directories in a subsequent RUN instruction forces a full copy_up of every touched file into the new layer, silently doubling the final image size.",
+        "Deleting temporary build artifacts in a later RUN instruction only creates whiteout markers in the upper layer; the original bytes remain permanently embedded in the lower layer and are still pushed over the network.",
+        "High-write workloads like databases writing directly to files initialized in a lower image layer suffer severe copy_up latency spikes on the first write to large files."
+      ],
+      "whenToUse": "Rely on immutable image layers for read-heavy static assets, OS packages, language runtimes, and compiled application binaries that benefit from deduplication and fast pull times across hosts.",
+      "whenNotToUse": "Do not store high-churn mutable state, write-heavy database files, or large log files inside image layers or the CoW writable layer; offload mutable I/O to named volumes or bind mounts that bypass overlay2 copy_up.",
+      "relatedTerms": [
+        {
+          "label": "Container Image vs. Running Container",
+          "href": "#docker-002",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Layer Caching & Instruction Ordering",
+          "href": "#docker-022",
+          "relation": "Next"
+        },
+        {
+          "label": "OverlayFS / overlay2 Internals",
+          "href": "#docker-067",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 22,
+      "id": "docker-022",
+      "term": "Layer Caching & Ordering Dockerfile Instructions for Maximum Cache Hits",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Docker evaluates a Dockerfile top to bottom and caches the output of every instruction as a reusable layer keyed by its parent layer and inputs. The moment any instruction changes—such as a single modified source file copied early in the build—its cache key changes and every subsequent instruction below it is invalidated and must re-execute from scratch. Ordering instructions from least-frequently changing (OS packages, lockfiles) to most-frequently changing (application source code) turns multi-minute builds into sub-second incremental rebuilds.",
+      "underTheHood": "For RUN, ENV, and WORKDIR instructions, BuildKit hashes the parent layer digest, the exact instruction string, and active build arguments to look up a matching node in its build cache graph. For COPY and ADD instructions, BuildKit computes a content checksum over the matched files and their metadata (permissions and ownership, excluding timestamps by default) from the build context rather than merely checking the command string. If a manifest file like package-lock.json or go.mod is copied and installed before copying the rest of the repository, edits to source files only invalidate the final COPY and compile layers while keeping the expensive dependency installation layer intact.",
+      "exampleLabel": "Dockerfile",
+      "example": "# syntax=docker/dockerfile:1\nFROM node:22-alpine\nWORKDIR /app\n\n# 1. Copy only dependency manifests first (rarely changes)\nCOPY package.json package-lock.json ./\n\n# 2. Install dependencies; cached until package*.json changes\nRUN npm ci --omit=dev\n\n# 3. Copy volatile application source code last\nCOPY src/ ./src/\n\n# 4. Run the application\nCMD [\"node\", \"src/server.js\"]",
+      "productionUseCase": "In CI/CD pipelines running hundreds of pull-request builds per day, separating dependency manifest installation from source code copying keeps median build times under 15 seconds. Combined with BuildKit cache mounts and registry cache backends, teams avoid repeatedly downloading megabytes of npm, pip, or Go module dependencies on every commit.",
+      "pitfalls": [
+        "Placing COPY . . before RUN npm ci or RUN pip install invalidates the dependency installation cache on every single edit to a README, test file, or source line.",
+        "Passing a volatile ARG such as GIT_COMMIT or BUILD_TIMESTAMP near the top of the Dockerfile invalidates the cache for every instruction below that ARG declaration.",
+        "Splitting apt-get update and apt-get install into two separate RUN lines can leave a stale cached package index, causing future builds that add a package to fail with 404 errors."
+      ],
+      "whenToUse": "Apply strict least-volatile-to-most-volatile instruction ordering in every production and development Dockerfile to minimize local inner-loop latency and CI compute bills.",
+      "whenNotToUse": "Do not rely solely on Docker layer caching for security-critical base OS package upgrades; periodically run builds with --no-cache or --pull so upstream CVE patches in base images and repositories are actually fetched.",
+      "relatedTerms": [
+        {
+          "label": "Image Layers, Immutability & CoW",
+          "href": "#docker-021",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "BuildKit Persistent Package Cache Mounts",
+          "href": "#docker-051",
+          "relation": "Next"
+        },
+        {
+          "label": "Build Context & .dockerignore",
+          "href": "#docker-007",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 23,
+      "id": "docker-023",
+      "term": "Container Ephemeral Writable Layer & Why Data Disappears on rm",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "When you start a container, Docker places a thin, private read-write layer directly on top of the image's read-only stack to capture any files the process creates, modifies, or deletes at runtime. This writable layer is tightly bound to the lifecycle of that specific container instance, not the image or the host. Stopping a container preserves the writable layer on disk, but removing the container with docker rm permanently deletes the upperdir and every byte written inside it.",
+      "underTheHood": "During container creation, containerd allocates a unique snapshot directory under /var/lib/docker/overlay2/<cache-id>/diff as the upperdir and mounts it above the image's lowerdir chain. All runtime writes to paths not covered by an explicit volume, bind, or tmpfs mount land in this upperdir. Because the writable layer is not referenced by any image manifest or named volume metadata, docker rm unmounts the merged rootfs and recursively unlinks the upperdir and workdir. Furthermore, writing heavily to the writable layer incurs overlay2 metadata overhead and can silently exhaust the host's /var/lib/docker partition if unconstrained.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Create a container and write state into its ephemeral writable layer\ndocker run --name temp-writer alpine:3.20 sh -c 'echo \"ephemeral\" > /tmp/data.txt'\n\n# Inspect the size of the container's writable layer (SizeRw)\ndocker ps -as --filter name=temp-writer\n\n# Restarting the same container still sees the writable layer\ndocker start -a temp-writer\n\n# Removing the container destroys upperdir and all data inside it\ndocker rm temp-writer\n\n# A fresh container from the same image has no /tmp/data.txt\ndocker run --rm alpine:3.20 ls -la /tmp/data.txt || echo \"File gone\"",
+      "productionUseCase": "Stateless web servers and API workers treat the ephemeral writable layer as disposable scratch space so crashed or outdated containers can be replaced cleanly during rolling deployments. Operators routinely pair stateless services with --read-only root filesystems and targeted tmpfs mounts to guarantee no critical state is accidentally written to the ephemeral layer.",
+      "pitfalls": [
+        "Assuming that a database container without an explicit volume mount will retain its data across image upgrades or docker compose down/up cycles leads to total data loss.",
+        "Writing unbounded application logs or temporary upload files to the container's writable layer can fill the host root filesystem and crash unrelated containers on the same node.",
+        "Using docker commit on a modified container's writable layer to preserve state creates irreproducible, opaque snowflake images that break auditability and CI/CD pipelines."
+      ],
+      "whenToUse": "Allow short-lived, non-critical runtime files such as PID files or small caches to use the ephemeral layer only during quick ad-hoc debugging or disposable one-off scripts.",
+      "whenNotToUse": "Never rely on the container's writable layer for databases, user uploads, TLS certificates, or any state that must survive container recreation, upgrades, or node restarts; use named volumes or external managed storage instead.",
+      "relatedTerms": [
+        {
+          "label": "Image Layers, Immutability & CoW",
+          "href": "#docker-021",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Named Volumes (Docker-Managed Storage)",
+          "href": "#docker-024",
+          "relation": "Next"
+        },
+        {
+          "label": "Immutable Runtime Hardening (--read-only)",
+          "href": "#docker-044",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 24,
+      "id": "docker-024",
+      "term": "Named Volumes (Docker-Managed Persistent Storage)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Named volumes are persistent storage units created and managed directly by the Docker daemon outside any container's ephemeral writable layer. Instead of coupling your container to a fragile host directory path, you give the volume a logical name like pg_data and mount it at a target path inside one or more containers. Because volumes have an independent lifecycle, you can stop, remove, upgrade, and recreate containers without losing a single byte of stored data.",
+      "underTheHood": "When using the default local volume driver, dockerd creates a directory at /var/lib/docker/volumes/<volume-name>/_data on the host and bind-mounts it directly into the container's mount namespace, completely bypassing the overlay2 Copy-on-Write layer for native filesystem performance. If a freshly created empty named volume is mounted onto a container path that already contains files in the image, Docker automatically copies those initial image files and their ownership metadata into the volume before starting the process. Docker also supports third-party volume driver plugins (such as NFS, CIFS, or cloud block storage) while keeping the container CLI and Compose syntax identical.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Create an explicit named volume managed by Docker\ndocker volume create pg_data\n\n# Mount the named volume into Postgres using the explicit --mount syntax\ndocker run -d --name app-db \\\n  -e POSTGRES_PASSWORD=devpass \\\n  --mount type=volume,source=pg_data,target=/var/lib/postgresql/data \\\n  postgres:16-alpine\n\n# Inspect host mountpoint, labels, and driver options\ndocker volume inspect pg_data\n\n# Back up volume contents cleanly via a short-lived helper container\ndocker run --rm -v pg_data:/source:ro -v \"$PWD\":/backup alpine:3.20 \\\n  tar -czf /backup/pg_data.tar.gz -C /source .",
+      "productionUseCase": "Teams running PostgreSQL, Redis AOF persistence, Prometheus TSDBs, or RabbitMQ queues in Docker Compose or single-node production hosts attach named volumes to the data directories so image upgrades (for example, postgres:16.2 to 16.4) preserve database state with native ext4/xfs I/O speed.",
+      "pitfalls": [
+        "Running docker compose down -v or docker volume prune without checking active backups permanently destroys named volumes and all persisted database files.",
+        "Pre-population only occurs when a named volume is completely empty; if you upgrade an image with new default config files under a mounted volume path, the older volume contents silently mask the new image files.",
+        "Creating anonymous volumes (via Dockerfile VOLUME directives or -v /data without a name) leaves behind orphaned hash-named directories that accumulate silently and exhaust disk space."
+      ],
+      "whenToUse": "Use named volumes for all persistent stateful workloads (databases, queues, metrics stores), shared data between containers, and any scenario where you need native I/O performance without hardcoding host paths.",
+      "whenNotToUse": "Do not use named volumes when you need your host IDE to live-edit source code inside a container (use bind mounts), or in multi-node cloud production where managed databases or distributed CSI block storage provide replication and automated failover.",
+      "relatedTerms": [
+        {
+          "label": "Container Ephemeral Writable Layer",
+          "href": "#docker-023",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Bind Mounts (Host Filesystem Mapping)",
+          "href": "#docker-025",
+          "relation": "Next"
+        },
+        {
+          "label": "Database & Stateful Containers",
+          "href": "#docker-059",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 25,
+      "id": "docker-025",
+      "term": "Bind Mounts (Host Filesystem Mapping & Dev Inner-Loop)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A bind mount maps a specific file or directory from the host machine's filesystem directly into a target path inside the container. Changes made in your host editor appear immediately inside the container, and files written by the container appear immediately on the host. This bidirectional link makes bind mounts the backbone of local hot-reload development loops and injecting host configuration files without rebuilding images.",
+      "underTheHood": "At the kernel level, runc invokes the Linux mount(2) syscall with the MS_BIND flag to attach the host inode hierarchy directly onto the container's mountpoint inside its mount namespace. Unlike named volumes, Docker does not pre-populate an empty host directory with files from the image; instead, the host directory completely shadows whatever existed at that path in the container image. On macOS and Windows (Docker Desktop), bind mounts cross a Linux VM boundary via VirtioFS or 9p file sharing, which introduces metadata syscall latency for directory trees containing tens of thousands of small files like node_modules.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Run a dev server with host source code bind-mounted for live reload\n# An anonymous volume shadows /app/node_modules so host OS binaries do not collide\ndocker run --rm -it -p 3000:3000 \\\n  --mount type=bind,source=\"$PWD/src\",target=/app/src \\\n  --mount type=bind,source=\"$PWD/nginx.conf\",target=/etc/nginx/nginx.conf,readonly \\\n  node:22-alpine sh -c \"node --watch /app/src/server.js\"\n\n# Note: --mount fails fast if the host source path does not exist,\n# whereas legacy -v silently creates an empty root-owned directory.",
+      "productionUseCase": "Backend engineers mount local source directories into language runtime containers so tools like Air (Go) or node --watch reload on save without rebuilding the image. Operations teams also mount read-only configuration files (such as nginx.conf or prometheus.yml) from host configuration management directly into immutable vendor images.",
+      "pitfalls": [
+        "Bind-mounting the entire project root over /app shadows container-built node_modules or virtualenvs with host-compiled binaries (for example, macOS native addons failing inside Linux containers).",
+        "Using the legacy -v /typo/path:/app syntax silently creates an empty root-owned directory on the host instead of raising an error; always prefer --mount type=bind so missing paths fail immediately.",
+        "Mounting host directories read-write into a container running as root allows a compromised container process to overwrite or delete arbitrary files on the host filesystem."
+      ],
+      "whenToUse": "Use bind mounts for local development hot-reloading, injecting host-managed read-only configuration files, or exporting build artifacts generated inside a containerized toolchain back to the host.",
+      "whenNotToUse": "Avoid bind mounts for high-I/O databases in production, portable multi-host deployments, or mounting huge dependency trees across macOS/Windows VM boundaries where VirtioFS latency degrades performance.",
+      "relatedTerms": [
+        {
+          "label": "Named Volumes (Docker-Managed Storage)",
+          "href": "#docker-024",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Volume Permissions & UID/GID Mismatches",
+          "href": "#docker-027",
+          "relation": "Next"
+        },
+        {
+          "label": "Compose Watch & Fast Local Dev Workflows",
+          "href": "#docker-036",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 26,
+      "id": "docker-026",
+      "term": "In-Memory tmpfs Mounts (Sensitive Ephemeral Data & Fast Scratch)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A tmpfs mount creates a temporary filesystem backed entirely by the host's RAM rather than disk or the container's overlay2 writable layer. Files written to a tmpfs mount are fast, never persist to non-volatile storage, and vanish automatically the moment the container stops. It is the ideal mechanism for short-lived secrets, TLS private keys, PID files, and scratch directories inside hardened read-only containers.",
+      "underTheHood": "When you attach a tmpfs mount, runc mounts a Linux kernel tmpfs instance inside the container's mount namespace, storing file data and metadata directly in kernel page cache and dentry/inode caches. Because tmpfs memory is accounted against the container's cgroup memory limit, unbounded writes to a tmpfs mount without an explicit tmpfs-size cap can trigger the Linux OOM killer (Exit 137) against the container. You can also pass mount options like noexec, nosuid, and nodev to prevent an attacker from dropping and executing malicious binaries inside writable scratch paths like /tmp.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Run a hardened read-only container with a capped, non-executable /tmp in RAM\ndocker run -d --name hardened-api \\\n  --read-only \\\n  --memory 256m \\\n  --mount type=tmpfs,destination=/tmp,tmpfs-size=64m,tmpfs-mode=1777 \\\n  --mount type=tmpfs,destination=/run/secrets-cache,tmpfs-size=4m,tmpfs-mode=0700 \\\n  nginx:1.27-alpine\n\n# Verify the tmpfs mount and its size cap inside the container\ndocker exec hardened-api df -h /tmp /run/secrets-cache",
+      "productionUseCase": "Security-conscious teams deploy production microservices with --read-only root filesystems and mount small, size-capped tmpfs volumes on /tmp and /var/cache/nginx so applications can write transient sockets or session caches without touching disk or leaving decrypted credentials behind on host storage.",
+      "pitfalls": [
+        "Omitting tmpfs-size allows a runaway process to write up to 50% of host RAM (or exhaust the container's cgroup memory limit), triggering an unexpected OOM kill of the service.",
+        "Forgetting that tmpfs is strictly local to a single container and volatile on stop causes confusion when operators expect tmpfs data to survive a docker restart or be shared between containers.",
+        "Leaving /tmp mounted without noexec in a hardened container allows attackers who achieve file write to drop and execute compiled payloads directly from memory."
+      ],
+      "whenToUse": "Use tmpfs mounts for decrypted runtime secrets, PID/socket files in --read-only containers, and ultra-low-latency scratch space (such as test databases in CI) where persistence is undesirable.",
+      "whenNotToUse": "Do not use tmpfs for data that must survive restarts, large file processing that exceeds available container RAM, or Windows native containers (tmpfs is a Linux kernel feature).",
+      "relatedTerms": [
+        {
+          "label": "Bind Mounts (Host Filesystem Mapping)",
+          "href": "#docker-025",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Immutable Runtime Hardening (--read-only)",
+          "href": "#docker-044",
+          "relation": "Next"
+        },
+        {
+          "label": "Hard & Soft Memory Limits & OOM Killer",
+          "href": "#docker-053",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 27,
+      "id": "docker-027",
+      "term": "Volume Permissions, UID/GID Ownership Mismatches & Subpath Mounts",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Linux filesystems enforce permissions using numeric user IDs (UID) and group IDs (GID), not human-readable usernames. Because a container shares the host kernel, a process running as UID 1000 inside the container is evaluated against the exact same numeric UID on any mounted volume or host bind mount. When the container's non-root user UID does not match the numeric owner of the mounted directory, the application immediately crashes with EACCES (Permission denied), or writes files on the host that your host user cannot edit or delete.",
+      "underTheHood": "The kernel VFS checks inode uid/gid bits against the container process's credentials during every open(2) and mkdir(2) syscall. By default, Docker creates new named volumes owned by root:root (0:0) unless pre-populated from an image directory that already had a non-root owner set via RUN chown or COPY --chown. With bind mounts, host ownership is preserved verbatim, and on SELinux-enforcing hosts (RHEL/Fedora), missing :z or :Z relabel flags block access even when numeric UIDs match. Modern Docker (26+) also supports subpath mounts (--mount ...,volume-subpath=subdir), letting multiple containers mount isolated subdirectories of a single volume without exposing sibling data.",
+      "exampleLabel": "Dockerfile",
+      "example": "# Build-time aligned non-root UID/GID with pre-owned volume target\nFROM node:22-alpine\nARG APP_UID=1001\nARG APP_GID=1001\n\n# Create dedicated non-root user/group with deterministic numeric IDs\nRUN addgroup -g ${APP_GID} appgroup \\\n && adduser -D -u ${APP_UID} -G appgroup appuser \\\n && mkdir -p /var/lib/app/data \\\n && chown -R ${APP_UID}:${APP_GID} /var/lib/app\n\nWORKDIR /app\nCOPY --chown=${APP_UID}:${APP_GID} . .\nUSER ${APP_UID}:${APP_GID}\nCMD [\"node\", \"server.js\"]",
+      "productionUseCase": "Production containers run as non-root users (such as UID 1001) to satisfy security policies, while mounted persistent volumes or CI workspace directories often start owned by root or the CI runner's UID. Pre-creating mountpoint directories with matching ownership in the Dockerfile—or running an init container to fix permissions before dropping privileges—prevents startup crashes across Linux dev laptops and Kubernetes nodes.",
+      "pitfalls": [
+        "Running a container as root during local development against a bind-mounted repo creates root-owned build artifacts on the Linux host that break git clean and host IDE builds.",
+        "Passing --user 1000:1000 at runtime without ensuring the target named volume was pre-owned by UID 1000 causes EACCES crashes on the first write.",
+        "Using the SELinux :Z flag on a shared host directory like /home/user relabels the entire host directory exclusively for one container, potentially breaking host services or other containers."
+      ],
+      "whenToUse": "Always assign explicit numeric UID/GID pairs in Dockerfiles and align volume ownership whenever running non-root containers with persistent volumes or host bind mounts.",
+      "whenNotToUse": "Do not recursively chown massive multi-terabyte volumes on every container entrypoint startup; perform one-time ownership initialization or use user namespace ID mapping instead.",
+      "relatedTerms": [
+        {
+          "label": "Bind Mounts (Host Filesystem Mapping)",
+          "href": "#docker-025",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Least-Privilege Non-Root USER Directives",
+          "href": "#docker-043",
+          "relation": "Next"
+        },
+        {
+          "label": "User Namespaces & Rootless Docker",
+          "href": "#docker-065",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 28,
+      "id": "docker-028",
+      "term": "Default Bridge vs. User-Defined Bridge Networks & Automatic Container DNS",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Every Docker host has a built-in default bridge network (docker0), but containers attached to it can only reach each other by fragile, ephemeral IP addresses. Creating a user-defined bridge network unlocks Docker's embedded DNS server, allowing containers to discover and talk to each other reliably by container name or service alias (such as postgres or redis). User-defined bridges also provide automatic network isolation so unrelated stacks cannot inspect or connect to each other's internal ports.",
+      "underTheHood": "When you create a user-defined bridge, Docker creates a dedicated Linux bridge interface (br-<id>) with its own subnet, allocates a veth pair for each attached container, and injects nameserver 127.0.0.11 into each container's /etc/resolv.conf. The Docker daemon's embedded DNS resolver listens on 127.0.0.11 inside the container's network namespace, resolves container names and network aliases dynamically to current private IPs, and forwards external queries to the host's upstream DNS servers. On the legacy default bridge, Docker deliberately disables embedded DNS and relies on raw IP routing, forcing deprecated --link flags that do not update when containers restart.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Create an isolated user-defined bridge network\ndocker network create --driver bridge app-net\n\n# Start a Redis cache attached to app-net (no host port exposure needed)\ndocker run -d --name cache --network app-net redis:7-alpine\n\n# Start an API container on the same network; it resolves 'cache' via 127.0.0.11\ndocker run --rm --network app-net alpine:3.20 \\\n  sh -c 'cat /etc/resolv.conf && ping -c 2 cache'\n\n# Inspect attached containers, subnet, and gateway\ndocker network inspect app-net --format '{{json .Containers}}' | jq",
+      "productionUseCase": "Multi-container stacks place reverse proxies, API servers, and databases on dedicated user-defined bridges (for example, frontend-net and backend-net) so the database is completely unreachable from the public internet or the edge proxy, while the API connects cleanly using stable hostnames like db:5432.",
+      "pitfalls": [
+        "Deploying containers on the default bridge network and hardcoding 172.17.0.x IP addresses breaks communication whenever a container restarts and receives a different IP.",
+        "Publishing internal database ports with -p 5432:5432 exposes the database on 0.0.0.0 of the host (often bypassing UFW host firewalls due to Docker's iptables NAT rules) even when only other containers need access.",
+        "Using underscores in container or service names can break strict URL parsers in Java, Go, or HTTP clients that reject underscores in DNS hostnames."
+      ],
+      "whenToUse": "Always use user-defined bridge networks (explicitly via docker network create or automatically via Docker Compose) for any multi-container communication on a single host.",
+      "whenNotToUse": "Do not use the default docker0 bridge for multi-container applications, and do not use single-host bridge networks when containers must communicate across multiple physical servers (use overlay or cluster networking instead).",
+      "relatedTerms": [
+        {
+          "label": "Port Publishing (-p) vs. EXPOSE",
+          "href": "#docker-013",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Host Network & None Network Modes",
+          "href": "#docker-029",
+          "relation": "Next"
+        },
+        {
+          "label": "DNS Resolution Hierarchy & TTL",
+          "href": "system-design.html#system-design-009",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 29,
+      "id": "docker-029",
+      "term": "Host Network (--network host) & None Network (--network none) Modes",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "While bridge networking gives each container its own isolated virtual network stack, Docker offers two opposite extremes for specialized workloads. Host networking (--network host) removes network isolation entirely so the container shares the host's network interfaces and binds directly to host ports with zero NAT overhead. None networking (--network none) strips away all external interfaces, leaving only a private loopback (lo) device so the container is completely air-gapped from the network.",
+      "underTheHood": "With --network host, runc skips creating a new network namespace (CLONE_NEWNET), meaning the container sees the host's physical NICs, routing tables, and localhost directly; -p port mapping flags are ignored because sockets bind straight to the host's TCP/IP stack, eliminating veth pair traversal and iptables/nftables conntrack NAT overhead. With --network none, runc creates an empty network namespace containing only the 127.0.0.1 loopback interface with no veth pair, no bridge attachment, and no default route, making outbound exfiltration or inbound network attacks impossible at the kernel level.",
+      "exampleLabel": "Docker CLI",
+      "example": "# 1. Host mode: bind directly to host NICs with zero NAT/conntrack overhead\n# Note: Linux native only (Docker Desktop runs inside a Linux VM)\ndocker run -d --name node-exporter --network host \\\n  prom/node-exporter:v1.8.2\n\n# 2. None mode: completely air-gapped batch processing container\ndocker run --rm --network none \\\n  --mount type=bind,source=\"$PWD/input\",target=/data,readonly \\\n  alpine:3.20 sh -c 'ip addr && ls -la /data'\n\n# Confirm zero external routes exist in --network none\ndocker run --rm --network none alpine:3.20 ping -c 1 1.1.1.1 || echo \"Air-gapped\"",
+      "productionUseCase": "Infrastructure agents like Prometheus node-exporter, high-throughput ingress proxies handling hundreds of thousands of packets per second, and VoIP/WebRTC media servers use --network host to avoid conntrack table exhaustion. Conversely, untrusted document converters (PDF/image processors) and offline cryptographic key-ceremony tools run with --network none so a compromised parser cannot phone home.",
+      "pitfalls": [
+        "Running two containers in --network host mode that both listen on port 8080 causes an immediate address-already-in-use bind failure because they share the host's single port namespace.",
+        "Assuming --network host works identically on macOS or Windows Docker Desktop leads to confusion because containers share the Docker Desktop Linux VM's network stack rather than the host OS's interfaces unless host networking is explicitly enabled.",
+        "Using --network host disables Docker's embedded container DNS (127.0.0.11), breaking hostname resolution to other containers running on user-defined bridge networks."
+      ],
+      "whenToUse": "Use --network host for host-level monitoring daemons or ultra-high-PPS network workloads that cannot tolerate NAT overhead; use --network none for air-gapped batch jobs, compilers, or untrusted file parsers.",
+      "whenNotToUse": "Do not use --network host for standard multi-tenant microservices where port isolation, service DNS, and network segmentation are required.",
+      "relatedTerms": [
+        {
+          "label": "Default vs. User-Defined Bridge Networks",
+          "href": "#docker-028",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Overlay Networks & Multi-Host Comms",
+          "href": "#docker-030",
+          "relation": "Next"
+        },
+        {
+          "label": "Network Namespaces, veth & Linux Bridge",
+          "href": "#docker-063",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 30,
+      "id": "docker-030",
+      "term": "Overlay Networks & Multi-Host Container Communication",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A bridge network only connects containers running on the same physical machine, so once an application spans multiple servers, containers need a virtual fabric that spans host boundaries. An overlay network creates a distributed Layer-2 virtual network on top of the underlying physical Layer-3 network, allowing a container on Host A to talk to a container on Host B using private IPs and service DNS names as if they were plugged into the same local switch.",
+      "underTheHood": "Docker overlay networks encapsulate container Ethernet frames inside UDP packets using VXLAN (UDP port 4789 by default), adding a 50-byte outer header containing the destination host's physical IP and a 24-bit VXLAN Network Identifier (VNI). Control-plane state—mapping container IPs and MAC addresses to host VTEP (VXLAN Tunnel Endpoint) IPs—is synchronized across cluster nodes via an embedded gossip protocol (UDP/TCP port 7946) and Raft consensus (TCP port 2377) in Swarm mode. Enabling the --opt encrypted flag wraps VXLAN traffic in IPsec ESP tunnels between hosts, providing transparent encryption in transit at the cost of extra CPU overhead and reduced effective MTU.",
+      "exampleLabel": "Docker CLI",
+      "example": "# Initialize a Swarm manager (control plane for Docker overlay networks)\ndocker swarm init --advertise-addr 10.0.1.10\n\n# Create an encrypted multi-host overlay network\ndocker network create \\\n  --driver overlay \\\n  --opt encrypted \\\n  --attachable \\\n  prod-mesh\n\n# Deploy replicated services that communicate across nodes by service name\ndocker service create --name api --network prod-mesh --replicas 3 myorg/api:1.4\n\n# Inspect overlay subnet, VXLAN VNI, and peer nodes\ndocker network inspect prod-mesh",
+      "productionUseCase": "Multi-node container clusters running Docker Swarm or Kubernetes CNI plugins (such as Flannel VXLAN, Cilium, or Calico) use overlay networks so stateless API pods on worker node 1 can seamlessly reach cache or worker replicas on worker node 4 without manual static route configuration on cloud VPC routers.",
+      "pitfalls": [
+        "Forgetting to open UDP port 4789 (VXLAN data plane) and TCP/UDP 7946 (gossip control plane) in cloud security groups causes silent cross-host packet drops while same-host traffic still works.",
+        "Ignoring VXLAN encapsulation overhead (50 bytes, plus IPsec headers when encrypted) causes MTU black-holing and stalled TLS handshakes when inner packets exceed the physical network's 1500-byte MTU.",
+        "Enabling --opt encrypted on high-bandwidth East-West workloads without benchmarking can saturate host CPUs and cut network throughput significantly compared to application-level mTLS."
+      ],
+      "whenToUse": "Use overlay networks when containers must communicate securely across multiple physical or virtual hosts without reconfiguring underlying datacenter or VPC routing tables.",
+      "whenNotToUse": "Do not use overlay networks on a single-host deployment (use a user-defined bridge instead), and consider native VPC/BGP routing (e.g., AWS VPC CNI or Cilium native routing) when you need bare-metal throughput without VXLAN encapsulation overhead.",
+      "relatedTerms": [
+        {
+          "label": "Host Network & None Network Modes",
+          "href": "#docker-029",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Diagnosing DNS, conntrack & MTU Drops",
+          "href": "#docker-080",
+          "relation": "Next"
+        },
+        {
+          "label": "Gossip Protocols & Failure Detection",
+          "href": "system-design.html#system-design-091",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
