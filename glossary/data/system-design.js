@@ -1142,6 +1142,366 @@ window.GLOSSARY_TRACKS["system-design"] = {
           "relation": "Related"
         }
       ]
+    },
+    {
+      "index": 31,
+      "id": "system-design-031",
+      "term": "Query Execution Plans (EXPLAIN ANALYZE), Index Selectivity & Full Scans",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "SQL is declarative—you specify what rows you want, and the database's cost-based query optimizer decides how to fetch them. EXPLAIN prints the optimizer's estimated plan, while EXPLAIN (ANALYZE, BUFFERS) actually executes the query and reports real wall-clock time, actual row counts, and exact shared buffer hits vs. disk reads at every node in the plan tree. Reading execution plans turns slow-query debugging from guesswork into exact engineering.",
+      "underTheHood": "The query planner consults table statistics (row counts, most-common-values histograms, and correlation gathered by ANALYZE) to estimate the selectivity of each predicate—the fraction of rows matching the filter. If selectivity is high (e.g., <5% of rows match), an Index Scan or Bitmap Index Scan wins; if selectivity is low (e.g., >15–20% of rows match), the planner deliberately chooses a Sequential Scan because sequential disk reads are far cheaper than random heap page lookups per index entry. When reading EXPLAIN (ANALYZE, BUFFERS) output, engineers hunt for three red flags: huge divergence between estimated rows and actual rows (stale statistics or correlated columns causing bad join choices), high 'Buffers: shared read' or 'Rows Removed by Filter' counts (missing composite index), and 'Sort Method: external merge Disk' (insufficient work_mem spilling sorts to disk).",
+      "exampleLabel": "SQL",
+      "example": "-- Always include BUFFERS to see real I/O (not just cached wall-clock time)\nEXPLAIN (ANALYZE, BUFFERS)\nSELECT id, total_cents FROM orders\nWHERE tenant_id = 42 AND status = 'paid'\nORDER BY created_at DESC LIMIT 20;\n\n-- Healthy plan output (Index-Only Scan, zero disk reads):\n-- Limit  (cost=0.43..1.85 rows=20 width=16) (actual time=0.041..0.058 rows=20 loops=1)\n--   Buffers: shared hit=4\n--   -> Index Only Scan using idx_orders_tenant_status_created on orders\n--        Index Cond: ((tenant_id = 42) AND (status = 'paid'))\n--        Heap Fetches: 0\n-- Execution Time: 0.092 ms",
+      "productionUseCase": "During incident triage when database CPU spikes to 100%, engineers pull the top slow queries from pg_stat_statements and run EXPLAIN (ANALYZE, BUFFERS) against a read replica. Within minutes they spot whether a newly deployed query triggered a Sequential Scan over 40 million rows or whether stale autovacuum statistics caused a Nested Loop join to explode instead of a Hash Join.",
+      "pitfalls": [
+        "Running EXPLAIN ANALYZE on a destructive UPDATE or DELETE in production without wrapping it in BEGIN; ... ROLLBACK; actually mutates live customer data because ANALYZE executes the query.",
+        "Wrapping an indexed column in a function (WHERE LOWER(email) = 'a@b.com' or WHERE created_at + interval '1 day' > now()) makes the predicate non-sargable and forces a full sequential scan unless a matching expression index exists.",
+        "Trusting EXPLAIN ANALYZE latency alone on a warm cache hides massive I/O waste; a query touching 50,000 shared buffer hits looks fast at 8 ms in staging but melts production CPU under 500 concurrent requests."
+      ],
+      "whenToUse": "Run EXPLAIN (ANALYZE, BUFFERS) before shipping any new production query against large tables, during code review of ORM-generated SQL, and whenever p95 query latency or database CPU regresses.",
+      "whenNotToUse": "Do not run bare EXPLAIN ANALYZE on long-running analytical queries or write statements against a primary production database without a statement_timeout and (for writes) a BEGIN ... ROLLBACK wrapper; use plain EXPLAIN or a production-sized replica instead.",
+      "relatedTerms": [
+        {
+          "label": "Database Indexing (Clustered, Secondary, Composite & Covering Indexes)",
+          "href": "#system-design-030",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Normalization vs. Denormalization Read/Write Trade-offs",
+          "href": "#system-design-032",
+          "relation": "Next"
+        },
+        {
+          "label": "Table Partitioning (Range, List, Hash) & Vertical Decomposition",
+          "href": "#system-design-035",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 32,
+      "id": "system-design-032",
+      "term": "Normalization vs. Denormalization Read/Write Trade-offs",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Normalization (1NF through 3NF/BCNF) eliminates redundant data by storing each fact in exactly one table and linking entities via foreign keys, making writes fast and anomaly-free at the cost of multi-table JOINs on reads. Denormalization intentionally duplicates derived or frequently joined attributes (such as caching author_name or comment_count directly on a post row) to eliminate expensive runtime JOINs and aggregations, trading write complexity and eventual consistency for ultra-fast single-row reads.",
+      "underTheHood": "In a normalized schema, updating a user's display name modifies a single row in users, preventing update anomalies and minimizing storage footprint, but rendering a feed of 50 posts with authors, likes, and tags requires multi-way JOINs or aggregate GROUP BY queries across millions of rows. Denormalization pre-computes those joins at write time—via triggers, materialized views, transactional counters, or asynchronous CDC/event projections—so reads become O(1) index lookups on a single table. However, denormalized copies introduce fan-out write amplification: if a celebrity with 2 million posts changes their username, updating every denormalized post row creates a massive write storm unless you decouple updates asynchronously or accept historical snapshots (like freezing shipping_address on an order).",
+      "exampleLabel": "SQL",
+      "example": "-- Normalized write model (source of truth) + selective denormalization\nCREATE TABLE orders (\n  id             BIGINT PRIMARY KEY,\n  user_id        BIGINT NOT NULL REFERENCES users(id),\n  -- Intentionally denormalized immutable snapshot at checkout time:\n  shipping_city  TEXT NOT NULL,\n  -- Intentionally denormalized pre-computed summary to avoid SUM() JOINs:\n  item_count     INT NOT NULL DEFAULT 0,\n  total_cents    BIGINT NOT NULL DEFAULT 0\n);\n\n-- Order list page reads 1 table with 0 JOINs and 0 GROUP BY aggregations:\nSELECT id, shipping_city, item_count, total_cents\nFROM orders WHERE user_id = $1 ORDER BY id DESC LIMIT 20;",
+      "productionUseCase": "E-commerce systems keep products, pricing, and users strictly normalized as the transactional source of truth, while selectively denormalizing order snapshots (unit price and shipping address at purchase time) and maintaining pre-aggregated review_count and average_rating columns on product rows so catalog pages serve thousands of QPS without running live AVG() joins.",
+      "pitfalls": [
+        "Denormalizing mutable high-fan-out attributes (like an organization's name copied into 50 million audit rows) turns a trivial profile edit into a table-locking multi-minute backfill.",
+        "Maintaining denormalized counters (likes_count = likes_count + 1) with direct row updates on a hot post causes severe row-lock contention; high-write counters require sharded counters or batched async aggregation.",
+        "Denormalizing prematurely before measuring actual JOIN costs creates synchronization bugs where two copies of the same truth silently drift apart across code paths."
+      ],
+      "whenToUse": "Default to 3NF normalization for your core transactional schema. Introduce targeted denormalization only when profiling proves that read-path JOINs or aggregations are a bottleneck, or when domain semantics require an immutable point-in-time snapshot (such as invoice line items).",
+      "whenNotToUse": "Do not denormalize rapidly changing, high-fan-out attributes across millions of rows when an indexed JOIN or a short-TTL Redis cache solves the read latency without data-synchronization risk.",
+      "relatedTerms": [
+        {
+          "label": "Query Execution Plans (EXPLAIN ANALYZE), Index Selectivity & Full Scans",
+          "href": "#system-design-031",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "CQRS (Command Query Responsibility Segregation)",
+          "href": "#system-design-053",
+          "relation": "Next"
+        },
+        {
+          "label": "Caching Topologies: Cache-Aside, Read-Through, Write-Through & Write-Back",
+          "href": "#system-design-036",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 33,
+      "id": "system-design-033",
+      "term": "Read Replicas, Replication Lag & Read-Your-Own-Writes Consistency",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Read replicas scale read-heavy workloads horizontally by asynchronously streaming committed changes from a single primary database to one or more read-only followers. Because replication happens asynchronously over the network, followers always trail the primary by some replication lag (milliseconds normally, seconds or minutes during heavy batch writes). If a user writes a comment to the primary and immediately reloads the page from a lagging replica, their own comment vanishes—violating Read-Your-Own-Writes (RYOW) consistency.",
+      "underTheHood": "In PostgreSQL streaming replication or MySQL binlog replication, the primary commits to its WAL/binlog and immediately returns success to the client while a background sender streams WAL segments to replicas, which replay them onto their own storage. Under normal load lag stays under 50 ms, but bulk migrations, unindexed deletes, or vacuum storms saturate replica apply threads and push lag to tens of seconds. Engineering teams enforce Read-Your-Own-Writes via three concrete mechanisms: (1) time-window primary pinning—storing a short-lived cookie/Redis flag (e.g., 5 seconds after any write by user U) that routes user U's reads to the primary; (2) LSN/GTID watermarking—returning the primary's Write-Ahead Log position (pg_current_wal_lsn()) after a commit and routing the next read only to a replica whose replay LSN >= watermark (or falling back to primary); or (3) routing critical user-owned mutations/reads to the primary while offloading public feeds and analytics to replicas.",
+      "exampleLabel": "Architecture",
+      "example": "// Read-Your-Own-Writes (RYOW) via WAL LSN Watermark Routing\n// Guarantees a user never sees stale data after their own mutation\n\n1. Client -> API: POST /profile (update bio)\n2. API -> Primary DB: UPDATE users SET bio = $1 WHERE id = $2;\n3. API -> Primary DB: SELECT pg_current_wal_lsn();  // returns \"0/1A4F8B20\"\n4. API -> Session Store: SET user:42:min_lsn \"0/1A4F8B20\" EX 10\n5. Client -> API: GET /profile (immediate redirect/reload)\n6. Router checks replica replay LSN (pg_last_wal_replay_lsn()):\n   - If replica_lsn >= \"0/1A4F8B20\" -> serve from Read Replica\n   - Else                           -> route to Primary DB (guarantees RYOW)",
+      "productionUseCase": "GitHub and Meta route the vast majority of read traffic (repository browsing, feeds, search) to regional read replicas while tracking per-user commit watermarks (GTID/LSN) in session state. Immediately after a developer pushes a PR comment or updates settings, their reads transparently stay consistent with their own write while 95% of unrelated readers continue scaling off replicas.",
+      "pitfalls": [
+        "Routing authentication, billing balance checks, or post-checkout confirmation reads to asynchronous read replicas causes stale-read bugs where users see failed orders or bypass freshly revoked permissions.",
+        "Running long-running analytical queries on a PostgreSQL read replica without tuning hot_standby_feedback or max_standby_streaming_delay either cancels the analytics query or pauses WAL replay, spiking replication lag for all other readers.",
+        "Assuming read replicas scale write throughput wastes engineering effort: every replica still has to apply 100% of the primary's write stream, so write saturation requires sharding or write batching instead."
+      ],
+      "whenToUse": "Use read replicas when read QPS exceeds 70–80% of total database load, to isolate heavy reporting/analytics queries from transactional latency, or to provide regional read locality and hot-standby failover capacity.",
+      "whenNotToUse": "Do not add read replicas to solve write-IOPS bottlenecks or lock contention on the primary, and do not route strict linearizable reads (like inventory reservation checks) to async replicas.",
+      "relatedTerms": [
+        {
+          "label": "ACID Transactions & Durability Guarantees",
+          "href": "#system-design-029",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Leader-Follower Replication (Synchronous, Semi-Synchronous & Asynchronous)",
+          "href": "#system-design-070",
+          "relation": "Next"
+        },
+        {
+          "label": "Database Sharding (Horizontal Partitioning & Shard Key Selection)",
+          "href": "#system-design-034",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 34,
+      "id": "system-design-034",
+      "term": "Database Sharding (Horizontal Partitioning & Shard Key Selection)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Sharding horizontally splits a single logical database across multiple independent database servers (shards), so each shard holds only a subset of the rows and handles a fraction of the total writes, storage, and memory working set. Unlike read replicas—which only scale reads—sharding scales write throughput and storage capacity linearly. The shard key (the column whose value determines which shard owns a row) is the single most consequential architectural decision because changing it later requires migrating petabytes of live data.",
+      "underTheHood": "Requests route to shards via a routing layer (application library, Vitess/Citus proxy, or lookup directory) using range sharding (tenant IDs 1–1000 on Shard A), hash sharding (hash(tenant_id) % shards or consistent hashing), or directory-based lookup tables (mapping each tenant_id to a physical shard so large tenants can be migrated onto dedicated hardware). A great shard key has high cardinality, uniform write distribution, and aligns with the primary access pattern so 99% of queries hit a single shard without cross-shard scatter-gather joins or distributed 2PC transactions. To avoid resharding pain, teams over-allocate logical virtual shards (e.g., 1,024 logical shards mapped onto 8 physical servers) and split/move logical shards via online CDC replication as the cluster grows.",
+      "exampleLabel": "Architecture",
+      "example": "# Logical-to-Physical Shard Mapping (Vitess / Directory Model)\n# 1,024 logical shards decouple shard key hashing from physical server count\n\nRequest: SELECT * FROM orders WHERE tenant_id = \"t_9942\"\n  |\n  v\nShard Router:\n  1. logical_shard = xxhash64(\"t_9942\") % 1024   -> shard #418\n  2. lookup shard_map[418] (cached in memory)    -> pg-cluster-03 (Primary)\n  3. route query directly to pg-cluster-03       -> Single-shard O(log N) query\n\n# Rebalancing when pg-cluster-03 hits 75% CPU:\n# - Stream logical shards [384..511] via CDC to new pg-cluster-05\n# - Cutover shard_map[384..511] atomically with <2s write pause",
+      "productionUseCase": "Slack and Shopify shard their core relational databases by workspace_id or shop_id using Vitess/MySQL or application-level shard maps. Because almost every user query stays scoped inside a single workspace or store, 99%+ of transactions remain fast single-shard ACID operations while the overall platform scales to millions of writes per second.",
+      "pitfalls": [
+        "Choosing a monotonically increasing timestamp or auto-increment ID as a range shard key funnels 100% of new writes onto the single newest shard, defeating the entire purpose of horizontal write scaling.",
+        "Running scatter-gather queries (such as global ORDER BY created_at LIMIT 50 without a shard key) fans out to every shard simultaneously, amplifying p99 tail latency to the slowest shard in the fleet.",
+        "Cross-shard foreign keys and multi-shard ACID transactions are either unsupported or require slow two-phase commit (2PC); failing to co-locate related entities under the same shard key breaks transactional guarantees."
+      ],
+      "whenToUse": "Shard a database only after exhausting vertical scaling, query/index optimization, read replicas, caching, and archiving—when write IOPS, single-node storage, or RAM working-set limits genuinely exceed what one primary node can sustain.",
+      "whenNotToUse": "Do not shard early in a product's lifecycle; sharding permanently complicates schema migrations, backups, cross-entity joins, and operational debugging for workloads that easily fit on a single well-indexed PostgreSQL instance.",
+      "relatedTerms": [
+        {
+          "label": "Consistent Hashing & Virtual Nodes (Ring Partitioning)",
+          "href": "#system-design-023",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Table Partitioning (Range, List, Hash) & Vertical Decomposition",
+          "href": "#system-design-035",
+          "relation": "Related"
+        },
+        {
+          "label": "Hot Keys, Celebrity Partitions & Key Salting / Splitting",
+          "href": "#system-design-079",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 35,
+      "id": "system-design-035",
+      "term": "Table Partitioning (Range, List, Hash) & Vertical Decomposition",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Table partitioning splits one huge logical table into smaller physical sub-tables (partitions) inside the same database instance, keeping indexes compact and making bulk retention instant. Vertical decomposition splits a wide table by columns—separating hot, frequently queried columns (id, status, price) from cold, bulky blobs (raw_html, audit_json)—so more hot rows fit into each 8 KB memory page. Both techniques deliver massive performance and operational wins without the distributed complexity of cross-server sharding.",
+      "underTheHood": "Relational engines support three native partitioning schemes: Range (e.g., monthly partitions on created_at for logs/events), List (e.g., by region or tenant tier), and Hash (spreading rows evenly across K sub-tables by modulus). When a query includes the partition key in its WHERE clause, the optimizer performs Partition Pruning—skipping every non-matching partition completely—and only the hot partition's B-Tree index needs to stay warm in RAM. Operationally, deleting 90-day-old data from a non-partitioned 2-billion-row table triggers a massive DELETE + VACUUM storm that bloats WAL and degrades I/O for hours, whereas DROP TABLE events_2025_01 reclaims hundreds of gigabytes in milliseconds with zero vacuum overhead.",
+      "exampleLabel": "SQL",
+      "example": "-- Declarative Range Partitioning in PostgreSQL for time-series events\nCREATE TABLE audit_events (\n  id         BIGINT NOT NULL,\n  tenant_id  INT NOT NULL,\n  created_at TIMESTAMPTZ NOT NULL,\n  payload    JSONB NOT NULL\n) PARTITION BY RANGE (created_at);\n\nCREATE TABLE audit_events_2026_01 PARTITION OF audit_events\n  FOR VALUES FROM ('2026-01-01') TO ('2026-02-01');\nCREATE TABLE audit_events_2026_02 PARTITION OF audit_events\n  FOR VALUES FROM ('2026-02-01') TO ('2026-03-01');\n\n-- Instant O(1) data retention without DELETE/VACUUM bloat:\nDROP TABLE audit_events_2025_01;",
+      "productionUseCase": "Fintech audit ledgers and telemetry ingestion pipelines partition event tables by day or month in PostgreSQL (often automated with pg_partman). Hot queries against the current week hit a tiny 10 GB index kept 100% in RAM, while compliance retention jobs detach and archive expired monthly partitions to S3 in seconds without impacting live OLTP latency.",
+      "pitfalls": [
+        "Querying a partitioned table without including the partition key in the WHERE clause defeats partition pruning and forces the planner to scan every single child partition, making queries slower than an unpartitioned table.",
+        "Creating thousands of tiny partitions (e.g., per-hour partitions kept for 5 years) inflates query planning time dramatically because the optimizer must inspect and lock metadata for every partition during planning.",
+        "Forgetting to pre-create upcoming range partitions causes inserts at midnight on the first of the month to fail immediately with 'no partition of relation found for row'."
+      ],
+      "whenToUse": "Use range partitioning for append-heavy tables exceeding 50–100 GB with clear time-based retention or hot/cold access skew, and use vertical decomposition when wide TEXT/JSONB columns bloat buffer-pool pages for hot OLTP lookups.",
+      "whenNotToUse": "Do not partition small tables (<10 GB) or tables whose primary queries never filter by the partition key, because planning overhead and cross-partition unique-constraint restrictions outweigh any benefit.",
+      "relatedTerms": [
+        {
+          "label": "Database Sharding (Horizontal Partitioning & Shard Key Selection)",
+          "href": "#system-design-034",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Query Execution Plans (EXPLAIN ANALYZE), Index Selectivity & Full Scans",
+          "href": "#system-design-031",
+          "relation": "Related"
+        },
+        {
+          "label": "MVCC (Multi-Version Concurrency Control) & Vacuum/Garbage Collection",
+          "href": "#system-design-065",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 36,
+      "id": "system-design-036",
+      "term": "Caching Topologies: Cache-Aside, Read-Through, Write-Through & Write-Back",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Caching topologies define who owns the responsibility of loading, updating, and invalidating cached entries relative to the backing database. In Cache-Aside (Lazy Loading), the application explicitly checks the cache, queries the DB on a miss, and populates the cache. Read-Through and Write-Through move that logic into the cache layer itself so the cache stays synchronously aligned with the DB, while Write-Back (Write-Behind) buffers writes in memory and flushes asynchronously to maximize write throughput at the risk of data loss.",
+      "underTheHood": "Cache-Aside is the most resilient default because the cache is decoupled from the DB: if Redis goes down, requests fall back to the DB (though capacity must be planned), and only actively requested keys consume RAM. On writes in Cache-Aside, deleting (invalidating) the cache key after committing to the DB is safer than updating it directly, because two concurrent updates can race and leave a stale value cached permanently. Write-Through writes synchronously to both cache and DB on every mutation, preventing cold misses for newly written data at the cost of higher write latency and polluting RAM with never-read writes. Write-Back acknowledges mutations immediately after writing to the cache and batches dirty entries to the DB asynchronously—collapsing 1,000 counter increments into one DB update—but any crash of the cache node before flush permanently loses acknowledged writes.",
+      "exampleLabel": "Architecture",
+      "example": "// Cache-Aside (Lazy Load + Invalidate-on-Write) Flow\n// Safer than update-on-write because concurrent updates cannot leave stale data\n\n// READ PATH:\n1. val = redis.GET(\"product:42\")\n2. if val != nil -> return val                       // Cache HIT (<1 ms)\n3. row = db.Query(\"SELECT * FROM products WHERE id=42\")\n4. redis.SET(\"product:42\", serialize(row), EX=300 + jitter)\n5. return row\n\n// WRITE PATH:\n1. db.Exec(\"UPDATE products SET price=$1 WHERE id=42\") // Commit source of truth first\n2. redis.DEL(\"product:42\")                            // Invalidate; next read reloads fresh\n// Note: always pair with a bounded TTL as a safety net if DEL fails",
+      "productionUseCase": "High-traffic e-commerce catalogs and user-profile services overwhelmingly use Cache-Aside with Redis plus a 5–15 minute TTL safety net. Conversely, real-time ad-impression counters and game leaderboards use Write-Back (batching increments in Redis and flushing every few seconds to PostgreSQL/ClickHouse) where losing a few seconds of counters on a crash is acceptable in exchange for 100x write throughput.",
+      "pitfalls": [
+        "Updating the cache before committing the database transaction leaves ghost data in the cache if the DB transaction rolls back or fails a constraint check.",
+        "Writing to the DB and then calling redis.SET(key, newValue) instead of redis.DEL(key) allows two concurrent writes (T1 slow, T2 fast) to finish out of order in Redis, pinning T1's stale data until TTL expiration.",
+        "Deploying Write-Back caching for financial balances, orders, or auth tokens causes permanent silent data loss whenever a cache node crashes or evicts dirty keys under memory pressure."
+      ],
+      "whenToUse": "Use Cache-Aside as the default for general read-heavy workloads. Use Write-Through when newly written data is guaranteed to be read immediately with zero miss penalty, and Write-Back only for write-heavy, non-critical aggregates where minor data loss is acceptable.",
+      "whenNotToUse": "Do not use Write-Back for durable transactional records, and do not layer a cache over workloads with near-zero key reuse (such as unique search queries or one-time webhooks), where caching only adds network latency and memory overhead.",
+      "relatedTerms": [
+        {
+          "label": "Cache Eviction Policies (LRU, LFU, W-TinyLFU & TTL Jitter)",
+          "href": "#system-design-037",
+          "relation": "Next"
+        },
+        {
+          "label": "Cache Stampede (Thundering Herd), Request Coalescing & Early Refresh",
+          "href": "#system-design-038",
+          "relation": "Next"
+        },
+        {
+          "label": "Cache-Aside, Read-Through & Stampede Locking in Node.js",
+          "href": "nodejs-patterns.html#nodejs-patterns-096",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 37,
+      "id": "system-design-037",
+      "term": "Cache Eviction Policies (LRU, LFU, W-TinyLFU & TTL Jitter)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Because RAM is finite and expensive, every cache must decide which keys to discard when memory fills up. Eviction policies predict which entries are least likely to be needed again: LRU (Least Recently Used) favors recency, LFU (Least Frequently Used) favors long-term popularity, and W-TinyLFU combines both with a compact frequency sketch to achieve near-optimal hit rates. Independently, TTL Jitter adds controlled randomness to expiration times so keys populated together do not expire in a synchronized cliff.",
+      "underTheHood": "Classic LRU uses a hash map pointing into a doubly linked list for O(1) promotion and tail eviction, but a single sequential batch scan of cold keys flushes the entire hot working set ('scan pollution'). Redis avoids doubly linked list pointer overhead by using Approximated LRU (sampling N random keys, default 5, and evicting the oldest) and Approximated LFU (an 8-bit Morris logarithmic counter with time-based decay so formerly hot keys eventually cool down). Modern high-performance caches like Caffeine (Java) and Ristretto (Go) use W-TinyLFU: new items enter a small 1% admission window, and only graduate into the main segmented LRU if their estimated frequency in a 4-bit Count-Min Sketch beats the eviction victim—blocking one-hit wonders while adapting swiftly to shifting trends. Pairing eviction with TTL Jitter (ttl = baseTTL + random(0, baseTTL * 0.2)) spreads natural expirations uniformly over time.",
+      "exampleLabel": "Config",
+      "example": "# Production Redis memory & eviction configuration (redis.conf)\n# 1. Hard memory ceiling below container cgroup limit to prevent OOMKill\nmaxmemory 12gb\n\n# 2. Approximated LFU across keys with TTL (protects hot keys from scan pollution)\nmaxmemory-policy volatile-lfu\n\n# 3. Sample 10 candidates per eviction (higher accuracy, negligible CPU cost)\nmaxmemory-samples 10\n\n# 4. Tune LFU counter growth & decay (minutes to halve frequency)\nlfu-log-factor 10\nlfu-decay-time 1\n\n# Application TTL helper: base 300s + random [0..60s] jitter prevents expiry cliffs",
+      "productionUseCase": "Content platforms and API caches running Redis or in-process Caffeine/Ristretto caches use W-TinyLFU or volatile-lfu so nightly crawler scans and one-off long-tail product views never evict the top 1% of hot catalog items that serve 80% of live traffic.",
+      "pitfalls": [
+        "Leaving Redis on its default noeviction policy causes all SET commands to fail with OOM errors once maxmemory is reached, breaking session logins and cache writes across the application.",
+        "Setting volatile-lru or volatile-lfu while storing keys without a TTL prevents Redis from evicting those permanent keys, eventually exhausting memory and failing writes even though eviction is enabled.",
+        "Using pure LFU without frequency decay allows yesterday's viral event to occupy cache memory forever, starving today's hot keys of RAM."
+      ],
+      "whenToUse": "Use W-TinyLFU (in-process) or allkeys-lfu/volatile-lfu (Redis) for Zipfian/power-law workloads with frequent one-hit scans, and LRU when recency strongly dominates access patterns. Always apply TTL jitter on bulk-loaded or fixed-TTL cache entries.",
+      "whenNotToUse": "Do not use volatile-* or allkeys-* eviction policies on a Redis instance that also stores durable queues (BullMQ), distributed locks, or critical session tokens—separate cache instances from stateful queue/lock instances so eviction never drops jobs.",
+      "relatedTerms": [
+        {
+          "label": "Caching Topologies: Cache-Aside, Read-Through, Write-Through & Write-Back",
+          "href": "#system-design-036",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Cache Stampede (Thundering Herd), Request Coalescing & Early Refresh",
+          "href": "#system-design-038",
+          "relation": "Next"
+        },
+        {
+          "label": "Bloom Filters & Probabilistic Data Structures (HyperLogLog, Count-Min Sketch)",
+          "href": "#system-design-064",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 38,
+      "id": "system-design-038",
+      "term": "Cache Stampede (Thundering Herd), Request Coalescing & Early Refresh",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A cache stampede (thundering herd) happens when a single extremely hot key expires or is evicted while thousands of concurrent requests arrive for it. Every request simultaneously sees a cache miss and races to the backing database to recompute the exact same expensive query, overwhelming DB CPU and connection pools in milliseconds. Request coalescing (singleflight), distributed mutex locks, and probabilistic early refresh collapse those thousands of redundant queries down to a single recomputation.",
+      "underTheHood": "In-process request coalescing (Go's x/sync/singleflight or a Node.js in-flight Promise map) deduplicates concurrent misses for the same key within each application server so only one goroutine/promise queries the DB while all other callers await its shared result. Across a fleet of 100 app servers, a distributed per-key lease/mutex in Redis (SET lock:key 1 NX PX 5000) ensures only one server recomputes globally while peers briefly wait or serve a stale copy (stale-while-revalidate). Probabilistic Early Expiration (XFetch algorithm) eliminates stampedes proactively without locks: each reader checks if current_time - delta * beta * ln(rand()) >= expiry_time, where delta is the last recomputation duration; as expiry nears, one lucky request refreshes the key asynchronously in the background before it ever expires for everyone else.",
+      "exampleLabel": "Architecture",
+      "example": "// Two-layer Stampede Protection: In-Process Singleflight + Stale-While-Revalidate\n// Collapses 5,000 concurrent misses on hot key \"homepage:trending\" -> 1 DB query\n\nasync function getWithStampedeGuard(key) {\n  const cached = await redis.get(key); // { value, softExpiry, hardExpiry }\n  if (cached && now() < cached.softExpiry) {\n    return cached.value;               // Fast path: fresh hit\n  }\n  if (cached && now() < cached.hardExpiry) {\n    // Soft-expired: return stale value immediately, trigger 1 async refresh\n    triggerBackgroundRefreshIfLockAcquired(key);\n    return cached.value;\n  }\n  // Hard miss: coalesce all concurrent callers in this process onto 1 promise\n  return singleflight(key, () => loadFromDbAndPopulateCache(key));\n}",
+      "productionUseCase": "News homepages, flash-sale inventory banners, and GraphQL persisted-query caches pair in-process singleflight with stale-while-revalidate soft TTLs. When a breaking-news homepage key reaches its 60-second soft TTL under 20,000 RPS, 19,999 requests keep receiving sub-millisecond cached responses while exactly one background worker refreshes PostgreSQL.",
+      "pitfalls": [
+        "Using a distributed Redis lock without a short lease TTL (PX) causes a permanent deadlock for that hot key if the lock-holding app server crashes mid-recomputation.",
+        "Passing a single caller's short request timeout context into a shared singleflight DB query causes the recomputation to cancel for all 500 waiting callers if the first user closes their browser tab.",
+        "Relying only on in-process singleflight across a 200-pod Kubernetes deployment still lets 200 simultaneous queries hit the database on expiry; hot global keys also need stale-while-revalidate or a distributed lease."
+      ],
+      "whenToUse": "Apply in-process singleflight to all read-heavy cache-aside loaders, and add stale-while-revalidate or probabilistic early refresh (XFetch) for globally hot keys whose recomputation takes >20 ms or hits a shared primary database.",
+      "whenNotToUse": "Do not serve stale-while-revalidate data for strict financial balances, inventory decrements, or security revocation checks where serving a seconds-old value violates correctness invariants.",
+      "relatedTerms": [
+        {
+          "label": "Cache Eviction Policies (LRU, LFU, W-TinyLFU & TTL Jitter)",
+          "href": "#system-design-037",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Request Coalescing & Stampede Suppression (x/sync/singleflight)",
+          "href": "golang.html#golang-085",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "In-Flight Request Coalescing (Single-Flight Promise Deduplication)",
+          "href": "nodejs-patterns.html#nodejs-patterns-059",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 39,
+      "id": "system-design-039",
+      "term": "Cache Avalanche & Cache Penetration (Negative Caching & Bloom Guards)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "While a cache stampede strikes a single hot key, Cache Avalanche and Cache Penetration are fleet-wide cache failure modes that bring down the underlying database. A Cache Avalanche occurs when a huge wave of keys expires simultaneously—or an entire Redis cluster restarts cold—dumping 100% of read traffic onto a database sized only for 5% cache misses. Cache Penetration occurs when requests repeatedly query keys that do not exist in either the cache or the database (often from bots scraping random IDs), bypassing the cache on every single request.",
+      "underTheHood": "Cache Avalanche is mitigated at three levels: (1) adding randomized TTL jitter (e.g., +/- 20%) so bulk-loaded keys expire gradually; (2) deploying Redis Sentinel/Cluster replication with persistence or multi-tier caching (tiny L1 in-process cache in front of L2 Redis) so a single node restart never drops the entire working set; and (3) enforcing circuit breakers and bounded DB concurrency pools so a cold cache sheds excess load instead of melting the database. Cache Penetration is stopped with two complementary guards: Negative Caching (storing a lightweight sentinel like __NULL__ with a short 30–60s TTL whenever the DB confirms a key does not exist) and a Bloom Filter placed in front of the cache/DB—a compact bit-array probabilistic structure that guarantees zero false negatives (if the Bloom filter says 'not present', the key definitely does not exist and is rejected in O(k) memory lookups without ever touching the database).",
+      "exampleLabel": "Architecture",
+      "example": "// Defense-in-Depth against Cache Penetration (Bloom Guard + Negative Cache)\n// Blocks bot traffic querying millions of nonexistent user/product IDs\n\nasync function getProduct(id) {\n  // 1. Fast format validation rejects malformed IDs at the edge\n  if (!isValidUUIDv7(id)) return null;\n\n  // 2. Bloom Filter check (0% false negatives; ~1% false positives)\n  if (!productBloomFilter.mightContain(id)) {\n    return null;                        // Guaranteed miss: 0 Redis & 0 DB calls\n  }\n\n  // 3. Cache check (handles __NULL__ sentinel for Bloom false positives)\n  const cached = await redis.get(`prod:${id}`);\n  if (cached === '__NULL__') return null;\n  if (cached) return JSON.parse(cached);\n\n  // 4. DB lookup + short negative cache TTL if absent\n  const row = await db.findProduct(id);\n  await redis.set(`prod:${id}`, row ? JSON.stringify(row) : '__NULL__', 'EX', row ? 600 + jitter() : 45);\n  return row;\n}",
+      "productionUseCase": "Public e-commerce storefronts and URL shorteners routinely face scraper bots enumerating sequential or random IDs at 50,000 RPS. Placing a RedisBloom or in-memory Bloom filter at the API tier plus 30-second negative caching absorbs 99%+ of nonexistent-key lookups in microseconds, keeping primary PostgreSQL CPU flat during scraping attacks.",
+      "pitfalls": [
+        "Using negative caching without a short TTL or without invalidating the __NULL__ sentinel when a newly created record claims that key causes newly registered users or products to return 404 until the negative cache expires.",
+        "Using a standard Bloom filter without a rebuild/rotation strategy or Counting/Cuckoo filter fails when items are frequently deleted, slowly degrading false-positive rates over time.",
+        "Pre-warming a cache with a batch job that sets an identical 24-hour TTL on 5 million keys schedules a guaranteed Cache Avalanche exactly 24 hours later to the second."
+      ],
+      "whenToUse": "Always apply TTL jitter and DB circuit breakers to prevent Cache Avalanche. Use short-TTL Negative Caching for all public-facing lookup endpoints, and add a Bloom Filter guard when datasets are large and exposed to random-key scraping or high miss ratios.",
+      "whenNotToUse": "Do not cache unbounded random nonexistent keys in Redis without a short TTL and maxmemory eviction policy—otherwise an attacker sending millions of unique random IDs will flood Redis RAM with __NULL__ entries and evict legitimate hot keys.",
+      "relatedTerms": [
+        {
+          "label": "Cache Stampede (Thundering Herd), Request Coalescing & Early Refresh",
+          "href": "#system-design-038",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Bloom Filters & Probabilistic Data Structures (HyperLogLog, Count-Min Sketch)",
+          "href": "#system-design-064",
+          "relation": "Related"
+        },
+        {
+          "label": "Circuit Breaker & Adaptive Concurrency Limiting",
+          "href": "#system-design-047",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 40,
+      "id": "system-design-040",
+      "term": "Specialized Stores: Full-Text Inverted Indexes, Time-Series & Vector DBs",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "General-purpose B-Tree databases excel at exact lookups and sorted ranges, but break down on three specialized workloads: fuzzy natural-language search, high-cardinality append-only metrics over time, and high-dimensional semantic similarity search. Specialized engines solve each with purpose-built storage structures: Inverted Indexes (Elasticsearch/OpenSearch) for tokenized full-text relevance, Time-Series DBs (Prometheus, ClickHouse, TimescaleDB) for compressed columnar time windows, and Vector DBs (pgvector, Qdrant, Milvus, Pinecone) for Approximate Nearest Neighbor (ANN) embedding search.",
+      "underTheHood": "Full-text engines analyze text (lowercasing, stemming, stop-word removal) into an Inverted Index mapping each term to a compressed posting list of document IDs and positions, scoring matches via BM25 term-frequency/inverse-document-frequency math. Time-Series databases (TSDBs) partition immutable append-only streams into time chunks and compress monotonic timestamps (delta-of-delta encoding) and floating-point metrics (XOR/Gorilla compression), achieving 10x–20x compression and fast vectorized range rollups. Vector databases index 768–3072-dimensional float embeddings using Approximate Nearest Neighbor (ANN) graphs like HNSW (Hierarchical Navigable Small World) or IVF-PQ (Inverted File + Product Quantization), trading a small recall drop (e.g., 98% recall instead of 100%) to search millions of vectors in single-digit milliseconds instead of an O(N*D) brute-force cosine scan.",
+      "exampleLabel": "SQL",
+      "example": "-- Hybrid Search in PostgreSQL (pgvector HNSW + Full-Text GIN Inverted Index)\n-- Avoids premature separate cluster ops until corpus exceeds ~10M vectors\nCREATE INDEX idx_docs_embedding_hnsw\n  ON documents USING hnsw (embedding vector_cosine_ops)\n  WITH (m = 16, ef_construction = 64);\n\nCREATE INDEX idx_docs_fts_gin\n  ON documents USING gin (to_tsvector('english', title || ' ' || body));\n\n-- Top-10 semantic nearest neighbors pre-filtered by tenant\nSELECT id, title, 1 - (embedding <=> $1::vector) AS cosine_similarity\nFROM documents\nWHERE tenant_id = $2\nORDER BY embedding <=> $1::vector\nLIMIT 10;",
+      "productionUseCase": "Modern RAG (Retrieval-Augmented Generation) and e-commerce search platforms combine an inverted index (BM25 for exact SKU/keyword matches) with a vector HNSW index (semantic embeddings for natural-language intent), merging both ranked lists via Reciprocal Rank Fusion (RRF), while infrastructure telemetry streams into Prometheus/ClickHouse for sub-second dashboard rollups.",
+      "pitfalls": [
+        "Using Elasticsearch or a standalone Vector DB as the primary system of record risks silent data loss during cluster splits or reindexing; treat specialized search/vector stores as derived read indexes fed via CDC or Outbox from a durable primary DB.",
+        "Applying selective metadata filters (WHERE tenant_id = 42) AFTER an HNSW top-K vector search returns fewer than K results (or zero results) if the top global neighbors belong to other tenants; use filtered ANN / iterative scan or per-tenant partitioning.",
+        "Exploding label cardinality in a Time-Series DB (e.g., putting user_id or request_id as a Prometheus metric label) creates millions of active time series and crashes the TSDB with OOM."
+      ],
+      "whenToUse": "Use dedicated inverted-index, TSDB, or vector engines when native RDBMS extensions (PostgreSQL pg_trgm/tsvector, TimescaleDB, pgvector) hit scale, latency, or feature limits—typically tens of millions of documents/vectors or millions of metric points per second.",
+      "whenNotToUse": "Do not stand up a separate Elasticsearch or Milvus cluster for a 100,000-row catalog or prototype RAG app when PostgreSQL full-text search and pgvector HNSW eliminate dual-write synchronization and cluster operations entirely.",
+      "relatedTerms": [
+        {
+          "label": "Relational (RDBMS) vs. Document, Wide-Column & Key-Value Databases",
+          "href": "#system-design-028",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Transactional Outbox Pattern & Change Data Capture (CDC)",
+          "href": "#system-design-051",
+          "relation": "Next"
+        },
+        {
+          "label": "Observability Pillars: Structured Logs, Cardinality-Safe Metrics & OpenTelemetry Tracing",
+          "href": "#system-design-055",
+          "relation": "Related"
+        }
+      ]
     }
   ]
 };
