@@ -782,6 +782,366 @@ window.GLOSSARY_TRACKS["system-design"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 21,
+      "id": "system-design-021",
+      "term": "Layer 4 (Transport) vs. Layer 7 (Application) Load Balancing",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A Layer 4 (L4) load balancer routes traffic using only transport-layer metadata (source/destination IP, TCP/UDP port, and protocol) without inspecting the payload inside the packets. A Layer 7 (L7) load balancer terminates the client connection, decrypts TLS, parses the application protocol (HTTP/1.1, HTTP/2, gRPC), and routes individual requests based on paths, headers, cookies, or hostnames. Think of L4 as a high-speed postal sorter reading only the street address on sealed envelopes, whereas L7 opens each letter to route by department, enforce auth, or rewrite headers.",
+      "underTheHood": "An L4 balancer (such as AWS NLB, IPVS, or Maglev) maintains a 5-tuple connection tracking table and forwards packets via NAT or Direct Server Return (DSR), where return traffic bypasses the load balancer entirely to double effective egress bandwidth. Because L4 never terminates TLS or parses HTTP framing, it sustains millions of packets per second per core with sub-millisecond jitter, but all multiplexed streams over a single HTTP/2 or gRPC TCP connection stay pinned to the one backend chosen at handshake time. An L7 reverse proxy (such as Envoy, NGINX, or HAProxy) maintains two independent TCP state machines—one downstream to the client and one upstream to pooled backends—allowing it to demultiplex HTTP/2 streams across different backend pods, inject X-Forwarded-For headers, retry idempotent 503s, and run circuit breakers at the cost of higher CPU and memory per connection.",
+      "exampleLabel": "Config",
+      "example": "# Dual-tier edge topology: L4 (NLB/Maglev) -> L7 (Envoy) -> Backend Pods\n# 1. L4 distributes raw TCP/TLS flows across stateless L7 Envoy fleet\n# 2. L7 terminates TLS, demultiplexes HTTP/2 & gRPC, routes by path\nstatic_resources:\n  listeners:\n    - name: https_ingress\n      address: { socket_address: { address: 0.0.0.0, port_value: 443 } }\n      filter_chains:\n        - filters:\n            - name: envoy.filters.network.http_connection_manager\n              typed_config:\n                route_config:\n                  virtual_hosts:\n                    - name: api_router\n                      domains: [\"api.example.com\"]\n                      routes:\n                        - match: { prefix: \"/v2/payments\" }   # L7 path routing\n                          route: { cluster: payments_grpc }   # HTTP/2 pool\n                        - match: { prefix: \"/v2/catalog\" }\n                          route: { cluster: catalog_http }",
+      "productionUseCase": "At scale, internet-facing architectures stack both layers: an Anycast BGP or L4 load balancer (Maglev, Katran, AWS NLB) absorbs volumetric traffic and distributes TCP flows across a horizontally scaled fleet of L7 Envoy proxies. The L7 tier then terminates TLS, validates JWTs, routes /api/v2/orders to the orders microservice, and balances individual gRPC RPCs evenly across Kubernetes pods that share long-lived HTTP/2 connections.",
+      "pitfalls": [
+        "Placing only an L4 load balancer in front of gRPC or HTTP/2 services causes severe backend skew: once a client opens a persistent TCP connection, every multiplexed RPC rides that single socket to one pod even when new pods autoscale in.",
+        "Terminating TLS at L7 without forwarding client IP via PROXY protocol or X-Forwarded-For hides the real caller from downstream rate limiters, causing every user to appear as the load balancer's internal IP.",
+        "Using L7 load balancing for non-HTTP binary protocols (databases, Redis, custom UDP game traffic) adds unnecessary buffering, breaks protocol framing, or forces opaque TCP proxy fallback with higher latency than native L4."
+      ],
+      "whenToUse": "Use L4 load balancing for ultra-high throughput, non-HTTP TCP/UDP protocols, TLS passthrough, or as the front door feeding a horizontally scaled L7 proxy tier. Use L7 load balancing whenever you need path/header routing, HTTP/2 or gRPC per-request balancing, canary traffic splitting, TLS termination, or application-aware retries.",
+      "whenNotToUse": "Do not use L4 alone for long-lived HTTP/2 or gRPC connections where per-RPC load distribution matters, because connection-level pinning creates hot backends. Do not force L7 inspection onto raw database replication streams, high-PPS UDP telemetry, or end-to-end encrypted passthrough workloads where L7 parsing provides zero value.",
+      "relatedTerms": [
+        {
+          "label": "Forward Proxy vs. Reverse Proxy",
+          "href": "#system-design-015",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Load Balancing Algorithms (Round Robin, Least Connections, Power-of-Two, EWMA)",
+          "href": "#system-design-022",
+          "relation": "Next"
+        },
+        {
+          "label": "HTTP/1.1 vs. HTTP/2 Multiplexing vs. HTTP/3 (QUIC)",
+          "href": "#system-design-012",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 22,
+      "id": "system-design-022",
+      "term": "Load Balancing Algorithms (Round Robin, Least Connections, Power-of-Two, EWMA)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Load balancing algorithms decide which healthy backend instance receives the next connection or request. Static algorithms like Round Robin assume every request costs the same and every server runs at identical speed, while dynamic algorithms like Least Connections, Power of Two Random Choices (P2C), and Peak EWMA adapt in real time to in-flight queue depth and observed backend latency. Choosing the right algorithm prevents a single slow or GC-paused node from dragging down fleet-wide p99 latency.",
+      "underTheHood": "Round Robin advances an atomic cursor modulo N, yielding O(1) dispatch with zero state synchronization across proxies, but it blindly sends equal traffic to a degraded node experiencing CPU throttling or a slow database query. Least Connections scans active in-flight counts to pick the least busy backend, yet in distributed fleets with dozens of independent L7 proxies, global Least Connections suffers from herd effects: every proxy simultaneously sees the same freshly-started pod at zero connections and floods it before metrics update. Power of Two Random Choices (P2C) solves herd behavior in O(1) time by sampling two random healthy endpoints and choosing the one with fewer active requests—mathematically reducing maximum load from O(log N / log log N) to O(log log N). Peak EWMA (Exponentially Weighted Moving Average) goes further by combining each node's decaying response-time estimate with its active request count, automatically steering traffic away from high-latency gray failures before health checks even fail.",
+      "exampleLabel": "Architecture",
+      "example": "// Power of Two Random Choices (P2C) + Peak EWMA selection in an L7 proxy\n// Avoids herd stampedes while reacting to slow/GC-paused backends in O(1)\n\nfunction pickBackend(healthyNodes) {\n  // 1. Sample two distinct candidates uniformly at random\n  const a = randomNode(healthyNodes);\n  const b = randomNodeExcluding(healthyNodes, a);\n\n  // 2. Score = decaying latency (EWMA ms) * (inFlight + 1)\n  //    Penalizes both deep queues and slow response times\n  const scoreA = a.ewmaLatencyMs * (a.inFlightRequests + 1);\n  const scoreB = b.ewmaLatencyMs * (b.inFlightRequests + 1);\n\n  // 3. Route to lower-cost candidate and increment in-flight counter\n  return scoreA <= scoreB ? a : b;\n}",
+      "productionUseCase": "Microservice meshes like Linkerd and Envoy use P2C with Peak EWMA as their default RPC load-balancing policy across heterogeneous cloud instances. When one pod in a 50-pod checkout fleet hits a major GC pause or lands on a noisy-neighbor EC2 host, EWMA detects the rising latency within milliseconds and shifts traffic to faster peers without waiting for a 10-second health-check timeout.",
+      "pitfalls": [
+        "Using pure Least Connections on a backend that fails fast with HTTP 500s creates a 'black hole' outage: the broken node finishes requests in 1 ms, keeps its active connection count near zero, and attracts 90%+ of all fleet traffic.",
+        "Deploying static Round Robin for workloads with wildly variable request costs (such as 5 ms cache hits mixed with 2-second PDF renders) stacks expensive requests onto unlucky nodes and spikes p99 tail latency.",
+        "Combining Least Connections with slow-start absence causes newly autoscaled pods with cold JIT caches and empty connection pools to receive an immediate traffic spike and OOM or time out during warm-up."
+      ],
+      "whenToUse": "Use P2C Least Request or Peak EWMA as the default for distributed L7 microservices and heterogeneous workloads with variable request durations. Use Weighted Round Robin when backends are uniform, request costs are tightly bounded, and minimal proxy state is desired.",
+      "whenNotToUse": "Do not use latency- or connection-based algorithms without pairing them with outlier detection (ejecting backends returning 5xx errors), or fast-failing nodes will become traffic black holes. Do not use stateless random/round-robin routing when requests require cache affinity to a specific shard; use consistent hashing instead.",
+      "relatedTerms": [
+        {
+          "label": "Layer 4 (Transport) vs. Layer 7 (Application) Load Balancing",
+          "href": "#system-design-021",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Consistent Hashing & Virtual Nodes (Ring Partitioning)",
+          "href": "#system-design-023",
+          "relation": "Next"
+        },
+        {
+          "label": "Tail Latency (p95, p99, p99.9) & Fan-Out Amplification",
+          "href": "#system-design-004",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 23,
+      "id": "system-design-023",
+      "term": "Consistent Hashing & Virtual Nodes (Ring Partitioning)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Standard modulo hashing (hash(key) % N) remaps almost every key whenever a server is added or removed because N changes, triggering catastrophic cache misses or massive data reshuffling. Consistent hashing maps both servers and keys onto the same circular hash space (0 to 2^32 - 1), assigning each key to the first server encountered moving clockwise around the ring. When a server joins or leaves, only K/N keys (one neighbor's slice) move instead of nearly all K keys.",
+      "underTheHood": "A naive hash ring with only one point per physical node suffers from severe variance: random hash placement leaves some nodes owning 3x more keyspace than others, and losing a node dumps 100% of its load onto a single clockwise neighbor, risking cascading overload. Virtual nodes (vnodes) fix both problems by placing V replicas (typically 100–256 hashed positions like 'node-A#0'..'node-A#199') per physical server around the ring, stored in a sorted array or balanced BST for O(log(N*V)) binary-search lookup. Higher-capacity hardware can be assigned proportionally more vnodes for weighted distribution, and when a physical node fails, its keyspace spreads evenly across dozens of surviving peers rather than overwhelming one successor. For ultra-high-throughput routers, Google's Maglev and Jump Consistent Hash achieve O(1) or O(ln N) lookup with even tighter balance and minimal memory.",
+      "exampleLabel": "Architecture",
+      "example": "// Consistent hash ring with 150 virtual nodes per physical server\n// Ring space: [0, 2^32 - 1] using MurmurHash3 / xxHash32\n\nRing Positions (sorted ascending):\n  0x04A1_9F02 -> cache-02#041\n  0x18F2_00C4 -> cache-01#112\n  0x2B90_4E11 -> cache-03#007   <-- key \"user:98412\" hashes to 0x2201_AA10\n  0x3D10_77B8 -> cache-02#099       binary search clockwise -> cache-03\n\n// Failure impact when cache-03 is removed:\n// - Only keys between 0x18F2_00C4 and 0x2B90_4E11 move to cache-02\n// - Other 149 vnodes of cache-03 scatter across cache-01, cache-02, ...\n// - ~99% of keys on a 100-node cluster remain unaffected (K/N remapped)",
+      "productionUseCase": "Distributed caches (Memcached clients via Ketama, Envoy's Ring Hash / Maglev load balancers) and Dynamo-style databases (Apache Cassandra, Riak, Amazon DynamoDB) rely on consistent hashing with virtual nodes to partition terabytes of keys across clusters. When autoscaling adds nodes during peak traffic or replaces a failed host, cache hit rates stay above 95% instead of collapsing to zero.",
+      "pitfalls": [
+        "Using too few virtual nodes (fewer than 50 per physical server) leaves wide statistical gaps on the hash ring, causing the hottest node to receive 2x–3x average traffic and hit OOM or CPU saturation prematurely.",
+        "Hashing a low-cardinality or skewed attribute (such as country code or a celebrity user ID) still concentrates traffic onto one ring position; consistent hashing balances keys evenly, not skewed traffic per key.",
+        "Using cryptographic hashes like SHA-256 on the hot request path wastes CPU compared to fast non-cryptographic hashes like xxHash, MurmurHash3, or SipHash (when hash-flooding DoS resistance is needed)."
+      ],
+      "whenToUse": "Use consistent hashing whenever stateful routing affinity matters—such as distributed in-memory caches, sharded key-value stores, sticky WebSocket/session clusters, or CDN edge-tier routing—where membership changes must minimize key movement.",
+      "whenNotToUse": "Do not use consistent hashing for purely stateless HTTP/RPC services that hold no local per-key state; P2C or EWMA load balancing handles hot keys and heterogeneous backend latency far better without pinning skewed traffic to a single server.",
+      "relatedTerms": [
+        {
+          "label": "Load Balancing Algorithms (Round Robin, Least Connections, Power-of-Two, EWMA)",
+          "href": "#system-design-022",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Database Sharding (Horizontal Partitioning & Shard Key Selection)",
+          "href": "#system-design-034",
+          "relation": "Related"
+        },
+        {
+          "label": "Hot Keys, Celebrity Partitions & Key Salting / Splitting",
+          "href": "#system-design-079",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 24,
+      "id": "system-design-024",
+      "term": "RESTful Resource Modeling, Idempotent Verbs & Status Semantics",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "REST models an API around nouns (resources like /orders/42) manipulated through a uniform set of HTTP verbs rather than arbitrary RPC action names. Two protocol properties—safety (does not mutate server state) and idempotency (repeating the identical request produces the same server state as executing it once)—govern whether proxies, browsers, and SDKs can safely cache or retry requests after a network timeout. Accurate HTTP status codes let every intermediary (CDNs, gateways, clients) distinguish transient server failures from permanent client errors without parsing response bodies.",
+      "underTheHood": "HTTP defines GET, HEAD, and OPTIONS as both safe and idempotent; PUT and DELETE as idempotent but not safe; and POST and PATCH as neither safe nor idempotent by default. Because TCP timeouts leave clients uncertain whether a server committed a mutation before the response dropped, PUT /orders/42 (full replacement) and DELETE /orders/42 can be retried automatically, whereas POST /payments requires an explicit Idempotency-Key header backed by server-side deduplication. Status codes carry strict semantic contracts: 201 Created returns a Location header, 202 Accepted signals asynchronous background processing, 409 Conflict indicates optimistic concurrency or state-machine violations, 422 Unprocessable Content flags domain validation errors, 429 Too Many Requests pairs with Retry-After, and 503 Service Unavailable signals temporary overload that clients should back off and retry.",
+      "exampleLabel": "HTTP",
+      "example": "# Create payment (non-idempotent POST made safely retryable via key)\nPOST /v1/payments HTTP/1.1\nHost: api.example.com\nIdempotency-Key: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\nContent-Type: application/json\n\n{\"order_id\": \"ord_8821\", \"amount_cents\": 4900, \"currency\": \"USD\"}\n\n# Response: 201 Created with canonical resource URI\nHTTP/1.1 201 Created\nLocation: /v1/payments/pay_01J9X4K\nETag: \"v1-8a9f2c\"\nContent-Type: application/json\n\n{\"id\": \"pay_01J9X4K\", \"status\": \"captured\", \"amount_cents\": 4900}",
+      "productionUseCase": "Payment processors like Stripe and GitHub's public API enforce strict REST resource semantics, ETags for conditional updates (If-Match), and Idempotency-Key headers on POST endpoints. This lets mobile clients on flaky cellular networks retry timed-out checkout requests automatically without double-charging customers or corrupting concurrent edits.",
+      "pitfalls": [
+        "Returning HTTP 200 OK with an error JSON payload ({error: 'Not Found'}) breaks CDN caching, poisons APM error-rate SLOs, and tricks load balancers into thinking a failing backend is healthy.",
+        "Performing state mutations inside GET endpoints (such as GET /orders/42/cancel) allows web crawlers, browser link prefetchers, and proxy retries to trigger unintended side effects.",
+        "Confusing 401 Unauthorized (missing or invalid authentication credentials) with 403 Forbidden (authenticated user lacks permission) breaks automated OAuth token-refresh interceptors in client SDKs."
+      ],
+      "whenToUse": "Use RESTful resource modeling with standard HTTP verbs, conditional headers (ETag/If-Match), and accurate status codes for public APIs, web/mobile backends, and CRUD-centric domain services that benefit from HTTP caching and universal tooling.",
+      "whenNotToUse": "Do not contort complex multi-step workflows, bidirectional streaming, or high-frequency internal microservice RPCs into awkward pseudo-REST nouns when gRPC (Protobuf) or an explicit RPC/action endpoint is clearer and more efficient.",
+      "relatedTerms": [
+        {
+          "label": "REST vs. GraphQL vs. gRPC Protocol Trade-offs",
+          "href": "#system-design-013",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "API Pagination (Cursor/Keyset vs. Offset/Limit) & Filtering",
+          "href": "#system-design-025",
+          "relation": "Next"
+        },
+        {
+          "label": "End-to-End Idempotency & Idempotency Key Storage",
+          "href": "#system-design-043",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 25,
+      "id": "system-design-025",
+      "term": "API Pagination (Cursor/Keyset vs. Offset/Limit) & Filtering",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Returning unbounded collections from an API causes memory spikes, slow serialization, and database timeouts, so endpoints slice results into pages. Offset/limit pagination skips a fixed row count (OFFSET 10000 LIMIT 50), which is simple to build but degrades linearly with page depth and drifts when rows are inserted or deleted between requests. Cursor (keyset) pagination bookmarks the exact sort key of the last returned row (WHERE created_at, id < last_cursor), giving O(log N) seek performance and stable results even under heavy concurrent writes.",
+      "underTheHood": "When PostgreSQL or MySQL executes OFFSET 100000 LIMIT 50, the engine must still locate, fetch, and discard 100,000 index or heap rows before returning 50—turning deep pagination into an O(N) CPU and I/O scan that scales linearly with table size. Worse, if a new record is inserted at the top of a descending feed while a user moves from page 1 to page 2, every row shifts down by one and the user sees a duplicate item (or misses an item on deletion). Keyset pagination encodes the last item's deterministic tie-breaking tuple—typically (created_at, id) serialized as an opaque base64 cursor—into a composite index seek: WHERE (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT 51 (fetching limit + 1 to compute has_more without a separate COUNT(*) query).",
+      "exampleLabel": "SQL",
+      "example": "-- Composite index supporting descending keyset pagination + tenant filter\nCREATE INDEX idx_events_tenant_created_id\n  ON events (tenant_id, created_at DESC, id DESC);\n\n-- Fetch page N+1 using opaque cursor decoded to (last_created_at, last_id)\n-- Fetches LIMIT + 1 (51 rows) to detect has_next_page without COUNT(*)\nSELECT id, tenant_id, payload, created_at\nFROM events\nWHERE tenant_id = $1\n  AND (created_at, id) < ($2, $3)   -- Row-value comparison uses B-Tree seek\nORDER BY created_at DESC, id DESC\nLIMIT 51;",
+      "productionUseCase": "Social timelines, Stripe's list endpoints, Slack message histories, and audit-log APIs exclusively use opaque cursor pagination. Even when a tenant has 50 million audit events, fetching page 10,000 executes in under 2 milliseconds via a single B-Tree range seek rather than scanning millions of discarded rows.",
+      "pitfalls": [
+        "Paginating on a non-unique column like created_at alone silently drops or duplicates rows whenever multiple records share the exact same timestamp; always include a unique tie-breaker column like id or UUIDv7.",
+        "Running SELECT COUNT(*) on every paginated request to return total_count forces full index scans on large filtered tables and often costs 100x more than fetching the page itself.",
+        "Exposing raw SQL column names or unvalidated filter expressions in cursor tokens leaks internal schema details and opens SQL injection or parameter-tampering vectors; always sign or strictly validate opaque cursors."
+      ],
+      "whenToUse": "Use cursor/keyset pagination for infinite feeds, large datasets (>10k rows), real-time tables with concurrent inserts/deletes, and public APIs where predictable O(log N) latency is required. Use offset/limit only for small, bounded admin tables where jumping directly to arbitrary page numbers (e.g., Page 7) is a strict UX requirement.",
+      "whenNotToUse": "Do not use cursor pagination if the product strictly requires arbitrary random page jumps ('Go to page 42 of 100') over a small, slowly changing catalog, because keyset cursors only traverse sequentially forward or backward from a known boundary.",
+      "relatedTerms": [
+        {
+          "label": "RESTful Resource Modeling, Idempotent Verbs & Status Semantics",
+          "href": "#system-design-024",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Database Indexing (Clustered, Secondary, Composite & Covering Indexes)",
+          "href": "#system-design-030",
+          "relation": "Related"
+        },
+        {
+          "label": "Iterator & Async Generator Pagination Pattern",
+          "href": "nodejs-patterns.html#nodejs-patterns-046",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 26,
+      "id": "system-design-026",
+      "term": "API Versioning & Backward/Forward Schema Compatibility",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Distributed clients—especially mobile apps, third-party integrations, and asynchronous consumers—never upgrade simultaneously with your backend servers. API versioning and schema compatibility let servers evolve continuously without breaking older clients (backward compatibility) and let old servers or consumers safely ignore new fields from newer producers (forward compatibility). Treating every schema change as an additive evolution rather than a destructive overwrite eliminates coordinated big-bang deployments.",
+      "underTheHood": "API versioning typically uses URI paths (/v1/orders, easiest to cache and route at L7 gateways), custom/media-type headers (Accept: application/vnd.api.v2+json, cleaner URIs but harder to test and cache without Vary headers), or date-pinned versions (Stripe-Version: 2025-01-27, where a request-transformation middleware layer adapts the latest core representation backward for older pinned accounts). At the schema level, backward-compatible changes include adding optional response fields, adding optional request parameters with defaults, and widening accepted enum values; breaking changes include renaming or removing fields, changing a field's wire type (int to string), or making an optional input required. For breaking transitions, teams use the Expand-and-Contract pattern: add the new field alongside the old, dual-write/dual-read during migration, emit Deprecation and Sunset HTTP headers (RFC 8594), and remove the old field only after telemetry confirms zero active callers.",
+      "exampleLabel": "HTTP",
+      "example": "# Expand-and-Contract response serving v1 clients safely during migration\nHTTP/1.1 200 OK\nContent-Type: application/json\nDeprecation: @1767225600\nSunset: Wed, 01 Jul 2026 00:00:00 GMT\nLink: <https://api.example.com/docs/migrations/v2>; rel=\"sunset\"\n\n{\n  \"id\": \"ord_9912\",\n  \"amount\": 4900,                              // Legacy integer cents (deprecated)\n  \"total\": { \"value\": \"49.00\", \"currency\": \"USD\" } // New structured money object\n}",
+      "productionUseCase": "Stripe maintains years of backward compatibility without running dozens of separate server deployments by executing all business logic against the latest internal schema and applying ordered, per-version response transformers at the API gateway edge. Internal gRPC and Kafka pipelines enforce compatibility automatically in CI using Buf or Confluent Schema Registry checks that reject breaking Protobuf/Avro changes before merge.",
+      "pitfalls": [
+        "Reusing an old Protobuf field tag number or changing a JSON field's data type (e.g., string ID to integer ID) silently corrupts deserialization in already-deployed mobile apps and crashes deserializers.",
+        "Forking the entire codebase into /v1 and /v2 controllers creates duplicated business logic where bug fixes and security patches drift out of sync across versions.",
+        "Removing a deprecated field based on calendar dates without instrumenting per-client version telemetry causes surprise outages for long-tail enterprise integrations."
+      ],
+      "whenToUse": "Use additive, backward-compatible schema evolution as the default for all REST, GraphQL, and gRPC APIs, reserving major version bumps (/v2) or date-based version headers for fundamental domain model redesigns that cannot be expressed additively.",
+      "whenNotToUse": "Do not bump the major API version for minor additive fields or internal refactors—excessive version proliferation multiplies testing matrices, documentation burden, and long-term maintenance cost.",
+      "relatedTerms": [
+        {
+          "label": "RESTful Resource Modeling, Idempotent Verbs & Status Semantics",
+          "href": "#system-design-024",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Data Serialization Formats (JSON vs. Protobuf vs. Avro)",
+          "href": "#system-design-019",
+          "relation": "Related"
+        },
+        {
+          "label": "Zero-Downtime Deployments (Rolling, Blue/Green, Canary & Feature Flags)",
+          "href": "#system-design-060",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 27,
+      "id": "system-design-027",
+      "term": "Rate Limiting Algorithms (Token Bucket, Leaky Bucket, Fixed & Sliding Window)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Rate limiting protects backend services, databases, and upstream quotas from abusive clients, runaway retry loops, and traffic spikes by capping requests per identity (API key, IP, tenant) over time. Different algorithms trade off memory footprint, burst tolerance, and boundary accuracy: Token Bucket allows controlled short bursts, Leaky Bucket smooths traffic into a constant trickle, Fixed Window counts per clock bucket cheaply, and Sliding Window eliminates boundary doubling spikes.",
+      "underTheHood": "A Token Bucket holds up to B tokens refilling at rate R tokens/sec; each request consumes a token and is rejected (HTTP 429) when empty, permitting bursts up to B while enforcing average rate R using only two numbers (tokens, last_refill_ts) per key. A Leaky Bucket queues incoming requests and drains them at a fixed rate R (or tracks a virtual queue via Generic Cell Rate Algorithm, GCRA), strictly smoothing downstream bursts at the cost of queueing latency. Fixed Window counters (INCR key + EXPIRE) use O(1) memory but allow 2x the limit across a window boundary (e.g., 100 requests at 00:59 and 100 at 01:00). Sliding Window Log stores every request timestamp in a Redis Sorted Set (exact but O(N) memory), whereas Sliding Window Counter approximates the rolling window in O(1) memory by weighting the previous window's count by the remaining overlap percentage. In distributed fleets, rate-limit checks execute inside an atomic Redis Lua script to eliminate read-modify-write race conditions across API gateways.",
+      "exampleLabel": "Config",
+      "example": "-- Atomic Redis Lua Token Bucket (eliminates multi-gateway race conditions)\n-- KEYS[1] = rate-limit key, ARGV = [capacity, refill_per_sec, now_ms, cost]\nlocal cap, rate, now, cost = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])\nlocal data = redis.call('HMGET', KEYS[1], 'tokens', 'ts')\nlocal tokens = tonumber(data[1]) or cap\nlocal last_ts = tonumber(data[2]) or now\n\n-- Refill tokens proportionally to elapsed time, capped at burst capacity\nlocal elapsed = math.max(0, now - last_ts) / 1000.0\ntokens = math.min(cap, tokens + elapsed * rate)\n\nif tokens < cost then\n  return {0, math.floor(tokens)}          -- Reject: return HTTP 429 + Retry-After\nend\ntokens = tokens - cost\nredis.call('HMSET', KEYS[1], 'tokens', tokens, 'ts', now)\nredis.call('PEXPIRE', KEYS[1], math.ceil((cap / rate) * 2000))\nreturn {1, math.floor(tokens)}            -- Allowed",
+      "productionUseCase": "API gateways like Cloudflare, Envoy, and Kong enforce tiered tenant quotas (e.g., 1,000 req/min with a 100-request burst) using Token Bucket or GCRA backed by Redis clusters, returning standard RateLimit-Remaining and Retry-After headers so well-behaved SDKs pause cleanly instead of hammering the gateway.",
+      "pitfalls": [
+        "Implementing rate limiting with separate Redis GET and SET commands from application nodes creates a TOCTOU race condition where concurrent requests read the same count and bypass the limit under burst load.",
+        "Rate limiting solely by client IP blocks entire corporate offices or mobile carriers behind shared NAT gateways; key limits by authenticated tenant/API key first and use IP limits only for unauthenticated edges.",
+        "Failing closed when the centralized Redis rate-limiter experiences a brief network blip turns a non-critical protection layer into a total site outage; decide explicitly per endpoint whether to fail open (with local in-memory fallback) or fail closed (for login/OTP brute-force protection)."
+      ],
+      "whenToUse": "Use Token Bucket or GCRA when legitimate clients need controlled burst allowance with O(1) state per key. Use Sliding Window Counter for quota billing or strict per-minute API limits where boundary doubling is unacceptable.",
+      "whenNotToUse": "Do not rely on static per-client rate limits alone to protect overloaded backends from aggregate fleet traffic—when 10,000 legitimate tenants spike simultaneously, pair per-tenant rate limiting with server-side adaptive concurrency limiting and load shedding.",
+      "relatedTerms": [
+        {
+          "label": "API Gateway (Routing, Auth Offload & Protocol Translation)",
+          "href": "#system-design-016",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Token-Bucket Rate Limiting (x/time/rate)",
+          "href": "golang.html#golang-084",
+          "relation": "Cross-Track"
+        },
+        {
+          "label": "Rate Limiting in Node.js (Token Bucket & Redis Sliding Window Lua)",
+          "href": "nodejs-patterns.html#nodejs-patterns-091",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 28,
+      "id": "system-design-028",
+      "term": "Relational (RDBMS) vs. Document, Wide-Column & Key-Value Databases",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Database families differ primarily in how they structure data on disk, what access patterns they optimize, and what consistency guarantees they enforce. Relational databases (PostgreSQL, MySQL) store normalized tables with strict schemas, ACID transactions, and flexible ad-hoc JOINs. NoSQL stores trade relational joins and sometimes strong multi-record consistency for specialized access patterns: Key-Value (Redis, DynamoDB) for O(1) lookups, Document (MongoDB) for nested aggregate JSON trees, and Wide-Column (Cassandra, ScyllaDB, Bigtable) for massive write-heavy time-ordered partitions.",
+      "underTheHood": "RDBMS engines typically use B-Tree indexes over fixed-size heap pages with an optimizer that dynamically chooses join algorithms (Nested Loop, Hash Join, Merge Join) at query time, making them versatile when future query patterns are unknown. Document stores co-locate an entire aggregate (e.g., an order with its line items) in a single BSON/JSON blob on disk so reading the aggregate takes one disk seek instead of joining four tables, though cross-document joins and schema drift become expensive. Wide-Column stores partition rows by a partition key across a consistent-hash ring and sort columns on disk via append-only LSM-Trees and SSTables, sustaining hundreds of thousands of writes per second per node—but every query MUST specify the partition key and match the pre-designed clustering order. Key-Value stores treat values as opaque blobs indexed solely by primary key, achieving predictable single-digit millisecond p99 latency at petabyte scale.",
+      "exampleLabel": "Architecture",
+      "example": "# Access-Pattern Driven Database Selection Matrix\n# Match workload shape -> storage engine & query model\n\nWorkload Requirement                 | Primary Choice     | Why It Wins\n-------------------------------------|--------------------|-----------------------------------------\nFinancial ledger, multi-row ACID,    | PostgreSQL / MySQL | Strict foreign keys, MVCC, ad-hoc JOINs\ncomplex reporting & unknown queries  | (RDBMS)            | and JSONB hybrid flexibility\n\nSelf-contained catalog items, CMS,   | MongoDB /          | Single-seek nested aggregate reads,\nevolving per-category attributes     | Document DB        | horizontal sharding on aggregate ID\n\nIoT telemetry, chat history,         | Cassandra /        | Append-only LSM writes, linear scale-out,\n500k+ writes/sec by (partition, ts)  | ScyllaDB / Bigtable| tunable quorum durability (W+R>N)\n\nSession state, feature flags,        | Redis / DynamoDB   | O(1) primary-key lookups, sub-5ms p99\nshopping carts by opaque key         | (Key-Value)        | latency, TTL expiration built in",
+      "productionUseCase": "An e-commerce platform typically runs a polyglot persistence stack with PostgreSQL as the system of record for orders, payments, and inventory (requiring strict ACID invariants), Redis for sub-millisecond session and rate-limit state, and DynamoDB or Cassandra for append-heavy clickstream and order-tracking history.",
+      "pitfalls": [
+        "Choosing MongoDB or Cassandra for highly relational many-to-many data forces application-layer joins (N+1 network round-trips) and creates orphaned or inconsistent references under concurrent updates.",
+        "Using a wide-column store without designing tables strictly around known query patterns leads to ALLOW FILTERING full-cluster scans that time out once tables grow past a few gigabytes.",
+        "Assuming RDBMS cannot scale horizontally or handle semi-structured data ignores modern PostgreSQL JSONB indexing, read replicas, partitioning, and distributed SQL, leading to premature NoSQL adoption."
+      ],
+      "whenToUse": "Default to a relational database (PostgreSQL/MySQL) whenever data has relationships, requires multi-row ACID transactions, or has evolving query patterns. Choose Key-Value, Document, or Wide-Column stores when you have proven, narrow, high-throughput access patterns (e.g., >50k writes/sec or petabyte key-value scale) that outgrow single-primary RDBMS economics.",
+      "whenNotToUse": "Do not adopt a NoSQL database just to avoid writing schema migrations—schema-less storage merely moves schema validation from write time to messy defensive code at read time across every consuming service.",
+      "relatedTerms": [
+        {
+          "label": "ACID Transactions & Durability Guarantees",
+          "href": "#system-design-029",
+          "relation": "Next"
+        },
+        {
+          "label": "B-Tree vs. LSM-Tree + SSTable Storage Engine Internals",
+          "href": "#system-design-062",
+          "relation": "Related"
+        },
+        {
+          "label": "Specialized Stores: Full-Text Inverted Indexes, Time-Series & Vector DBs",
+          "href": "#system-design-040",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 29,
+      "id": "system-design-029",
+      "term": "ACID Transactions & Durability Guarantees",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "ACID (Atomicity, Consistency, Isolation, Durability) is the contract that lets engineers treat a multi-step database change—like debiting one account and crediting another—as an indivisible, crash-safe unit. Atomicity guarantees all-or-nothing execution on failure; Consistency guarantees every committed state satisfies declared constraints (foreign keys, unique indexes, check constraints); Isolation prevents concurrent transactions from corrupting each other's view; and Durability ensures that once COMMIT returns OK, the data survives power loss or process crashes.",
+      "underTheHood": "Database engines implement Atomicity and Durability via a Write-Ahead Log (WAL): before any dirty data page is modified in the buffer pool or flushed to random disk blocks, the engine appends a sequential redo/undo log record and calls fsync() to force it onto non-volatile storage before acknowledging COMMIT. If the server crashes mid-transaction, crash recovery replays committed WAL entries (redo) and rolls back uncommitted changes (undo). Isolation is implemented via Multi-Version Concurrency Control (MVCC) snapshots and row-level locks, though 'I' in ACID is a tunable spectrum—PostgreSQL's default Read Committed still permits non-repeatable reads and write skew unless escalated to Repeatable Read, Serializable, or explicit SELECT FOR UPDATE locking.",
+      "exampleLabel": "SQL",
+      "example": "-- Atomic double-entry ledger transfer with row-level lock & invariant check\nBEGIN;\n\n-- Lock source account row to prevent concurrent double-spend race\nSELECT balance_cents FROM accounts WHERE id = $1 FOR UPDATE;\n\n-- Debit sender (CHECK constraint: balance_cents >= 0 enforces Consistency)\nUPDATE accounts SET balance_cents = balance_cents - $3 WHERE id = $1;\n\n-- Credit receiver in the same atomic transaction\nUPDATE accounts SET balance_cents = balance_cents + $3 WHERE id = $2;\n\n-- Record immutable audit trail\nINSERT INTO ledger_entries (from_id, to_id, amount_cents) VALUES ($1, $2, $3);\n\nCOMMIT; -- fsyncs WAL to disk; either all 3 writes survive crash or none do",
+      "productionUseCase": "Payment ledgers, inventory reservations, and seat-booking systems depend on ACID transactions to uphold strict financial invariants (no negative balances, no double-booked seats, no half-written transfers) even when application servers crash mid-request or hundreds of users target the same row simultaneously.",
+      "pitfalls": [
+        "Assuming 'BEGIN ... COMMIT' automatically prevents race conditions ignores that default Read Committed isolation allows lost updates and write skew unless you use atomic SQL expressions, SELECT FOR UPDATE, or Serializable isolation.",
+        "Holding an open database transaction across external HTTP calls or message-broker publishes pins row locks and database connections for seconds, triggering lock-wait queues and connection-pool exhaustion.",
+        "Turning off synchronous_commit or fsync to chase benchmark throughput breaks Durability: the database acknowledges COMMIT to callers, then silently loses the last several hundred milliseconds of committed orders on a host crash."
+      ],
+      "whenToUse": "Use ACID transactions whenever multiple rows or tables must transition together to preserve business invariants, financial accuracy, or referential integrity.",
+      "whenNotToUse": "Do not wrap high-volume append-only telemetry, clickstreams, or long-running cross-microservice workflows in multi-second ACID locks or distributed 2PC transactions; use asynchronous append logs or the Saga pattern instead.",
+      "relatedTerms": [
+        {
+          "label": "Write-Ahead Log (WAL) & Crash Recovery Mechanics",
+          "href": "#system-design-061",
+          "relation": "Next"
+        },
+        {
+          "label": "SQL Isolation Levels (Read Uncommitted, Read Committed, Repeatable Read, Serializable)",
+          "href": "#system-design-066",
+          "relation": "Next"
+        },
+        {
+          "label": "database/sql Connection Pooling & Transaction Lifecycle",
+          "href": "golang.html#golang-051",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 30,
+      "id": "system-design-030",
+      "term": "Database Indexing (Clustered, Secondary, Composite & Covering Indexes)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A database index is an auxiliary sorted data structure—almost always a B+Tree—that lets the query engine locate matching rows in O(log N) page reads instead of scanning an entire table sequentially in O(N). Every index accelerates reads at the expense of extra disk space and write amplification, because every INSERT, UPDATE, and DELETE must maintain both the table and all affected indexes. Mastering clustered, secondary, composite, and covering indexes is the highest-leverage skill in backend performance tuning.",
+      "underTheHood": "In a Clustered Index (InnoDB's primary key), the table's actual row data lives directly inside the leaf pages of the B+Tree, so primary-key range scans read contiguous disk pages; Secondary Indexes in InnoDB store the indexed columns plus the primary key, requiring a second B+Tree lookup into the clustered index to fetch other columns (whereas PostgreSQL stores rows in an unordered heap and every index—including primary—points to a physical ctid). A Composite Index on (A, B, C) sorts lexically by A, then B, then C: it satisfies predicates on (A), (A, B), and (A, B, C) via the Leftmost Prefix Rule, and supports equality filters before a single range filter (e.g., WHERE tenant_id = ? AND status = ? AND created_at > ?). A Covering Index (using INCLUDE in PostgreSQL or adding trailing columns) contains every column referenced by SELECT and WHERE, enabling an Index-Only Scan that skips random heap fetches altogether.",
+      "exampleLabel": "SQL",
+      "example": "-- Composite + Covering Index (PostgreSQL INCLUDE syntax)\n-- Equality columns first (tenant_id, status), range/sort column last (created_at)\n-- INCLUDE (total_cents) enables Index-Only Scan without touching heap pages\nCREATE INDEX CONCURRENTLY idx_orders_tenant_status_created\n  ON orders (tenant_id, status, created_at DESC)\n  INCLUDE (total_cents)\n  WHERE archived = false;  -- Partial index shrinks B-Tree size by ~80%\n\n-- Query satisfied completely by Index-Only Scan (0 heap fetches):\nSELECT created_at, total_cents\nFROM orders\nWHERE tenant_id = 42 AND status = 'paid' AND archived = false\nORDER BY created_at DESC\nLIMIT 20;",
+      "productionUseCase": "Multi-tenant SaaS dashboards place tenant_id first in composite indexes, add partial predicates (WHERE deleted_at IS NULL) to keep hot B-Trees resident in RAM, and use INCLUDE covering columns on high-QPS list endpoints to cut random disk IOPS by 90% and drop p99 query latency from 120 ms to under 2 ms.",
+      "pitfalls": [
+        "Placing a range column (created_at > ?) before an equality column (status = 'paid') in a composite index prevents the engine from using the second column for B-Tree seeks, forcing it to scan and filter every row in the date range.",
+        "Running CREATE INDEX without CONCURRENTLY (in PostgreSQL) acquires a SHARE lock that blocks all writes to the table for the entire index build, causing immediate production timeouts.",
+        "Over-indexing write-heavy tables with 10+ redundant indexes bloats buffer-pool RAM, slows down every INSERT/UPDATE, and disables PostgreSQL HOT (Heap-Only Tuple) updates."
+      ],
+      "whenToUse": "Create targeted composite, partial, and covering indexes for high-frequency WHERE, JOIN, and ORDER BY paths verified via EXPLAIN ANALYZE, always placing equality columns ahead of range/sort columns.",
+      "whenNotToUse": "Do not index low-cardinality boolean columns on their own (e.g., is_active = true matching 95% of rows), tiny tables (<1,000 rows), or write-once archive tables that are only read via offline batch scans.",
+      "relatedTerms": [
+        {
+          "label": "Query Execution Plans (EXPLAIN ANALYZE), Index Selectivity & Full Scans",
+          "href": "#system-design-031",
+          "relation": "Next"
+        },
+        {
+          "label": "B-Tree vs. LSM-Tree + SSTable Storage Engine Internals",
+          "href": "#system-design-062",
+          "relation": "Related"
+        },
+        {
+          "label": "API Pagination (Cursor/Keyset vs. Offset/Limit) & Filtering",
+          "href": "#system-design-025",
+          "relation": "Related"
+        }
+      ]
     }
   ]
 };
