@@ -3302,6 +3302,366 @@ window.GLOSSARY_TRACKS["system-design"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 91,
+      "id": "system-design-091",
+      "term": "Gossip Protocols & Decentralized Failure Detection (SWIM)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "In clusters with hundreds or thousands of nodes, all-to-all heartbeating creates O(N^2) network traffic that collapses the network, while a central coordinator becomes a scalability bottleneck. Gossip (epidemic) protocols spread membership changes and metadata the way a rumor spreads through a crowd: every few hundred milliseconds, each node picks a few random peers and exchanges state, achieving O(log N) convergence time with constant per-node bandwidth regardless of cluster size.",
+      "underTheHood": "The SWIM (Scalable Weakly-consistent Infection-style Process Group Membership) protocol separates failure detection from membership dissemination. Every protocol period T, Node A picks one random peer B and sends a direct UDP `ping`. If B fails to reply with `ack` within a short timeout, A does not immediately declare B dead (which would cause false positives under asymmetric network glitches); instead, A selects `k` random peers (e.g., k=3) and sends `ping-req(B)` asking them to probe B indirectly. If all indirect probes also fail, A marks B as `Suspect` (not `Dead`) and piggybacks that suspicion onto subsequent ping/ack packets. B has a suspicion timeout window to refute the rumor by broadcasting an `Alive` message with an incremented incarnation number; if it fails to refute in time, the cluster marks B `Dead`. Lifeguard (HashiCorp Memberlist's enhancement to SWIM) adds Local Health Awareness so a CPU-starved node slows down its own probes instead of falsely accusing healthy peers.",
+      "exampleLabel": "Architecture",
+      "example": "// SWIM Failure Detection Cycle (Period T = 1s, Indirect Fanout k = 3)\n\n1. Node A picks random peer B -> sends direct UDP ping(seq=42)\n2. [Timeout 500ms expires — no ACK from B]\n3. Indirect Probe: A picks k=3 random peers {C, D, E} -> sends ping-req(target=B)\n4. C, D, E each send ping(target=B):\n   - Case 1 (Asymmetric link A-x-B): C gets ACK from B -> forwards ACK to A -> B stays ALIVE\n   - Case 2 (All k probes timeout): A marks B = SUSPECT(incarnation=7)\n5. Dissemination: A piggybacks \"SUSPECT(B, inc=7)\" on next O(log N) gossip pings\n6. Refutation Window (e.g., 5s):\n   - If B hears it is SUSPECT -> B broadcasts \"ALIVE(B, inc=8)\" to override\n   - If timer expires without refutation -> Cluster transitions B to DEAD",
+      "productionUseCase": "HashiCorp Consul and Serf (built on the Go `memberlist` library) use SWIM+Lifeguard to maintain cluster membership across tens of thousands of nodes in seconds. Apache Cassandra uses a gossip protocol paired with a Phi Accrual Failure Detector (computing a continuous suspicion score rather than a binary threshold) to propagate ring topology, schema versions, and node liveness without any master node.",
+      "pitfalls": [
+        "Expecting strong consistency from gossip membership: Gossip is eventually consistent; during a partition, two halves of a cluster will have diverging membership views, so gossip must never be used directly for leader election or fencing without a consensus layer.",
+        "False-positive node evictions caused by local CPU starvation or GC pauses: Without Lifeguard-style self-health feedback, a single slow node whose event loop delays incoming UDP ACKs will suspect and declare dozens of healthy peers dead.",
+        "Piggyback MTU fragmentation: Stuffing too many state updates into UDP gossip packets causes IP fragmentation and silent packet drops across cloud VPCs; production implementations cap gossip packet payloads below ~1,400 bytes and prioritize recent state changes."
+      ],
+      "whenToUse": "Use SWIM/gossip protocols for large-scale (100-10,000+ node) decentralized peer discovery, failure detection, and low-priority metadata dissemination where eventual convergence and constant O(1) per-node network overhead are required.",
+      "whenNotToUse": "Do not use gossip for small clusters (<10 nodes) where Raft/etcd provides strict consistency cheaply, or for state transitions requiring linearizable agreement like shard ownership handoffs.",
+      "relatedTerms": [
+        {
+          "label": "Anti-Entropy Background Sync & Merkle Trees",
+          "href": "#system-design-074",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Service Discovery & Service Mesh (Sidecar Proxies vs. Proxyless)",
+          "href": "#system-design-059",
+          "relation": "Related"
+        },
+        {
+          "label": "Cluster Service Discovery, Virtual IPs & Ingress Reverse-Proxy Routing",
+          "href": "docker.html#docker-093",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 92,
+      "id": "system-design-092",
+      "term": "Cell-Based Architecture & Fault-Domain Blast Radius Containment",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "As a monolithic or microservice fleet grows into a single massive shared deployment, a single bad config push, poison-pill request, or database bug can take down 100% of customers simultaneously. Cell-based architecture solves this by stamping out multiple independent, completely self-contained instances of the entire stack—each with its own compute, cache, queue, and database—called Cells. A thin, ultra-simple stateless Cell Router at the edge hashes a partition key (such as tenant ID) to route traffic to its assigned cell, mathematically capping the blast radius of any cell-level outage to 1/N of total capacity.",
+      "underTheHood": "Each cell is sized to a fixed maximum capacity (a 'max cell size') and is never scaled vertically or horizontally beyond that ceiling; instead, organic growth is absorbed by provisioning additional identical cells via automated infrastructure-as-code. Strict share-nothing isolation is enforced: cells do not make cross-cell synchronous RPCs, do not share databases or Redis clusters, and receive software/configuration deployments in staggered waves (e.g., Canary Cell -> 1% -> 10% -> 50% -> 100%). The thin Cell Router layer must have near-zero business logic and minimal change velocity (often implemented in Envoy, Cloudflare Workers, or AWS Route 53/ALB) so it does not become a new global single point of failure. Cross-cell operations—such as moving a growing tenant to a new cell or aggregating global billing—are handled asynchronously via an out-of-band control plane.",
+      "exampleLabel": "Architecture",
+      "example": "// Cell-Based Architecture (N = 10 Cells -> Max Blast Radius = 10%)\n// Global Edge: Thin Stateless Cell Router (maps tenant_id -> cell_id)\n\n                     [ Thin Stateless Cell Router ]\n                     (Static Lookup / Consistent Hash)\n                    /                |                \\\n      +------------------+  +------------------+  +------------------+\n      |     CELL 01      |  |     CELL 02      |  |     CELL 10      |\n      | (Tenants A..C)   |  | (Tenants D..F)   |  | (Tenants X..Z)   |\n      | [App] -> [Cache] |  | [App] -> [Cache] |  | [App] -> [Cache] |\n      |    \\-> [DB + MQ] |  |    \\-> [DB + MQ] |  |    \\-> [DB + MQ] |\n      +------------------+  +------------------+  +------------------+\n// Rules:\n// 1. ZERO synchronous cross-cell calls (no shared DB, no shared Redis)\n// 2. Deploy Wave 1 -> Cell 01 only; halt rollout if SLO burns\n// 3. Growth = add Cell 11 rather than scaling Cell 01 past tested limits",
+      "productionUseCase": "AWS runs core control planes (including EC2, Route 53, and S3 metadata) in cellular architectures so a bad deployment or poison-pill API call cannot cascade across an entire region. Slack migrated its real-time messaging backend to workspace-partitioned cells, and Shopify uses Pod/Cell architecture (each Pod hosting a slice of shops with isolated MySQL, Redis, and Memcached) so flash sales or database failovers on one Pod never affect merchants on other Pods.",
+      "pitfalls": [
+        "Allowing 'just one' shared dependency across cells: Sharing a single authentication database, Redis cluster, or Kafka broker across all cells silently reintroduces a 100% blast-radius single point of failure.",
+        "Putting complex routing logic or database lookups inside the Cell Router: If the router queries a central metadata DB on every request, the router's DB becomes the global SPOF; cell mappings must be cached locally in memory or pushed statically to edge routers.",
+        "Ignoring cross-cell migration mechanics until a cell fills up: If a single enterprise tenant outgrows its cell, you need a rehearsed live-migration tool (dual-write + CDC backfill + atomic routing cutover) to move that tenant to a dedicated or less-loaded cell."
+      ],
+      "whenToUse": "Adopt cell-based architecture when a single-stack outage would violate enterprise SLAs (99.99%+), when your workload naturally partitions by tenant/workspace/geography, and when your platform team can automate repeatable cell provisioning and wave deployments.",
+      "whenNotToUse": "Do not build cells for early-stage products, low-traffic services, or highly interconnected global social graphs where almost every request requires synchronous joins across arbitrary users.",
+      "relatedTerms": [
+        {
+          "label": "Bulkhead Isolation & Thread/Connection Pool Partitioning",
+          "href": "#system-design-049",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Shuffle Sharding & Noisy-Neighbor Multi-Tenant Isolation",
+          "href": "#system-design-093",
+          "relation": "Next"
+        },
+        {
+          "label": "Bulkhead Isolation Pattern (Dedicated Pools & Concurrency Quotas)",
+          "href": "nodejs-patterns.html#nodejs-patterns-090",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 93,
+      "id": "system-design-093",
+      "term": "Shuffle Sharding & Noisy-Neighbor Multi-Tenant Isolation",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Standard sharding groups tenants into fixed buckets (e.g., 4 shards of 2 workers each), meaning a single noisy neighbor or poison-pill request that crashes Shard 1 immediately takes down 25% of all customers sharing that shard. Shuffle sharding uses combinatorics to give each tenant a unique, pseudo-randomly chosen subset of workers (say, 2 out of 8 total workers). Because the number of unique combinations grows factorially, two arbitrary tenants almost never share the exact same full set of workers, so even if one tenant crashes both of its workers, virtually every other tenant still has at least one healthy worker left to serve its traffic.",
+      "underTheHood": "With a fleet of `N` total workers and a virtual shard size of `K` workers per tenant, there are `C(N, K) = N! / (K! * (N - K)!)` distinct virtual shards. For example, with `N = 8` workers and `K = 2`, there are `C(8, 2) = 28` virtual shards; with `N = 100` and `K = 4`, there are `3,921,225` unique combinations. If a toxic tenant completely kills all `K = 2` workers in its shard out of `N = 8`, only tenants assigned that exact same pair are fully down—probability `1 / 28` (~3.6%) instead of `25%` under regular 4-shard partitioning. With `N = 100, K = 4`, the probability of complete overlap drops to `1 / 3,921,225` (0.000025%). Clients or load balancers use deterministic hashing (e.g., HMAC-SHA256 of tenant ID with K distinct salts) to route requests only to that tenant's K workers, and automatically fail over to the remaining healthy workers in the subset when one degrades.",
+      "exampleLabel": "Formula",
+      "example": "// Regular Sharding vs. Shuffle Sharding Blast Radius (N = 8 Workers, K = 2)\n// Regular Sharding: 4 fixed shards -> [W1,W2], [W3,W4], [W5,W6], [W7,W8]\n//   Toxic Tenant A kills [W1, W2] -> 25.0% of all tenants are 100% DOWN.\n\n// Shuffle Sharding: Each tenant gets a unique K=2 subset -> C(8,2) = 28 shards\n//   Tenant A -> {W1, W5}  (Toxic! Crashes both W1 and W5)\n//   Tenant B -> {W1, W3}  (W1 down, but W3 is healthy -> B stays UP!)\n//   Tenant C -> {W5, W8}  (W5 down, but W8 is healthy -> C stays UP!)\n//   Tenant D -> {W1, W5}  (Only tenants sharing exact pair {W1,W5} are down)\n\n// Combinatorial Isolation Math:\n//   N=8,   K=2 -> C(8,2)   = 28 virtual shards        (3.57% full overlap)\n//   N=64,  K=4 -> C(64,4)  = 635,376 virtual shards   (0.00015% full overlap)\n//   N=100, K=4 -> C(100,4) = 3,921,225 virtual shards (0.000025% full overlap)",
+      "productionUseCase": "Amazon Route 53 uses shuffle sharding to assign every hosted DNS zone to 4 authoritative name servers out of a global pool of 2,048+ servers; even if a massive DDoS attack overwhelms all 4 name servers for one customer, the chance of another customer sharing all 4 servers is negligible, so DNS resolution stays healthy across AWS. Grafana Mimir/Cortex also uses shuffle sharding across ingesters and queriers to isolate runaway Prometheus metric cardinality spikes per tenant.",
+      "pitfalls": [
+        "Choosing K = 1 or failing to retry across the K subset: Shuffle sharding only provides resilience if K >= 2 and the client/proxy retries failed requests on the other healthy workers in the tenant's K-worker subset.",
+        "Under-provisioning headroom on surviving workers: When a toxic tenant kills 1 of Tenant B's 2 workers, Tenant B's surviving worker must absorb 2x load; without sufficient capacity headroom (e.g., running workers at <50% utilization or using K >= 3), failover causes secondary overload.",
+        "Applying shuffle sharding to strongly coupled stateful databases without data-placement awareness: Shuffle sharding works cleanly for stateless compute, caches, and replicated read pools, but applying it to primary-write databases requires a storage engine designed for fine-grained shard placement (like Mimir or Spanner)."
+      ],
+      "whenToUse": "Use shuffle sharding for multi-tenant stateless API gateways, DNS/edge pools, background job workers, and time-series/search ingesters where a single misbehaving tenant or DDoS target must not degrade unrelated tenants.",
+      "whenNotToUse": "Avoid shuffle sharding for very small fleets (N < 6) where combinations are too few to beat simple dedicated pools, or when regulatory compliance mandates strict physical Silo isolation (no shared hardware at all).",
+      "relatedTerms": [
+        {
+          "label": "Cell-Based Architecture & Fault-Domain Blast Radius Containment",
+          "href": "#system-design-092",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Consistent Hashing & Virtual Nodes (Ring Partitioning)",
+          "href": "#system-design-023",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Multi-Tenant Data Architectures (Silo, Bridge & Pool Models)",
+          "href": "#system-design-097",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 94,
+      "id": "system-design-094",
+      "term": "Multi-Region Topologies: Active-Passive vs. Active-Active",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Running in a single cloud region exposes your entire business to regional power, fiber, or control-plane outages, so critical systems expand across multiple geographic regions. Active-Passive (Primary-Standby) routes all live traffic to one region while replicating data asynchronously to a standby region for disaster recovery—keeping data consistency simple at the cost of failover downtime (RTO) and potential replication-lag data loss (RPO). Active-Active serves live reads and writes from multiple regions simultaneously for sub-50 ms global latency and instant regional failover, but forces you to confront cross-continent replication lag, write conflicts, or consensus latency.",
+      "underTheHood": "Active-Passive topologies span a cost-versus-RTO spectrum: Backup & Restore (RTO hours), Pilot Light (core DB replicated, compute scaled to zero; RTO tens of minutes), Warm Standby (minimal compute running; RTO minutes), and Hot Standby (full capacity pre-warmed; RTO seconds, RPO equals async replication lag, typically <1 second). Active-Active splits into three data patterns: (1) Home-Region / Partitioned Active-Active (users are pinned to a single home region for writes, avoiding cross-region conflicts while serving local reads everywhere), (2) Asynchronous Multi-Master Active-Active (DynamoDB Global Tables, Cassandra; low local write latency, requires LWW or CRDT conflict resolution), and (3) Synchronous Global Consensus Active-Active (Spanner, CockroachDB; zero RPO and strong consistency, paying cross-region Paxos/Raft RTT on writes). Regardless of topology, failover must include traffic shifting (DNS/Anycast), connection draining, and fencing the old primary to prevent split-brain upon recovery.",
+      "exampleLabel": "Architecture",
+      "example": "// Multi-Region Topology Comparison Matrix\n//\n// Topology                    | RPO (Data Loss) | RTO (Failover) | Write Latency\n// ----------------------------+-----------------+----------------+-----------------\n// Active-Passive (Warm)       | Async lag (<5s) | 2 - 15 min     | Local (~10ms)\n// Active-Passive (Hot)        | Async lag (<1s) | 30 - 60 sec    | Local (~10ms)\n// Active-Active (Home-Region) | 0 (within home) | 1 - 5 min*     | Local (~10ms)\n// Active-Active (Async Multi) | Async lag (<1s) | Near-zero      | Local (~10ms)\n// Active-Active (Global Raft) | 0 (Zero loss)   | < 10 sec       | Cross-Region RTT\n//\n// *Home-Region Active-Active: US users write in us-east-1, EU users in eu-west-1.\n//  If us-east-1 fails, US traffic fails over to eu-west-1 (accepting async RPO).",
+      "productionUseCase": "Netflix runs a globally famous Active-Active stateless control and streaming plane across three AWS regions (us-east-1, us-west-2, eu-west-1) using Cassandra with asynchronous cross-region replication and an automated traffic-evacuation system (Kong/Zuul + Route 53) capable of draining an entire failing region in under 10 minutes. Stripe and major banks, by contrast, favor Active-Passive with strictly rehearsed regional failover or consensus-backed active-active ledgers to guarantee zero duplicate charges.",
+      "pitfalls": [
+        "Leaving the Passive region untested until a real disaster: An unexercised standby region inevitably drifts in IAM policies, TLS certificates, quota limits, and schema migrations, causing failover to fail precisely during an outage; run regular regional evacuation drills.",
+        "Under-provisioning Active-Active regions for failover capacity: If two regions each run at 75% CPU utilization during peak traffic, evacuating Region A into Region B pushes Region B to 150% load and triggers a global cascading outage; run at <=40% or pre-scale buffer capacity.",
+        "Assuming Active-Active automatically guarantees zero data loss (RPO = 0): Asynchronous Active-Active (like DynamoDB Global Tables) still loses the last few hundred milliseconds of un-replicated writes when a region dies abruptly."
+      ],
+      "whenToUse": "Start with Active-Passive (Warm or Hot Standby) for most systems needing regional disaster recovery with simple consistency; upgrade to Active-Active only when global low-latency writes (<50 ms) or near-zero RTO (<60 s) justify the operational and consistency complexity.",
+      "whenNotToUse": "Do not build Multi-Master Active-Active if your team has not first mastered multi-AZ high availability, automated regional failover testing, and idempotent conflict resolution—a poorly engineered Active-Active system often has lower real availability than a clean single-region multi-AZ deployment.",
+      "relatedTerms": [
+        {
+          "label": "PACELC Theorem (Latency vs. Consistency in Normal Operation)",
+          "href": "#system-design-082",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Global Traffic Routing: GeoDNS, Anycast BGP & Global Accelerators",
+          "href": "#system-design-095",
+          "relation": "Next"
+        },
+        {
+          "label": "Data Residency, GDPR Partitioning & Edge Compute Locality",
+          "href": "#system-design-096",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 95,
+      "id": "system-design-095",
+      "term": "Global Traffic Routing: GeoDNS, Anycast BGP & Global Accelerators",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Once your application runs in multiple regions, you need a global ingress layer to steer each user to the closest healthy region and evacuate a failing region fast. GeoDNS solves this at the DNS layer by returning different regional IP addresses based on the user's location or latency, but suffers from stubborn ISP DNS caching (TTL lag). Anycast BGP solves this at the network routing layer by advertising the exact same IP address from dozens of global edge Points of Presence (PoPs), letting Internet routers deliver packets to the topologically nearest edge—which Global Accelerators combine with private backbone fiber to terminate TLS near the user and route traffic reliably to healthy origins.",
+      "underTheHood": "GeoDNS (e.g., Route 53 Latency-Based or Geolocation routing) inspects the source IP of the recursive DNS resolver (or the EDNS0 Client Subnet `ECS` extension) to return a regional VIP, paired with active health checks that stop returning unhealthy IPs. However, even with a 30-second DNS TTL, non-compliant resolvers and JVM/mobile OS caches often pin stale IPs for minutes, slowing failover. Anycast BGP announces a single `/24` IPv4 prefix from every edge PoP simultaneously; BGP shortest-AS-path routing automatically directs users to the nearest edge, and withdrawing a BGP route drains a failed PoP in seconds. Because BGP route flaps can theoretically break long-lived stateful TCP connections mid-stream, services like AWS Global Accelerator and Cloudflare Spectrum terminate TCP/TLS at the Anycast edge (converting high-latency public-Internet handshakes into 5-10 ms local handshakes) and proxy requests over managed private WAN backbones using persistent HTTP/2 or QUIC connections to the healthiest origin region.",
+      "exampleLabel": "Config",
+      "example": "# Global Traffic Routing: Anycast Edge + Health-Checked Regional Origin Pools\n# Layer 1: Anycast BGP announces 198.51.100.10 from 100+ global edge PoPs\n# Layer 2: Edge terminates TCP/TLS locally (~8ms) -> routes over private WAN\n\ningress:\n  anycast_ip: \"198.51.100.10\"         # Static IP; zero DNS TTL cache lag\n  tls_termination: \"edge\"             # Local handshake, persistent origin pool\n  origins:\n    - region: \"us-east-1\"\n      weight: 100\n      health_check: { path: \"/healthz/ready\", interval: \"5s\", threshold: 3 }\n    - region: \"eu-west-1\"\n      weight: 100\n      health_check: { path: \"/healthz/ready\", interval: \"5s\", threshold: 3 }\n  failover_policy: \"lowest_rtt_healthy\" # Evacuates failed region in <15s",
+      "productionUseCase": "Cloudflare, Fastly, and AWS Global Accelerator use Anycast BGP at the edge combined with private backbone routing so gaming platforms, payment APIs, and SaaS dashboards cut p99 global connection setup times by 40-60% and evacuate degraded origin regions in under 15 seconds without waiting for DNS caches to expire.",
+      "pitfalls": [
+        "Assuming DNS TTL=0 or TTL=10 guarantees instant failover: Many corporate proxies, ISP resolvers, and client runtimes (like older Java InetAddress caches) ignore low TTLs and cache IP addresses for 5-30 minutes, stranding users on a dead region.",
+        "GeoDNS misrouting when users use remote public resolvers without EDNS0 Client Subnet (ECS): A user in Frankfurt querying a privacy-focused DNS resolver in Amsterdam without ECS gets routed to the wrong region or suboptimal PoP.",
+        "Terminating stateful WebSockets directly on raw Anycast without a stabilizing proxy layer: Internet BGP convergence fluctuations can shift a user's packets to a different edge PoP mid-connection, sending TCP RSTs unless the edge uses consistent L4 routing (e.g., Maglev) or QUIC connection migration."
+      ],
+      "whenToUse": "Use GeoDNS for simple, cost-effective multi-region routing where 1-5 minute failover is acceptable; use Anycast BGP + Global Accelerator when you need sub-30-second regional failover, static IP allowlisting for enterprise firewalls, or lower global TCP/TLS handshake latency.",
+      "whenNotToUse": "Avoid paying for Anycast Global Accelerators on single-region internal microservices or static asset delivery that is already better served by a standard HTTP CDN.",
+      "relatedTerms": [
+        {
+          "label": "DNS Resolution Hierarchy, Records & TTL Caching Trade-offs",
+          "href": "#system-design-009",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Content Delivery Networks (CDN: Push vs. Pull & Edge Caching)",
+          "href": "#system-design-017",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Multi-Region Topologies: Active-Passive vs. Active-Active",
+          "href": "#system-design-094",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 96,
+      "id": "system-design-096",
+      "term": "Data Residency, GDPR Partitioning & Edge Compute Locality",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Global systems cannot freely replicate every byte of user data to every datacenter because legal frameworks—such as the EU's GDPR, Brazil's LGPD, and national healthcare/financial sovereignty laws—mandate that personal data (PII) remain physically stored and processed within specific jurisdictions. Data residency architecture partitions data by legal geography (geo-partitioning), pinning each user's PII to an in-region storage cell while keeping only non-PII routing indices global. Edge compute locality complements this by running stateless auth, personalization, and caching close to the user without leaking restricted PII across borders.",
+      "underTheHood": "Geo-partitioned databases (such as CockroachDB multi-region `REGIONAL BY ROW` tables or cell-based regional clusters) prepend a `region` column to primary keys and configure Raft/replication zone constraints so all replicas—and automated backups—for EU rows reside exclusively on EU nodes. A global identity directory stores only opaque, non-PII routing metadata (e.g., `hash(email) -> home_region: eu-central-1`) so login requests are redirected to the user's home region before decrypting or touching PII. To satisfy GDPR's Right to Erasure ('Right to be Forgotten') across immutable backups and Kafka logs where deleting single rows is impractical, systems implement Crypto-Shredding: each user's PII is encrypted with a per-user Data Encryption Key (DEK) stored in a regional KMS; deleting the user's DEK permanently renders all historical backups and event-log copies cryptographically unrecoverable. Meanwhile, edge compute (Cloudflare Workers, Fastly Compute) processes ephemeral requests in-jurisdiction while respecting regional pinning rules.",
+      "exampleLabel": "Config",
+      "example": "-- CockroachDB / Geo-Partitioned Table Enforcing Data Residency\nCREATE TABLE user_profiles (\n    region       crdb_internal_region NOT NULL,   -- 'eu-central-1' | 'us-east-1'\n    user_id      UUID NOT NULL,\n    email_enc    BYTEA NOT NULL,                  -- Encrypted with per-user DEK\n    profile_json JSONB,\n    PRIMARY KEY (region, user_id)\n) LOCALITY REGIONAL BY ROW AS region;\n\n-- Placement Guarantees:\n-- 1. EU rows: Raft voters & backups pinned strictly to eu-central-1 zones\n-- 2. US rows: Raft voters & backups pinned strictly to us-east-1 zones\n-- 3. GDPR Erasure: DELETE user's DEK in EU KMS -> crypto-shreds all backups",
+      "productionUseCase": "Slack, Salesforce, and Atlassian offer Data Residency products that pin customer workspaces, search indexes, and file attachments to specific AWS regions (e.g., Frankfurt, Tokyo, Sydney) using cell-based isolation. Payment processors and European fintechs combine geo-partitioned PostgreSQL/CockroachDB clusters with per-customer crypto-shredding so immutable 7-year audit logs comply with both financial retention laws and GDPR erasure mandates.",
+      "pitfalls": [
+        "Leaking PII into global observability pipelines: Even when the primary database is pinned to Frankfurt, shipping raw user emails, IP addresses, or request payloads to a US-hosted Datadog, Sentry, or Snowflake analytics cluster violates data residency.",
+        "Forgetting backups, disaster-recovery replicas, and dead-letter queues: Cross-region S3 replication buckets or global Kafka DLQs routinely violate sovereignty rules unless every secondary storage tier enforces identical regional pinning.",
+        "Breaking global uniqueness constraints: Enforcing unique emails across strict EU and US silos requires either a global non-PII salted-hash lookup table or regionalized tenant subdomains to avoid cross-border PII transfers."
+      ],
+      "whenToUse": "Implement geo-partitioning and regional data pinning whenever you serve regulated enterprise customers in the EU, UK, India, or healthcare/finance verticals with contractual or statutory data-sovereignty clauses.",
+      "whenNotToUse": "Avoid building strict multi-jurisdiction data silos prematurely if your customer base operates in a single legal jurisdiction or does not store regulated PII; standard single-region encryption and access controls are far simpler.",
+      "relatedTerms": [
+        {
+          "label": "Multi-Region Topologies: Active-Passive vs. Active-Active",
+          "href": "#system-design-094",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Cell-Based Architecture & Fault-Domain Blast Radius Containment",
+          "href": "#system-design-092",
+          "relation": "Related"
+        },
+        {
+          "label": "Multi-Tenant Data Architectures (Silo, Bridge & Pool Models)",
+          "href": "#system-design-097",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 97,
+      "id": "system-design-097",
+      "term": "Multi-Tenant Data Architectures (Silo, Bridge & Pool Models)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Every B2B SaaS platform must decide how tightly to isolate different customers' (tenants') data on a spectrum balancing cost efficiency against blast-radius and compliance isolation. The Silo model gives each tenant its own dedicated database instance (maximum isolation, highest cost and operational overhead). The Bridge model shares a single database server but gives each tenant its own logical database or schema (moderate isolation, painful at thousands of tenants). The Pool model stores all tenants together in shared tables distinguished by a `tenant_id` column (lowest cost and easiest scaling, requiring strict defense-in-depth to prevent cross-tenant data leaks and noisy neighbors).",
+      "underTheHood": "In the Pool model, relying solely on developers to remember `WHERE tenant_id = ?` in every query is a ticking security bomb; production systems enforce isolation inside the database engine using PostgreSQL Row-Level Security (RLS) policies (`USING (tenant_id = current_setting('app.current_tenant')::uuid)`) combined with non-superuser application roles and composite primary keys `(tenant_id, id)` for index locality and clean sharding. In the Bridge (schema-per-tenant) model, PostgreSQL stores catalog metadata for every table and index in `pg_class` and `pg_attribute`; beyond ~1,000-5,000 schemas, catalog bloat, connection-pooler memory usage, and running schema migrations across thousands of schemas degrade database performance sharply. In the Silo model, each tenant gets a dedicated RDS/Aurora cluster or KMS encryption key, making per-tenant backup/restore, custom retention, and noisy-neighbor elimination trivial at the expense of idle compute waste. Mature SaaS platforms run a hybrid tiered model: Pool for free/SMB tiers and Silo (or dedicated cells) for high-paying regulated enterprises.",
+      "exampleLabel": "Config",
+      "example": "-- Pool Model Defense-in-Depth: PostgreSQL Row-Level Security (RLS)\nCREATE TABLE orders (\n    tenant_id UUID NOT NULL,\n    order_id  UUID NOT NULL,\n    amount_cents BIGINT NOT NULL,\n    PRIMARY KEY (tenant_id, order_id)   -- Leading tenant_id ensures index locality\n);\n\nALTER TABLE orders ENABLE ROW LEVEL SECURITY;\nALTER TABLE orders FORCE ROW LEVEL SECURITY; -- Applies even to table owner\n\nCREATE POLICY tenant_isolation ON orders\n    USING (tenant_id = current_setting('app.tenant_id', true)::uuid);\n\n-- Per-request transaction sets local context (safe with PgBouncer transaction pooling):\n-- BEGIN; SET LOCAL app.tenant_id = '9b1deb4d-...'; SELECT * FROM orders; COMMIT;",
+      "productionUseCase": "Salesforce famously scaled its core CRM on a heavily tuned Pool architecture (shared Oracle/custom metadata tables partitioned by `organization_id`) to serve over 150,000 tenants efficiently, while Snowflake and AWS Control Tower offer Silo-grade dedicated virtual warehouses and customer-managed KMS keys for enterprise accounts. Many modern B2B SaaS products (such as GitHub Enterprise Cloud or Notion) use a Pool model for SMBs and graduate largest accounts into dedicated Silo cells.",
+      "pitfalls": [
+        "Using `SET` instead of `SET LOCAL` with PgBouncer transaction pooling in Pool+RLS architectures: A session-scoped `SET app.tenant_id` leaks onto the next tenant reusing that pooled backend connection, causing catastrophic cross-tenant data exposure.",
+        "Adopting schema-per-tenant (Bridge) without testing migration and catalog limits: Running an `ALTER TABLE` migration across 10,000 schemas can take hours and lock catalog tables, while connection pools lose effectiveness when queries cannot share prepared plans.",
+        "Allowing one Pool tenant to exhaust shared IOPS or connection limits: Without per-tenant rate limiting, query timeouts, and shuffle-sharded worker pools, a single tenant running an unindexed report degrades latency for every other tenant in the database."
+      ],
+      "whenToUse": "Default to the Pool model (with strict RLS and composite tenant keys) for high-volume SMB SaaS; use the Silo model for large regulated enterprise tenants paying for dedicated compliance, custom backup windows, or isolated performance.",
+      "whenNotToUse": "Avoid the Bridge (schema-per-tenant) model if you expect more than a few hundred tenants or frequent schema migrations, as it combines the operational pain of Silo migrations with the shared-hardware noisy-neighbor risk of Pool.",
+      "relatedTerms": [
+        {
+          "label": "Database Sharding (Horizontal Partitioning & Shard Key Selection)",
+          "href": "#system-design-034",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Shuffle Sharding & Noisy-Neighbor Multi-Tenant Isolation",
+          "href": "#system-design-093",
+          "relation": "Related"
+        },
+        {
+          "label": "Data Residency, GDPR Partitioning & Edge Compute Locality",
+          "href": "#system-design-096",
+          "relation": "Prerequisite"
+        }
+      ]
+    },
+    {
+      "index": 98,
+      "id": "system-design-098",
+      "term": "Large-Scale Batch vs. Stream Processing (Watermarks & Windowing)",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Batch processing computes answers over a bounded, finite dataset (such as yesterday's Parquet files) with high throughput and simple replayability, whereas stream processing computes continuous answers over an unbounded, never-ending sequence of events (such as Kafka topics) with sub-second latency. The central challenge of stream processing is that events arrive out of order due to mobile offline buffers and network delays, so engines must distinguish Event Time (when the action actually happened) from Processing Time (when the server received it) using Watermarks and Windows.",
+      "underTheHood": "A Window slices an infinite stream into finite buckets for aggregation: Tumbling windows (fixed-size, non-overlapping, e.g., every 5 minutes), Sliding/Hopping windows (overlapping, e.g., 5-minute window updated every 1 minute), and Session windows (dynamic gaps closed after N minutes of user inactivity). Because out-of-order events mean you never know with 100% certainty that all events for `[12:00, 12:05)` have arrived, engines like Apache Flink and Apache Beam propagate a Watermark `W(t)`—a heuristic declaration asserting that no further events with event-time `< t` are expected (commonly `max_seen_event_time - bounded_out_of_orderness`). When `W(t)` passes a window's end time, the engine emits the window result. Events arriving after the watermark are 'late data' and are handled via allowed lateness (re-firing updated results downstream), side-outputs (routing to a correction topic), or dropping. To guarantee exactly-once stateful aggregations across crashes, Flink uses the Chandy-Lamport asynchronous barrier snapshotting algorithm, persisting RocksDB operator state and Kafka consumer offsets atomically.",
+      "exampleLabel": "Architecture",
+      "example": "// Event-Time Tumbling Window [12:00, 12:05) with 2-Min Watermark Delay\n// Processing Time ->  12:04  |  12:05  |  12:06  |  12:07  |  12:09\n// Incoming Event  ->  12:04  |  12:03* |  12:06  |  12:07  |  12:02 (LATE!)\n// Max Event Time  ->  12:04  |  12:04  |  12:06  |  12:07  |  12:07\n// Watermark W(t)  ->  12:02  |  12:02  |  12:04  |  12:05  |  12:05\n//                                                   ^\n// *Event 12:03 arrives out-of-order at 12:05 -> still included in [12:00,12:05)\n// At proc-time 12:07, W(t) reaches 12:05 -> Window [12:00, 12:05) FIRES result!\n// At proc-time 12:09, Event 12:02 arrives AFTER watermark:\n//   -> Handled by Allowed Lateness (retract & re-emit) OR Late Side-Output",
+      "productionUseCase": "Uber and DoorDash run Apache Flink pipelines over Kafka with event-time sliding windows and watermarks to compute real-time surge pricing, driver ETA aggregates, and fraud detection in under a second, while running daily Apache Spark batch jobs over Apache Iceberg data lakes to reconcile financial payouts and train ML models on complete, late-arrived history.",
+      "pitfalls": [
+        "Using Processing Time instead of Event Time for business metrics: If a consumer lags for 30 minutes and then catches up, Processing Time dumps 30 minutes of historical events into a single 1-minute bucket, creating massive fake traffic spikes and triggering false anomaly alerts.",
+        "Idle partition watermark stalling: Because an operator's watermark is the minimum watermark across all input Kafka partitions, a single idle partition with no new messages freezes the global watermark forever and halts all window emissions unless idle-source timeouts are configured.",
+        "Maintaining dual Lambda codebases (separate Spark batch + Flink stream logic): Subtle semantic drift between the two implementations creates permanent reconciliation bugs; prefer unified Kappa/Beam-style pipelines or treat batch as a bounded replay of the same stream logic."
+      ],
+      "whenToUse": "Use stream processing with event-time watermarks when business value decays within seconds or minutes (fraud scoring, live alerting, real-time pricing, sessionization); use batch processing for end-of-day billing, heavy multi-terabyte joins, and ML training where hourly/daily latency is acceptable.",
+      "whenNotToUse": "Do not deploy stateful Flink/Kafka Streams infrastructure with checkpointing and watermark tuning if a 5-minute scheduled SQL/Spark batch job over an analytical warehouse meets your freshness SLA.",
+      "relatedTerms": [
+        {
+          "label": "Message Queues (RabbitMQ / BullMQ) vs. Append-Only Event Logs (Kafka)",
+          "href": "#system-design-041",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Delivery Semantics: At-Most-Once, At-Least-Once & Effectively-Once",
+          "href": "#system-design-042",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Capacity Planning, Auto-Scaling Lag & Cost-Performance Architecture",
+          "href": "#system-design-100",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 99,
+      "id": "system-design-099",
+      "term": "Chaos Engineering, Fault Injection & Automated Game Days",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Chaos engineering is not randomly breaking production servers for fun; it is a disciplined scientific method for building confidence that a distributed system withstands turbulent conditions before a real outage proves otherwise. You define a measurable Steady State (such as checkout success rate >= 99.95% and p99 < 300 ms), formulate a hypothesis that the steady state will hold under a specific failure, inject a tightly scoped fault (latency, packet loss, AZ blackhole, or dependency error), and automatically abort if error budgets or guardrails trip.",
+      "underTheHood": "Modern chaos platforms (such as AWS Fault Injection Service, Gremlin, Chaos Mesh, and LitmusChaos) inject faults at multiple stack layers: infrastructure (terminating EC2/Kubernetes pods, blackholing an entire Availability Zone's security groups), Linux kernel/network (`tc netem` adding 200 ms jitter or 5% packet drops, `stress-ng` exhausting CPU/disk I/O), and application/mesh layer (Envoy HTTP fault filters injecting 503s or timeouts on 1% of traffic tagged with a synthetic canary header). Crucially, every experiment defines automated Stop Conditions wired to CloudWatch/Prometheus alarms so the blast radius is immediately rolled back if real customer SLIs degrade. Game Days elevate this from isolated tests to cross-team rehearsals—simulating a regional failover or primary database loss—to validate not just software resilience, but also on-call runbooks, dashboards, alert routing, and human incident-command muscle memory.",
+      "exampleLabel": "Config",
+      "example": "# Chaos Experiment Manifest (Hypothesis + Scoped Fault + Auto-Abort)\nexperiment: \"payment-gateway-latency-resilience\"\nsteady_state_hypothesis:\n  metric: \"checkout_success_rate_5m\"\n  threshold: \">= 99.9%\"                # Must hold during fault injection\n  p99_latency_ms: \"<= 450\"\ntarget:\n  service: \"payment-adapter\"\n  scope: \"10% of pods in az-use1-a\"   # Strictly bounded blast radius\nfault_injection:\n  type: \"network_latency\"\n  delay_ms: 800                       # Exceeds 500ms downstream timeout\n  duration: \"5m\"\nstop_conditions:                      # Automated kill-switch\n  - alarm: \"checkout-5xx-burn-rate-critical\" -> action: \"ABORT_IMMEDIATELY\"",
+      "productionUseCase": "Netflix pioneered Chaos Monkey (random instance termination) and Chaos Kong (full AWS region evacuation) so engineers assume instances and regions will fail daily and design stateless, self-healing services by default. Amazon runs regular 'GameDay' exercises where teams inject realistic failures into production-like or live canary cells, uncovering hidden retry storms, expired failover certs, and missing circuit breakers before Prime Day.",
+      "pitfalls": [
+        "Running chaos experiments before having basic observability and stop conditions: Injecting faults into a system without reliable SLI dashboards, alerting, and automated kill-switches turns a controlled experiment into a self-inflicted production outage.",
+        "Testing only clean process crashes (`kill -9`) instead of gray failures: Real distributed outages are far more often caused by slow dependencies (2-second latency spikes), 10% packet loss, DNS timeouts, or full disks than by clean server shutdowns.",
+        "Never fixing the findings from a Game Day: Discovering that circuit breakers misbehaved or runbooks were stale produces zero resilience unless every discovered weakness is tracked to remediation and converted into a recurring automated regression test."
+      ],
+      "whenToUse": "Adopt chaos engineering and quarterly Game Days once your system has solid SLIs/SLOs, automated rollbacks, and redundancy (multi-AZ or multi-region) that you need to continuously prove actually works under real load.",
+      "whenNotToUse": "Do not run production chaos experiments on single-point-of-failure systems where you already know an instance crash causes downtime—fix the known architectural SPOFs and add observability first.",
+      "relatedTerms": [
+        {
+          "label": "Metastable Failures & Gray Failures (Partial Degradation)",
+          "href": "#system-design-078",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Cascading Failures & Retry-Induced Amplification Storms",
+          "href": "#system-design-077",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Circuit Breakers & Adaptive Concurrency Control",
+          "href": "golang.html#golang-086",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 100,
+      "id": "system-design-100",
+      "term": "Capacity Planning, Auto-Scaling Lag & Cost-Performance Architecture",
+      "tier": 5,
+      "difficulty": "Tier 5 · Mastery",
+      "mentalModel": "Capacity planning is the engineering discipline of ensuring your fleet can absorb both predictable growth and sudden traffic spikes without overpaying for idle hardware or melting down during auto-scaling lag. Reactive auto-scaling is never instantaneous: between metric collection, alarm evaluation, VM/container provisioning, image pulls, and JIT/cache warmup, new capacity often arrives 2 to 10 minutes after a flash spike begins. Principal-level architecture combines continuous load-test capacity modeling, headroom math (N+2 / regional failover), predictive scaling, and FinOps unit-economics (cost per million requests) to optimize both reliability and cloud spend.",
+      "underTheHood": "Capacity modeling starts from measured per-instance saturation limits—found via load testing until p99 latency crosses the SLO knee (not 100% CPU, where queueing theory shows latency explodes asymptotically per Little's Law and M/M/1 dynamics). Total required capacity equals `Peak_RPS / Safe_RPS_Per_Node`, multiplied by a failover factor (e.g., `1.5x` for 3-AZ survival if 1 AZ is lost, or `2.0x` for 2-region Active-Active). Auto-scaling lag (`T_scale = T_metrics + T_eval + T_node_boot + T_image_pull + T_app_warmup`) dictates your minimum target utilization threshold: if traffic can double in 60 seconds and `T_scale` is 180 seconds, reactive scaling at 70% CPU will trigger OOMs and retry storms before new pods become ready. Engineers close this gap using pre-warmed buffer pools (over-provisioned low-priority pause pods), scheduled/predictive scaling for diurnal peaks, lazy container image pulling (eStargz/SOCI), and load shedding at the ingress. Cost-performance optimization pairs right-sizing (CPU/memory requests, ARM64/Graviton instances, Spot/Preemptible capacity for stateless workers) with architectural levers like caching, compression, and tiered storage.",
+      "exampleLabel": "Formula",
+      "example": "// Principal Capacity & Auto-Scaling Lag Math\n// Measured Load Test: 1 pod holds 400 RPS at p99 <= 150ms (60% CPU knee)\n// Peak Traffic: 20,000 RPS across 3 AZs | Requirement: survive 1 full AZ loss\n\n1. Active Pods Needed  = 20,000 / 400 = 50 pods\n2. 3-AZ Failover Floor = ceil(50 * 3 / 2) = 75 pods (25 per AZ -> 50 survive)\n3. Auto-Scaling Lag Budget:\n   T_scale = 30s (metrics) + 60s (EC2/Node) + 25s (image pull) + 15s (warmup) = 130s\n   // If flash spike grows +50% in 60s, HPA at 70% CPU is TOO LATE.\n   // Fix: Set HPA target=50% CPU + pre-warmed over-provisioning pods + load shed.\n\n4. Unit Economics (FinOps):\n   Cost_Per_1M_Req = (Monthly_Compute_And_DB_Spend / Monthly_Requests) * 1,000,000",
+      "productionUseCase": "Major e-commerce and ticket-drop platforms (such as Shopify preparing for Black Friday/Cyber Monday) combine synthetic production shadow-traffic load tests, pre-scaled warm compute buffers, and ARM64 (Graviton) migrations to handle 10x flash spikes cleanly while cutting compute cost per checkout by 25-40%. Streaming platforms similarly schedule predictive autoscaling 30 minutes ahead of live sports kickoffs because reactive CPU autoscalers cannot provision thousands of nodes fast enough when millions of viewers press Play simultaneously.",
+      "pitfalls": [
+        "Scaling only on CPU utilization when the true bottleneck is connection pools, memory, or downstream DB IOPS: Adding 50 new stateless pods when the PostgreSQL connection pool is already saturated increases connection contention and accelerates the outage.",
+        "Ignoring cold-start image pull and JIT warmup storms: Scaling out 100 containers simultaneously can throttle your container registry or saturate node disk I/O, while newly booted JVM/V8 pods serve slow p99s until JIT compilation and local caches warm up.",
+        "Optimizing raw cloud bill instead of unit economics: Blindly cutting instances to lower monthly spend without tracking cost-per-request or SLO headroom often leaves fleets unable to survive a single AZ outage or routine traffic spike."
+      ],
+      "whenToUse": "Perform formal capacity planning, load-test saturation profiling, and unit-cost modeling ahead of major launches, seasonal traffic events, and quarterly architecture reviews for any revenue-critical service.",
+      "whenNotToUse": "Avoid building elaborate custom predictive-autoscaling pipelines for low-traffic internal tools or spiky batch jobs where serverless functions or modest static over-provisioning costs less than a single day of engineering time.",
+      "relatedTerms": [
+        {
+          "label": "Back-of-the-Envelope Capacity & Storage Estimation",
+          "href": "#system-design-002",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Latency vs. Throughput & Little's Law",
+          "href": "#system-design-003",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Horizontal Pod/Container Autoscaling & Cold-Start Image Pull Bottlenecks",
+          "href": "docker.html#docker-097",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
