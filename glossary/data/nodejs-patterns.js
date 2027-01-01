@@ -1142,6 +1142,366 @@ window.GLOSSARY_TRACKS["nodejs-patterns"] = {
           "relation": "Related"
         }
       ]
+    },
+    {
+      "index": 31,
+      "id": "nodejs-patterns-031",
+      "term": "Observer Pattern with EventEmitter",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "The Observer pattern decouples an event producer from its consumers so one subject can broadcast state changes to zero or many listeners without knowing who is listening. In Node.js, the built-in EventEmitter class is the foundational backbone of this pattern—powering HTTP servers, TCP sockets, child processes, and streams.",
+      "underTheHood": "An EventEmitter maintains an internal null-prototype map (_events) from event name (string or Symbol) to either a single function (fast path, avoiding array allocation) or an array of listener functions. Critically, emitter.emit(event, ...args) invokes all registered listeners synchronously in registration order on the current call stack—it does not schedule them on the libuv event loop. Calling once() wraps the listener in a one-shot wrapper that removes itself before invoking the original callback, and events.once(emitter, name) bridges an EventEmitter event into a Promise with AbortSignal support.",
+      "exampleLabel": "Node.js",
+      "example": "// orderBus.js — Decoupled in-process domain events via EventEmitter\nimport { EventEmitter } from 'node:events';\n\nexport class OrderService extends EventEmitter {\n  createOrder(order) {\n    // Persist order, then broadcast synchronously to all subscribers\n    const record = { ...order, id: crypto.randomUUID(), createdAt: Date.now() };\n    this.emit('order:created', record);\n    return record;\n  }\n}\n\nconst orders = new OrderService();\norders.on('order:created', (o) => console.log(`Audit logged: ${o.id}`));\norders.once('order:created', (o) => console.log(`First order alert: ${o.id}`));\norders.createOrder({ sku: 'SKU-42', totalCents: 1999 });",
+      "productionUseCase": "Node.js services use EventEmitter to decouple core operations from side effects—such as broadcasting cache invalidation, metrics increments, WebSocket pushes, or audit log writes—and to expose lifecycle hooks (connected, reconnecting, drained) on custom infrastructure clients.",
+      "pitfalls": [
+        "Assuming emit() is asynchronous causes subtle bugs: if a listener throws synchronously, it aborts emit() immediately and prevents subsequent listeners from running.",
+        "Registering listeners after a synchronous emit() inside a constructor misses the event completely; defer initial emissions or expose a ready Promise instead.",
+        "Attaching async () => {} listeners without captureRejections: true causes rejected promises to escape as unhandledRejection events rather than routing to the emitter's error handler."
+      ],
+      "whenToUse": "Use EventEmitter when a single source produces multiple recurring events over time and zero, one, or many independent subscribers need to react to those events inside the same process.",
+      "whenNotToUse": "Avoid EventEmitter for one-shot async results (use a Promise) or for durable cross-process messaging that must survive restarts (use a message broker like Redis/BullMQ or Kafka).",
+      "relatedTerms": [
+        {
+          "label": "The Reactor Pattern",
+          "href": "#nodejs-patterns-001",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "EventEmitter Error Handling & Leaks",
+          "href": "#nodejs-patterns-032",
+          "relation": "Next"
+        },
+        {
+          "label": "Publish/Subscribe Across Processes",
+          "href": "#nodejs-patterns-085",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 32,
+      "id": "nodejs-patterns-032",
+      "term": "EventEmitter Error Handling & Listener Memory Leak Prevention",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "EventEmitter has two sharp production edges: an unhandled 'error' event crashes the entire Node.js process immediately, and forgotten listeners quietly leak memory because the emitter holds strong references to every callback and its closure scope. Treating error listeners as mandatory and tying listener lifetimes to AbortSignals keeps long-running servers healthy.",
+      "underTheHood": "Inside EventEmitter.prototype.emit(), the event name 'error' is special-cased: if no listener is registered for 'error', Node.js throws the error argument directly as an uncaught exception, terminating the process unless an uncaughtException handler intervenes. For leak detection, each EventEmitter tracks a default maxListeners threshold of 10 per event name; exceeding it prints MaxListenersExceededWarning to stderr. Passing { captureRejections: true } to the EventEmitter constructor routes rejected async listener Promises to the 'error' event (or Symbol.for('nodejs.rejection')), and passing { signal } to events.addAbortListener or cleaning up with off()/removeListener() detaches closures deterministically.",
+      "exampleLabel": "Node.js",
+      "example": "// safeSubscriber.js — Mandatory error listener & AbortSignal cleanup\nimport { EventEmitter } from 'node:events';\n\nexport function subscribeToFeed(feedEmitter, onMessage, signal) {\n  // Always attach an error listener to prevent uncaught process crashes\n  const onError = (err) => console.error('Feed error:', err.message);\n  feedEmitter.on('message', onMessage);\n  feedEmitter.on('error', onError);\n\n  // Automatically remove listeners when request/connection aborts\n  const cleanup = () => {\n    feedEmitter.off('message', onMessage);\n    feedEmitter.off('error', onError);\n  };\n  signal.addEventListener('abort', cleanup, { once: true });\n  return cleanup;\n}",
+      "productionUseCase": "WebSocket hubs, SSE endpoints, and shared Redis Pub/Sub clients attach per-request listeners to a long-lived EventEmitter; binding every subscription to the HTTP request's AbortSignal ensures disconnected clients never leak closures or trigger MaxListenersExceededWarning.",
+      "pitfalls": [
+        "Silencing MaxListenersExceededWarning by blindly calling emitter.setMaxListeners(0) masks real per-request listener leaks until the container hits OOMKilled (Exit 137).",
+        "Calling emitter.off('data', () => handle()) with a new anonymous arrow function never removes the original listener because Function reference equality fails.",
+        "Forgetting an 'error' listener on a TCP socket, HTTP request, or custom EventEmitter crashes the entire Node.js worker process on the first transient network reset."
+      ],
+      "whenToUse": "Always attach an 'error' listener to every EventEmitter you consume, enable captureRejections when using async listeners, and pair every on() call on a long-lived emitter with deterministic off() or AbortSignal cleanup.",
+      "whenNotToUse": "Do not suppress maxListeners warnings globally unless you have verified that high listener counts are legitimately bounded by an explicit concurrency cap.",
+      "relatedTerms": [
+        {
+          "label": "Observer Pattern with EventEmitter",
+          "href": "#nodejs-patterns-031",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Memory Leak Anti-Patterns",
+          "href": "#nodejs-patterns-071",
+          "relation": "Related"
+        },
+        {
+          "label": "Container Exit Codes (Docker)",
+          "href": "docker.html#docker-040",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 33,
+      "id": "nodejs-patterns-033",
+      "term": "Node.js Readable Streams (Paused vs. Flowing Modes)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A Readable stream is a conveyor belt that delivers data in small chunks instead of loading an entire gigabyte file or HTTP payload into RAM at once. It operates in two modes: paused (pull) mode, where your code explicitly asks for the next chunk when ready, and flowing (push) mode, where chunks are emitted continuously as fast as the underlying source produces them.",
+      "underTheHood": "Every Readable stream maintains an internal linked-list buffer governed by highWaterMark (default 16 KiB for byte streams, 64 KiB for fs.createReadStream, 16 objects in objectMode). The underlying _read(size) implementation pushes chunks via this.push(chunk) until the internal buffer reaches highWaterMark, at which point pushing returns false and the source pauses. A stream starts in paused mode (readableFlowing === null); attaching a 'data' listener, calling resume(), or calling pipe() switches it to flowing mode (readableFlowing === true), whereas listening to 'readable' and calling read() keeps it in paused pull mode.",
+      "exampleLabel": "Node.js",
+      "example": "// readChunks.js — Explicit paused (pull) mode using the 'readable' event\nimport { createReadStream } from 'node:fs';\n\nexport function scanFileInPausedMode(filePath, onChunk) {\n  const stream = createReadStream(filePath, { highWaterMark: 32 * 1024 });\n\n  stream.on('readable', () => {\n    let chunk;\n    // Pull fixed-size chunks only while the internal buffer has data\n    while ((chunk = stream.read()) !== null) {\n      onChunk(chunk);\n    }\n  });\n\n  stream.on('end', () => console.log('EOF reached cleanly'));\n  stream.on('error', (err) => console.error('Read failed:', err.message));\n}",
+      "productionUseCase": "File upload processors, log analyzers, and HTTP proxy servers use Readable streams to parse multi-gigabyte CSVs, NDJSON exports, or video uploads while keeping container RSS memory flat at a few megabytes regardless of payload size.",
+      "pitfalls": [
+        "Mixing 'data' listeners (flowing mode) and 'readable' + read() (paused mode) on the same stream causes skipped chunks, stalled streams, or undefined behavior.",
+        "Attaching an async 'data' listener does not pause the stream while awaiting I/O; chunks keep arriving unchecked and pile up in memory unless you call pause()/resume() or use for await...of.",
+        "Forgetting to drain or destroy an unused HTTP incoming response stream holds the underlying TCP socket open and starves the HTTP agent connection pool."
+      ],
+      "whenToUse": "Use Readable streams whenever reading files, HTTP bodies, database cursors, or network sockets whose total size is large or unbounded.",
+      "whenNotToUse": "Avoid manual 'readable' or 'data' event wiring in modern application code when stream.pipeline() or for await...of handles backpressure and error cleanup more safely.",
+      "relatedTerms": [
+        {
+          "label": "EventEmitter Error Handling & Leaks",
+          "href": "#nodejs-patterns-032",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Writable Streams & drain Signal",
+          "href": "#nodejs-patterns-034",
+          "relation": "Next"
+        },
+        {
+          "label": "io.Reader & io.Writer (Go)",
+          "href": "golang.html#golang-039",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 34,
+      "id": "nodejs-patterns-034",
+      "term": "Writable Streams, HighWaterMark & The drain Backpressure Signal",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A Writable stream is a sink—like a disk file, HTTP response, or TCP socket—that consumes chunks at its own hardware speed. If a fast producer writes chunks faster than the sink can flush them, the stream's internal buffer fills up; respecting the boolean return value of write() and waiting for the 'drain' event is how Node.js prevents memory blowups.",
+      "underTheHood": "When you call writable.write(chunk), Node.js either forwards the chunk to _write() immediately or queues it in the WritableState buffer if a write is already in flight. Once writableLength reaches or exceeds highWaterMark (default 16 KiB), write() returns false—note that highWaterMark is a soft advisory threshold, not a hard cap, so ignoring false will keep allocating RAM until V8 crashes. When the underlying sink finishes flushing and the buffered bytes drop below highWaterMark, Node.js emits the 'drain' event so the producer can safely resume writing.",
+      "exampleLabel": "Node.js",
+      "example": "// backpressureWriter.js — Respecting write() === false and 'drain'\nimport { createWriteStream } from 'node:fs';\nimport { once } from 'node:events';\n\nexport async function writeLargeReport(filePath, rowCount) {\n  const out = createWriteStream(filePath, { highWaterMark: 64 * 1024 });\n  for (let i = 0; i < rowCount; i++) {\n    const line = `row_${i},${Date.now()}\\n`;\n    // If buffer hits highWaterMark, pause loop until kernel flushes\n    if (!out.write(line)) {\n      await once(out, 'drain');\n    }\n  }\n  out.end();\n  await once(out, 'finish');\n}",
+      "productionUseCase": "Streaming CSV/NDJSON export endpoints, high-volume log shippers, and bulk file writers use write() + 'drain' backpressure so a slow client on a 3G mobile connection cannot force the Node.js server to buffer hundreds of megabytes of unsent response data in RAM.",
+      "pitfalls": [
+        "Ignoring the boolean return value of res.write() or fileStream.write() inside a tight loop buffers the entire output in V8/off-heap memory and triggers sudden OOM crashes under slow consumers.",
+        "Waiting for 'drain' unconditionally when write() returned true deadlocks forever because 'drain' is only emitted after write() has returned false.",
+        "Listening to 'close' instead of 'finish' (or calling end() without awaiting 'finish') can return success before buffered bytes are flushed to disk or the socket."
+      ],
+      "whenToUse": "Use Writable streams with explicit write()/'drain' checks whenever a producer generates data faster than a disk, network socket, or downstream service can consume it.",
+      "whenNotToUse": "Avoid writing manual write()/'drain' loops when you already have a Readable source; connect them via stream.pipeline() so backpressure is managed automatically.",
+      "relatedTerms": [
+        {
+          "label": "Node.js Readable Streams",
+          "href": "#nodejs-patterns-033",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "End-to-End Backpressure & pipeline()",
+          "href": "#nodejs-patterns-035",
+          "relation": "Next"
+        },
+        {
+          "label": "Backpressure & Bounded Queues (Systems)",
+          "href": "system-design.html#system-design-046",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 35,
+      "id": "nodejs-patterns-035",
+      "term": "End-to-End Stream Backpressure & stream.pipeline()",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Connecting multiple streams—such as reading a file, compressing it with gzip, and uploading it over HTTP—requires backpressure to propagate backward from the slowest stage all the way to the source, and errors to tear down every stage cleanly. The modern stream.pipeline() API replaces legacy .pipe() chains by handling both automatic backpressure and guaranteed resource cleanup in one call.",
+      "underTheHood": "Legacy src.pipe(transform).pipe(dest) wires pause()/resume() around write() and 'drain', but it does NOT forward 'error' events down the chain and does NOT destroy upstream streams if a downstream socket closes prematurely—leaking open file descriptors and memory. By contrast, stream/promises pipeline(src, transform, dest, { signal }) attaches unified error and close listeners to every stage in the chain, destroys all remaining streams if any single stage errors or aborts, and returns a single Promise that resolves only when the final destination finishes flushing.",
+      "exampleLabel": "Node.js",
+      "example": "// compressFile.js — Safe end-to-end streaming with stream/promises pipeline\nimport { createReadStream, createWriteStream } from 'node:fs';\nimport { createGzip } from 'node:zlib';\nimport { pipeline } from 'node:stream/promises';\n\nexport async function compressWithTimeout(inputPath, outputPath, timeoutMs = 30_000) {\n  const ac = new AbortController();\n  const timer = setTimeout(() => ac.abort(), timeoutMs);\n  try {\n    // Automatically propagates backpressure, errors, and FD cleanup\n    await pipeline(\n      createReadStream(inputPath),\n      createGzip({ level: 6 }),\n      createWriteStream(outputPath),\n      { signal: ac.signal }\n    );\n  } finally {\n    clearTimeout(timer);\n  }\n}",
+      "productionUseCase": "HTTP file download proxies, S3 multipart streaming uploads, on-the-fly gzip/brotli compression, and real-time media transcoding pipelines rely on stream/promises pipeline() to guarantee zero file-descriptor leaks when clients disconnect mid-transfer.",
+      "pitfalls": [
+        "Chaining a.pipe(b).pipe(c) without attaching separate error and destroy handlers to every single stream leaks open file descriptors and crashes the process on unhandled errors.",
+        "Passing an already-ended or partially consumed stream into pipeline() throws ERR_STREAM_PREMATURE_CLOSE unexpectedly.",
+        "Using pipeline() with an HTTP ServerResponse requires care if you want to send a custom JSON error body on failure, because once headers are flushed the response cannot be rewritten."
+      ],
+      "whenToUse": "Always use stream/promises pipeline() as the default way to connect two or more Node.js streams, especially in HTTP servers and file/network processing.",
+      "whenNotToUse": "Avoid pipeline() only when you intentionally want to keep a destination stream open after a source ends (for example, multiplexing multiple sources into one long-lived Writable with { end: false }).",
+      "relatedTerms": [
+        {
+          "label": "Writable Streams & drain Signal",
+          "href": "#nodejs-patterns-034",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Transform & PassThrough Streams",
+          "href": "#nodejs-patterns-036",
+          "relation": "Next"
+        },
+        {
+          "label": "In-Process Backpressure (Go)",
+          "href": "golang.html#golang-083",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 36,
+      "id": "nodejs-patterns-036",
+      "term": "Transform & PassThrough Streams (Streaming ETL & Telemetry)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A Transform stream is a Duplex stream whose output is computed directly from its input—like a factory assembly station that parses, redacts, encrypts, or compresses each chunk as it passes through. A PassThrough stream is a specialized no-op Transform that forwards bytes untouched, making it ideal for tapping into a pipeline for byte counting, SHA-256 hashing, or teeing data to a second destination.",
+      "underTheHood": "Transform extends Duplex, coupling its writable side and readable side through two methods: _transform(chunk, encoding, callback) processes each incoming chunk and emits zero, one, or many output chunks via this.push(), while _flush(callback) runs once after the upstream ends to emit any remaining buffered tail (such as an incomplete final line or a cryptographic auth tag). Backpressure flows automatically because the writable side stalls whenever the readable side's buffer exceeds highWaterMark until the downstream consumer reads it.",
+      "exampleLabel": "Node.js",
+      "example": "// piiRedactorStream.js — Streaming Transform + PassThrough byte counter\nimport { Transform, PassThrough } from 'node:stream';\n\nexport function createEmailRedactor() {\n  return new Transform({\n    transform(chunk, _enc, cb) {\n      // Redact email addresses chunk-by-chunk before forwarding\n      const redacted = chunk.toString('utf8').replace(/[\\w.-]+@[\\w.-]+/g, '[REDACTED]');\n      cb(null, redacted);\n    },\n  });\n}\n\nexport function createByteCounter(onSummary) {\n  let totalBytes = 0;\n  const tap = new PassThrough();\n  tap.on('data', (chunk) => { totalBytes += chunk.length; });\n  tap.on('end', () => onSummary(totalBytes));\n  return tap;\n}",
+      "productionUseCase": "ETL ingestion pipelines, compliance log redactors, streaming encryption/decryption filters, and upload telemetry monitors use Transform and PassThrough streams to compute checksums, enforce max-upload-size limits, and sanitize payloads in flight without buffering whole files.",
+      "pitfalls": [
+        "Splitting text or regex matches naively across arbitrary TCP/file Buffer boundaries corrupts multi-byte UTF-8 characters or tokens split between two chunks; use StringDecoder or line-buffering in _transform/_flush.",
+        "Forgetting to invoke callback() inside _transform() hangs the entire pipeline indefinitely because the writable side never signals readiness for the next chunk.",
+        "Invoking callback(err) AND also calling this.emit('error', err) triggers duplicate error events and unpredictable teardown."
+      ],
+      "whenToUse": "Use Transform streams for stateful or stateless chunk-by-chunk data mutation (parsing, filtering, compression, redaction) and PassThrough streams for non-invasive observability, metering, or fan-out.",
+      "whenNotToUse": "Avoid subclassing Transform for simple async record-by-record mappings when an async generator function passed directly to stream.pipeline() is shorter and handles Promises natively.",
+      "relatedTerms": [
+        {
+          "label": "End-to-End Backpressure & pipeline()",
+          "href": "#nodejs-patterns-035",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Object Mode Streams",
+          "href": "#nodejs-patterns-037",
+          "relation": "Next"
+        },
+        {
+          "label": "Batch vs. Stream Processing (Systems)",
+          "href": "system-design.html#system-design-098",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 37,
+      "id": "nodejs-patterns-037",
+      "term": "Object Mode Streams & Structured Record Pipelines",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "By default, Node.js streams move raw Buffers or strings measured in bytes, but setting objectMode: true turns a stream into a structured pipeline that passes arbitrary JavaScript objects—like parsed CSV rows, database records, or domain events—one item at a time while preserving full backpressure.",
+      "underTheHood": "When objectMode: true is enabled, the stream's internal highWaterMark counts discrete JavaScript object references (defaulting to 16 objects) rather than bytes (16 KiB). A Transform stream can also set readableObjectMode and writableObjectMode independently—for example, accepting raw UTF-8 byte chunks on the writable side (writableObjectMode: false) and emitting parsed JSON record objects on the readable side (readableObjectMode: true). Because every non-null value is valid in objectMode, pushing null remains the reserved EOF sentinel.",
+      "exampleLabel": "Node.js",
+      "example": "// ndjsonParser.js — Bytes in (writable) -> JS objects out (readableObjectMode)\nimport { Transform } from 'node:stream';\n\nexport function createNdjsonParser() {\n  let remainder = '';\n  return new Transform({\n    readableObjectMode: true,\n    writableObjectMode: false,\n    transform(chunk, _enc, cb) {\n      const lines = (remainder + chunk.toString('utf8')).split('\\n');\n      remainder = lines.pop() ?? '';\n      for (const line of lines) {\n        if (line.trim()) this.push(JSON.parse(line));\n      }\n      cb();\n    },\n    flush(cb) {\n      if (remainder.trim()) this.push(JSON.parse(remainder));\n      cb();\n    },\n  });\n}",
+      "productionUseCase": "Database migration scripts, billing batch processors, and analytics ETL jobs stream millions of rows from PostgreSQL cursors or NDJSON S3 dumps through object-mode validation, enrichment, and bulk-insert stages with bounded memory usage.",
+      "pitfalls": [
+        "Leaving highWaterMark at 16 when each object in objectMode is a 20 MB parsed document silently buffers 320 MB per stage; tune highWaterMark down for large objects.",
+        "Piping an objectMode Readable stream directly into a byte-mode Writable (like fs.createWriteStream or an HTTP response) throws ERR_INVALID_ARG_TYPE unless an intermediate serializer converts objects back to strings or Buffers.",
+        "Pushing null as a valid record value inside an objectMode stream prematurely signals EOF and closes the stream."
+      ],
+      "whenToUse": "Use objectMode streams when building multi-stage ETL pipelines over structured records (CSV/NDJSON rows, DB cursors, message batches) that benefit from backpressure between parsing, transforming, and writing.",
+      "whenNotToUse": "Avoid objectMode for raw binary file transfers, encryption, or compression where staying in Buffer byte mode avoids per-object GC allocations and enables zero-copy native C++ paths.",
+      "relatedTerms": [
+        {
+          "label": "Transform & PassThrough Streams",
+          "href": "#nodejs-patterns-036",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Async Iterators Over Streams",
+          "href": "#nodejs-patterns-038",
+          "relation": "Next"
+        },
+        {
+          "label": "Buffer Internals & Off-Heap Memory",
+          "href": "#nodejs-patterns-074",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 38,
+      "id": "nodejs-patterns-038",
+      "term": "Async Iterators & Generators Over Streams (for await...of)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Every Node.js Readable stream implements Symbol.asyncIterator, allowing you to consume chunks with a standard for await (const chunk of stream) loop. Instead of juggling 'data', 'end', 'error', and manual pause()/resume() events, async iteration gives you linear control flow, automatic backpressure on every await, and standard try/catch error handling.",
+      "underTheHood": "Under the hood, Readable.prototype[Symbol.asyncIterator] creates a pull-based AsyncIterator that reads from the stream's internal buffer on each next() call and suspends on the 'readable' event when empty. Because the loop does not request the next chunk until the current loop body's awaits settle, slow async work inside the loop naturally exerts backpressure upstream. Exiting the loop early via break, return, or throw invokes the iterator's return() hook, which destroys the underlying stream by default (controllable via Readable.prototype.iterator({ destroyOnReturn: false })). Additionally, stream.pipeline() accepts async generator functions directly as Transform stages, and Readable.from(asyncIterable) converts any generator into a Readable stream.",
+      "exampleLabel": "Node.js",
+      "example": "// streamPipelineGen.js — Async generator as a Transform stage in pipeline()\nimport { createReadStream, createWriteStream } from 'node:fs';\nimport { pipeline } from 'node:stream/promises';\n\nasync function* uppercaseLines(source) {\n  for await (const chunk of source) {\n    // Backpressure pauses `source` automatically while awaiting work\n    yield chunk.toString('utf8').toUpperCase();\n  }\n}\n\nexport async function transformFile(inPath, outPath) {\n  await pipeline(\n    createReadStream(inPath, { encoding: 'utf8' }),\n    uppercaseLines,\n    createWriteStream(outPath)\n  );\n}",
+      "productionUseCase": "Modern Node.js services use for await...of and async generator transforms to consume paginated API responses, process uploaded NDJSON files, and stream LLM token responses cleanly with standard try/finally cleanup and zero event-listener boilerplate.",
+      "pitfalls": [
+        "Breaking out of a for await...of loop destroys the stream by default, so you cannot resume reading the same stream later unless you explicitly iterate with stream.iterator({ destroyOnReturn: false }).",
+        "Awaiting slow per-record network calls sequentially inside for await...of serializes throughput; batch records or use bounded concurrency (such as Readable.prototype.map(fn, { concurrency: 8 })) for I/O-bound transforms.",
+        "Allocating a Promise per tiny chunk in high-throughput binary streams (millions of small chunks/sec) adds microtask overhead compared to native C++ Buffer piping."
+      ],
+      "whenToUse": "Use for await...of and async generators as the idiomatic default for consuming or transforming streams whenever async/await logic, try/catch error handling, and automatic backpressure are needed.",
+      "whenNotToUse": "Avoid per-chunk async iteration for ultra-high-throughput raw byte forwarding (like proxying gigabytes of binary video) where direct Buffer pipeline() avoids microtask allocation overhead.",
+      "relatedTerms": [
+        {
+          "label": "Object Mode Streams",
+          "href": "#nodejs-patterns-037",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Web Streams API Interoperability",
+          "href": "#nodejs-patterns-039",
+          "relation": "Next"
+        },
+        {
+          "label": "Async Generator Pagination Pattern",
+          "href": "#nodejs-patterns-046",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 39,
+      "id": "nodejs-patterns-039",
+      "term": "Web Streams API (ReadableStream) & Node Stream Interoperability",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Node.js supports two stream standards: classic Node.js streams (EventEmitter-based, used by node:fs and node:http) and the WHATWG Web Streams API (ReadableStream, WritableStream, TransformStream, used by global fetch(), Undici, and edge runtimes). Knowing how to bridge them cleanly lets you stream HTTP fetch responses directly to disk or Node HTTP servers without buffering payloads in memory.",
+      "underTheHood": "Web Streams use a reader/writer lock model (getReader(), pipeTo(), pipeThrough()) backed by explicit QueuingStrategies (ByteLengthQueuingStrategy or CountQueuingStrategy) and Promise-based pull()/write() controllers rather than EventEmitter events. Node.js provides zero-copy-style adapters in node:stream: Readable.fromWeb(webStream) and Readable.toWeb(nodeStream) (along with Writable.fromWeb/toWeb and Duplex.fromWeb/toWeb) translate pull/backpressure signals between the two worlds, and stream/promises pipeline() natively accepts Web Streams directly in modern Node.js releases.",
+      "exampleLabel": "Node.js",
+      "example": "// downloadViaFetch.js — Bridging WHATWG fetch() ReadableStream to Node fs\nimport { createWriteStream } from 'node:fs';\nimport { Readable } from 'node:stream';\nimport { pipeline } from 'node:stream/promises';\n\nexport async function streamDownloadToDisk(url, destPath, signal) {\n  const response = await fetch(url, { signal });\n  if (!response.ok || !response.body) {\n    throw new Error(`Download failed with HTTP ${response.status}`);\n  }\n  // Convert WHATWG ReadableStream to Node Readable with full backpressure\n  const nodeReadable = Readable.fromWeb(response.body);\n  await pipeline(nodeReadable, createWriteStream(destPath), { signal });\n}",
+      "productionUseCase": "Backend-for-Frontend (BFF) servers, AI streaming proxies using global fetch(), and shared isomorphic SDKs targeting both Node.js and edge runtimes (Cloudflare Workers, Vercel Edge) bridge Web Streams and Node.js fs/zlib/http streams to deliver end-to-end streaming without memory spikes.",
+      "pitfalls": [
+        "Trying to call .pipe() directly on fetch().body throws TypeError because fetch().body is a WHATWG ReadableStream, not a Node.js EventEmitter Readable stream.",
+        "Reading a Web ReadableStream after another consumer has called getReader() throws TypeError: ReadableStream is locked unless you tee() the stream or release the lock.",
+        "Forgetting to cancel or consume response.body on non-2xx fetch() responses can leak underlying Undici keep-alive sockets until garbage collection."
+      ],
+      "whenToUse": "Use Web Streams when working with global fetch(), writing cross-runtime libraries for Node/browsers/edge, and bridge via Readable.fromWeb()/toWeb() when integrating with node:fs, node:zlib, or node:http.",
+      "whenNotToUse": "Avoid converting back and forth between Node streams and Web Streams unnecessarily inside pure Node.js server internals, as each adapter bridge adds Promise and controller wrapper overhead.",
+      "relatedTerms": [
+        {
+          "label": "Async Iterators Over Streams",
+          "href": "#nodejs-patterns-038",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Cooperative Async Cancellation",
+          "href": "#nodejs-patterns-015",
+          "relation": "Related"
+        },
+        {
+          "label": "HTTP Keep-Alive & undici Pooling",
+          "href": "#nodejs-patterns-076",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 40,
+      "id": "nodejs-patterns-040",
+      "term": "Async Initialization Queue (Pre-Ready Buffering State Proxy)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Many Node.js clients—such as database drivers, Redis connections, or message brokers—require an asynchronous handshake before they can execute commands. Instead of forcing every caller to await client.connect() or check if (client.isReady), the Async Initialization Queue pattern buffers early method calls in a pre-ready state and automatically replays them in order once the connection comes online.",
+      "underTheHood": "The pattern combines a two-state State machine (initializing vs. ready) with a Command queue (or an ES6 Proxy). While in the pre-ready state, invoking query(sql) creates a deferred Promise, pushes a command closure { execute, resolve, reject } onto a bounded FIFO queue, and returns the Promise immediately. When the underlying async handshake succeeds, the client swaps its internal active state to ready (eliminating all queueing overhead on future calls) and drains the queued commands in order; if initialization fails or the queue hits its max bound, all pending Promises are rejected cleanly to prevent hanging requests.",
+      "exampleLabel": "Node.js",
+      "example": "// bufferedClient.js — Pre-ready command buffering with bounded queue\nexport class BufferedDbClient {\n  #ready = false;\n  #queue = [];\n  #maxQueue = 100;\n\n  async connect(handshakeFn) {\n    try {\n      await handshakeFn();\n      this.#ready = true;\n      for (const task of this.#queue.splice(0)) task.run();\n    } catch (err) {\n      for (const task of this.#queue.splice(0)) task.reject(err);\n      throw err;\n    }\n  }\n\n  query(sql) {\n    if (this.#ready) return Promise.resolve({ sql, rows: [] });\n    if (this.#queue.length >= this.#maxQueue) return Promise.reject(new Error('Init queue full'));\n    return new Promise((resolve, reject) => {\n      this.#queue.push({ run: () => this.query(sql).then(resolve, reject), reject });\n    });\n  }\n}",
+      "productionUseCase": "Popular Node.js drivers like Mongoose, ioredis (enableOfflineQueue), and custom Kafka/AMQP producers use pre-ready command queues so HTTP servers can wire up route handlers and start accepting health probes while background connections complete TLS and authentication handshakes.",
+      "pitfalls": [
+        "Leaving the pre-ready queue unbounded causes a memory leak and cascading timeout storm if the database is unreachable at boot while traffic keeps arriving.",
+        "Failing to reject queued Promises when connect() permanently fails leaves callers hanging forever until upstream HTTP timeouts fire.",
+        "Masking broken startup dependencies behind an indefinite offline queue violates fail-fast readiness checks; pair buffering with explicit startup timeouts and readiness probes."
+      ],
+      "whenToUse": "Use an Async Initialization Queue in reusable SDKs or drivers where callers need synchronous instantiation ergonomics and brief connection warm-up should be transparent.",
+      "whenNotToUse": "Avoid silent pre-ready buffering in application startup code where top-level await or an explicit boot() sequence should fail fast before opening the HTTP listening socket.",
+      "relatedTerms": [
+        {
+          "label": "Proxy Pattern (ES6 Proxy)",
+          "href": "#nodejs-patterns-029",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "State Pattern",
+          "href": "#nodejs-patterns-042",
+          "relation": "Next"
+        },
+        {
+          "label": "Command Pattern",
+          "href": "#nodejs-patterns-043",
+          "relation": "Related"
+        }
+      ]
     }
   ]
 };
