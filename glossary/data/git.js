@@ -1142,6 +1142,366 @@ window.GLOSSARY_TRACKS["git"] = {
           "relation": "Related"
         }
       ]
+    },
+    {
+      "index": 31,
+      "id": "git-031",
+      "term": "git reset Demystified (--soft vs. --mixed vs. --hard)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "The cleanest way to master git reset is through the Three Trees model: HEAD (last commit), the Staging Index, and the Working Directory. Every form of git reset moves the current branch pointer (and HEAD) to the target commit; the three flags simply control how many of the remaining trees are also overwritten to match that commit. --soft stops after moving HEAD (keeping changes staged), --mixed (the default) also resets the Index (leaving changes unstaged in your files), and --hard overwrites all three trees including your Working Directory.",
+      "underTheHood": "When invoked with a commit reference, git reset first rewrites the active branch ref in .git/refs/heads/<branch> to the target SHA and records the previous SHA in .git/ORIG_HEAD and the reflog. Under --soft, .git/index and the Working Directory are untouched, so the diff between the new HEAD and Index equals the undone commits' staged changes. Under --mixed, Git repopulates .git/index from the target commit's tree object while leaving working files intact. Under --hard, Git overwrites both .git/index and every tracked file in the Working Directory—permanently destroying uncommitted edits to tracked files because they were never hashed into .git/objects/.",
+      "exampleLabel": "Git CLI",
+      "example": "# SOFT: Undo the last 3 local commits, keeping all changes staged to re-commit as 1\ngit reset --soft HEAD~3\ngit commit -m \"feat(api): consolidate pagination endpoints\"\n\n# MIXED (default): Undo the last commit and unstage changes so you can re-stage selectively\ngit reset HEAD~1\ngit add -p\n\n# HARD: Discard the last commit AND wipe all uncommitted tracked edits (DESTRUCTIVE)\ngit reset --hard origin/main\n\n# Emergency undo of a bad reset (recovers committed snapshots, NOT uncommitted edits)\ngit reset --hard ORIG_HEAD",
+      "productionUseCase": "Before opening a pull request, engineers often run git reset --soft $(git merge-base main HEAD) on a messy local feature branch to collapse 12 incremental checkpoints into one or two clean, logically staged commits without invoking an interactive rebase.",
+      "pitfalls": [
+        "Running git reset --hard when you have uncommitted local edits: because uncommitted changes were never stored as Git blob objects, neither git reflog nor ORIG_HEAD can recover them.",
+        "Running git reset on a branch that has already been pushed and pulled by teammates: rewriting shared history forces a divergent graph and causes teammates' next git pull to duplicate or conflict with the reset commits.",
+        "Forgetting that git reset --hard does NOT delete untracked files (such as newly created source files or build outputs); you must pair it with git clean -fd (after checking -fdn) to achieve a truly clean working tree."
+      ],
+      "whenToUse": "Use --soft to re-package local commits into cleaner commits, --mixed to unstage and re-slice changes, and --hard only when you are 100% certain you want to discard uncommitted tracked changes on a local/private branch.",
+      "whenNotToUse": "Never use git reset to undo commits that have already been pushed to main or a shared team branch; use git revert instead so history only moves forward.",
+      "relatedTerms": [
+        {
+          "label": "The Three Trees Architecture",
+          "href": "#git-004",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Safe Public Undo with git revert",
+          "href": "#git-032",
+          "relation": "Next"
+        },
+        {
+          "label": "Choosing Reset vs. Revert vs. Restore vs. Checkout",
+          "href": "#git-040",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 32,
+      "id": "git-032",
+      "term": "Safe Public Undo with git revert (Standard & Merge-Commit -m Reverts)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Unlike git reset, which erases history by moving a branch pointer backward, git revert undoes a past commit by creating a brand-new commit that applies the exact inverse diff. Because it only appends to the commit graph without rewriting any existing commit SHAs, git revert is completely safe on shared branches like main and preserves a full audit trail of both the bug and its rollback. When reverting a merge commit, you must tell Git which parent represents the mainline (-m 1) so Git knows which side's changes to invert.",
+      "underTheHood": "To revert commit C, Git performs a 3-way merge where C itself acts as the synthetic merge base, C's parent (C^1) acts as the incoming target tree, and current HEAD acts as ours—effectively computing the inverse patch of C->C^1 and applying it onto HEAD. For a merge commit M with two parents, Git refuses to guess which parent was the mainline and aborts until you pass -m <parent-number> (almost always -m 1 for the branch you merged into). Re-introducing a reverted feature later requires reverting the revert commit itself, because the original feature commits remain ancestors in the DAG.",
+      "exampleLabel": "Git CLI",
+      "example": "# Revert a single faulty commit on main cleanly (creates a new inverse commit)\ngit revert 7c4b91e\n\n# Revert a range of commits without auto-committing, then record 1 rollback commit\ngit revert --no-commit HEAD~3..HEAD\ngit commit -m \"revert: roll back checkout latency experiment\"\n\n# Revert a merged pull request (merge commit) keeping mainline parent 1\ngit revert -m 1 a82f01d\n\n# Push the forward-only rollback safely to trigger CI/CD redeployment\ngit push origin main",
+      "productionUseCase": "During a production outage triggered by a bad deploy, on-call engineers run git revert -m 1 <merge-sha> on main and push normally—triggering the standard CI/CD pipeline to build and deploy a clean rollback artifact without disabling branch protection or force-pushing.",
+      "pitfalls": [
+        "Forgetting -m 1 when reverting a merge commit, or passing -m 2 by mistake: passing -m 2 keeps the feature branch side and wipes out everything that was on main before the merge!",
+        "Trying to re-merge the original feature branch after fixing a bug post-revert: because Git sees the original commits as already merged in the DAG, it silently ignores them unless you first revert the revert commit or rebase the feature branch onto new commit SHAs.",
+        "Reverting a database schema migration commit without accounting for irreversible destructive SQL (like DROP COLUMN), which reverts the application code while leaving production tables out of sync."
+      ],
+      "whenToUse": "Always use git revert to undo commits that have already been pushed to main, release branches, or any branch shared with other engineers.",
+      "whenNotToUse": "Avoid git revert for cleaning up messy, unpushed local work-in-progress commits on a private feature branch—use git reset or git rebase -i locally instead so you do not clutter PR history with undo noise.",
+      "relatedTerms": [
+        {
+          "label": "git reset Demystified (--soft / --mixed / --hard)",
+          "href": "#git-031",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Choosing Reset vs. Revert vs. Restore vs. Checkout",
+          "href": "#git-040",
+          "relation": "Related"
+        },
+        {
+          "label": "Zero-Downtime Deployments (Canary & Rollback)",
+          "href": "system-design.html#system-design-060",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 33,
+      "id": "git-033",
+      "term": "Lightweight Tags vs. Annotated Release Tags (git tag -a)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "While branches are movable pointers that advance as you commit, tags are fixed bookmarks meant to permanently mark milestones like production releases (v1.4.0). Git supports two distinct tag kinds: a lightweight tag is just a bare 41-byte ref file pointing directly to a commit (like an immobile branch), whereas an annotated tag (git tag -a) creates a full first-class Git object in the database storing the tagger's name, email, timestamp, release notes, and an optional cryptographic signature.",
+      "underTheHood": "A lightweight tag writes only a 41-byte commit SHA into .git/refs/tags/<name> with no object in .git/objects/. An annotated tag hashes a dedicated 'tag' object (containing object, type, tag, tagger, and message headers) into .git/objects/ and stores that tag object's SHA in .git/refs/tags/<name>. Crucially, git push does not transmit tags by default; teams must explicitly push a specific tag or pass --follow-tags, which pushes only annotated tags reachable from the pushed commits while keeping private lightweight tags local.",
+      "exampleLabel": "Git CLI",
+      "example": "# Create an annotated release tag with metadata and release message (recommended)\ngit tag -a v2.4.0 -m \"Release v2.4.0: add Redis cluster failover\"\n\n# Create a cryptographically signed annotated tag (GPG or SSH)\ngit tag -s v2.4.1 -m \"Release v2.4.1: security patch\"\n\n# Inspect full tagger metadata and target commit\ngit show v2.4.0\n\n# Push commits along with reachable annotated tags only (ignores lightweight tags)\ngit push origin main --follow-tags\n\n# Or push a single explicit release tag to trigger CI release pipelines\ngit push origin refs/tags/v2.4.0",
+      "productionUseCase": "Release automation pipelines in GitHub Actions, Go module proxies (proxy.golang.org), and Docker CI workflows trigger on pushed annotated SemVer tags (v1.x.y) to compile binaries, generate changelogs via git describe, and publish immutable container images tied to the exact tagged commit.",
+      "pitfalls": [
+        "Running git push --tags blindly in a team repository, which pushes every private lightweight bookmark tag on your workstation to the shared remote and can accidentally trigger CI release pipelines.",
+        "Moving or force-pushing an already-published SemVer tag (git tag -f v1.2.0) to sneak in a last-minute fix: git fetch does not overwrite existing local tags by default, and Go's checksum database (sum.golang.org) permanently rejects mutated tags.",
+        "Creating lightweight tags for production releases and then wondering why git describe (without --tags) ignores them or why release audits cannot identify who cut the release and when."
+      ],
+      "whenToUse": "Always use annotated tags (git tag -a or signed git tag -s) for all shared releases, milestones, and CI-triggered versions, and push them with --follow-tags or explicit tag refs.",
+      "whenNotToUse": "Never reuse or force-move a published release tag; if a release has a bug, cut a new patch tag (v2.4.1). Reserve lightweight tags strictly for temporary local bookmarks that are never pushed.",
+      "relatedTerms": [
+        {
+          "label": "The Four Git Object Types (blob, tree, commit, tag)",
+          "href": "#git-062",
+          "relation": "Related"
+        },
+        {
+          "label": "Cryptographic Commit & Tag Signing",
+          "href": "#git-090",
+          "relation": "Next"
+        },
+        {
+          "label": "Immutable Release Tagging (Git SHA vs. SemVer)",
+          "href": "docker.html#docker-090",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 34,
+      "id": "git-034",
+      "term": "Remotes, Remote-Tracking Branches (origin/main) & Upstream Links",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Git is distributed, meaning your local repository never directly edits branches on GitHub or GitLab. Instead, a remote (conventionally named origin) is a saved URL bookmark, and remote-tracking branches (like origin/main) are read-only local snapshots recording where the remote's branches pointed the last time you contacted the server. An upstream link pairs your local branch with one of those remote-tracking branches so git status can report 'ahead by 2, behind by 1' and plain git pull/push know their default target.",
+      "underTheHood": "Remote definitions live in .git/config under [remote \"<name>\"] with a url and fetch refspec. Remote-tracking refs are stored locally under .git/refs/remotes/<remote>/<branch> (e.g., .git/refs/remotes/origin/main) and are updated exclusively by network commands like git fetch and git push—never by local commits. Upstream tracking relationships are persisted in .git/config under [branch \"<local>\"] via two keys: remote = origin and merge = refs/heads/<remote-branch>, which Git resolves through the special @{upstream} (or @{u}) revision syntax.",
+      "exampleLabel": "Git CLI",
+      "example": "# List configured remotes with their fetch and push URLs\ngit remote -v\n\n# Add a second remote (common when working on an open-source fork)\ngit remote add upstream git@github.com:org/core-service.git\n\n# Inspect local branches, their tip SHAs, and linked upstream tracking status\ngit branch -vv\n\n# Compare your current branch against its configured upstream using @{u}\ngit log --oneline @{u}..HEAD\n\n# Inspect full remote configuration, tracked branches, and push targets\ngit remote show origin",
+      "productionUseCase": "Engineers contributing to forked repositories or mirrored enterprise Git servers configure both origin (their personal fork) and upstream (the canonical organization repo) so they can fetch upstream/main cleanly while pushing feature branches exclusively to origin.",
+      "pitfalls": [
+        "Assuming origin/main reflects live commits on GitHub right now: origin/main is purely a local cached pointer that stays frozen until you run git fetch or git pull.",
+        "Confusing the remote name 'upstream' (a convention for the original repo of a fork) with a branch's 'upstream tracking branch' (the remote-tracking ref linked to a local branch via git branch -u).",
+        "Leaving stale HTTPS credentials or wrong push URLs in .git/config after migrating an org to SSH keys, causing pushes to fail or target an archived mirror."
+      ],
+      "whenToUse": "Always inspect git branch -vv and configure explicit upstream links whenever working with forks, multiple remotes, or feature branches whose local name differs from the remote branch name.",
+      "whenNotToUse": "Do not manually edit files inside .git/refs/remotes/ or attempt to commit directly onto origin/main; remote-tracking branches are managed solely by Git's network transport commands.",
+      "relatedTerms": [
+        {
+          "label": "What a Branch Really Is (41-Byte Pointer)",
+          "href": "#git-021",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "git fetch vs. git pull (Fetch-First Workflow)",
+          "href": "#git-035",
+          "relation": "Next"
+        },
+        {
+          "label": "Refspecs & Remote Branch Deletion",
+          "href": "#git-038",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 35,
+      "id": "git-035",
+      "term": "git fetch vs. git pull (Why Fetch-First Prevents Surprise Merges)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "git fetch is a completely safe, read-only network synchronization: it downloads new commit objects from the remote and updates your remote-tracking refs (origin/*) without ever touching your Working Directory, Staging Index, or local branch pointers. git pull is simply a convenience macro that runs git fetch immediately followed by either git merge or git rebase into your currently checked-out branch. Adopting a fetch-first habit lets you inspect incoming team changes before deciding how to integrate them.",
+      "underTheHood": "During git fetch, Git negotiates missing commit/tree/blob objects over Wire Protocol v2, unpacks them into .git/objects/, and updates refs/remotes/<remote>/* according to the remote's fetch refspec, leaving refs/heads/* and HEAD untouched. When git pull runs, it invokes git fetch and then integrates FETCH_HEAD into the current branch using the strategy defined by pull.rebase or pull.ff (historically defaulting to a 3-way merge, though modern Git prompts you to explicitly configure merge, rebase, or ff-only on divergence).",
+      "exampleLabel": "Git CLI",
+      "example": "# Safe fetch-first workflow: download all remote updates without altering local work\ngit fetch origin\n\n# Inspect incoming commits on origin/main before integrating them\ngit log --oneline HEAD..origin/main\ngit diff HEAD...origin/main --stat\n\n# Integrate cleanly once inspected (fail safely if local branch diverged)\ngit merge --ff-only origin/main\n\n# Configure git pull globally to NEVER create accidental surprise merge commits\ngit config --global pull.ff only",
+      "productionUseCase": "Senior engineers run git fetch --all --prune throughout the day to stay aware of schema changes, hotfixes, and teammate PRs landing on origin/main—without interrupting their in-progress feature branch or triggering mid-task merge conflicts.",
+      "pitfalls": [
+        "Running bare git pull on a feature branch with uncommitted or diverged commits, resulting in an unexpected conflict explosion or an unwanted 'Merge branch main of github.com:...' commit inside a PR.",
+        "Running git pull while checked out on the wrong branch (e.g., pulling origin/main while accidentally on a release branch), immediately tangling two unrelated release lines.",
+        "Configuring pull.rebase = true globally without realizing that pulling onto a branch containing local merge commits flattens those merge commits unless pull.rebase = merges is used."
+      ],
+      "whenToUse": "Use git fetch whenever you want to inspect remote changes safely, update origin/main before rebasing a feature branch, or check divergence; use git pull with pull.ff = only (or --rebase) only when you explicitly intend to update the currently checked-out branch.",
+      "whenNotToUse": "Do not run bare git pull when your Working Directory has uncommitted changes or when you are unsure whether your local branch has diverged from upstream.",
+      "relatedTerms": [
+        {
+          "label": "Remotes, Remote-Tracking Branches & Upstream Links",
+          "href": "#git-034",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Publishing Branches & Setting Upstreams (git push -u)",
+          "href": "#git-036",
+          "relation": "Next"
+        },
+        {
+          "label": "Pruning Stale Remote-Tracking References",
+          "href": "#git-039",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 36,
+      "id": "git-036",
+      "term": "Publishing Branches & Setting Upstreams (git push -u)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "When you create a brand-new local branch, it exists solely on your machine and has no counterpart on the remote server. Running git push -u origin HEAD uploads your commits, creates the matching branch on origin, and simultaneously records the upstream tracking link (-u / --set-upstream) in your local config. Once that link is established, subsequent pushes and pulls on that branch require only a bare git push or git pull.",
+      "underTheHood": "git push computes the set of commits reachable from your local branch tip that the remote does not advertise, packs the missing objects into a delta-compressed packfile, and sends a ref-update request (old-oid -> new-oid) over HTTPS or SSH. If the server accepts the update (requiring a fast-forward unless forced), Git updates your local refs/remotes/origin/<branch> optimistically and—when -u is supplied—writes branch.<name>.remote and branch.<name>.merge into .git/config. Since Git 2.37, setting push.autoSetupRemote = true automates -u for newly pushed branches under push.default = simple.",
+      "exampleLabel": "Git CLI",
+      "example": "# Create a local feature branch and record a commit\ngit switch -c feat/webhook-retries\ngit commit --allow-empty -m \"feat(webhooks): scaffold retry worker\"\n\n# First push: publish branch to origin AND link upstream tracking\ngit push -u origin HEAD\n\n# Modern Git (2.37+) shortcut: auto-link upstreams on every first git push\ngit config --global push.autoSetupRemote true\n\n# Later pushes on this branch need no arguments\ngit push",
+      "productionUseCase": "Developers push work-in-progress feature branches early via git push -u origin HEAD to trigger remote CI lint/test matrices, back up work off their laptop, and open Draft Pull Requests for early architectural feedback.",
+      "pitfalls": [
+        "Receiving 'fatal: The current branch has no upstream branch' repeatedly on every new branch because push.autoSetupRemote is unset and -u was omitted on the initial push.",
+        "Accidentally pushing to the wrong remote branch name when local and remote branch names differ under legacy push.default settings (always keep push.default = simple, the modern default).",
+        "Forgetting that git push rejects non-fast-forward updates when a teammate pushed to the same branch first, and reflexively reaching for --force instead of fetching and integrating their commits."
+      ],
+      "whenToUse": "Use git push -u origin HEAD (or enable push.autoSetupRemote = true) on the first push of every new feature branch so upstream tracking and git status ahead/behind counts work immediately.",
+      "whenNotToUse": "Do not push directly to protected branches like main or release/*; push to a feature branch and integrate through a reviewed pull request and CI status checks.",
+      "relatedTerms": [
+        {
+          "label": "Remotes, Remote-Tracking Branches & Upstream Links",
+          "href": "#git-034",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Safe History Updates (--force-with-lease)",
+          "href": "#git-037",
+          "relation": "Next"
+        },
+        {
+          "label": "CI Container Builds (DinD vs. Kaniko/BuildKit)",
+          "href": "docker.html#docker-088",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 37,
+      "id": "git-037",
+      "term": "Safe History Updates with git push --force-with-lease & --force-if-includes",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "After rebasing or amending a pushed feature branch, your local history diverges from the remote, so a normal git push is rejected. Blind git push --force is dangerous because it unconditionally overwrites the remote branch—silently destroying any commits a teammate or CI bot pushed while you were rebasing. --force-with-lease acts like an atomic compare-and-swap: it succeeds only if the remote branch still points to the exact commit your local origin/<branch> expects, and --force-if-includes adds a second guard verifying that commit was actually integrated into your local reflog.",
+      "underTheHood": "With --force-with-lease, the Git client sends the expected current remote OID (read from refs/remotes/origin/<branch>) alongside the new OID in the push protocol's compare-and-swap check; if the server's actual ref differs, the server rejects the push with '[rejected] (stale info)'. However, if a background IDE auto-fetch silently updated refs/remotes/origin/<branch> without you merging those commits, --force-with-lease alone could still overwrite them. Adding --force-if-includes (Git 2.30+) inspects your local branch's reflog (.git/logs/refs/heads/<branch>) to verify that the remote tip was previously reachable in your local history before permitting the lease.",
+      "exampleLabel": "Git CLI",
+      "example": "# After rebasing your PR branch onto latest origin/main:\ngit fetch origin\ngit rebase origin/main\n\n# Safe force-push with compare-and-swap AND reflog inclusion verification\ngit push --force-with-lease --force-if-includes origin HEAD\n\n# Create a short global alias so safe force-pushing is effortless\ngit config --global alias.pushf \"push --force-with-lease --force-if-includes\"\n\n# Verify the remote branch was updated cleanly\ngit log --oneline -n 5 --decorate",
+      "productionUseCase": "Teams using rebase-based Pull Request workflows rely on --force-with-lease --force-if-includes when addressing code review feedback or rebasing PR branches onto main—preventing engineers from accidentally clobbering co-author commits or automated formatter commits pushed by GitHub Actions.",
+      "pitfalls": [
+        "Using plain git push --force (-f) out of habit on a shared PR branch, silently erasing a teammate's bugfix commit or a CI bot's changelog commit with no warning.",
+        "Relying solely on --force-with-lease while running an IDE (like VS Code or JetBrains) with background git.autofetch enabled: the IDE silently advances origin/<branch>, fooling --force-with-lease unless --force-if-includes is also passed.",
+        "Force-pushing to main or any shared integration branch even with --force-with-lease: compare-and-swap only prevents race conditions at push time; it still breaks every teammate's local clone that already pulled the old commits."
+      ],
+      "whenToUse": "Always use --force-with-lease --force-if-includes whenever you must update a remote feature or PR branch after a local rebase, amend, or interactive history cleanup.",
+      "whenNotToUse": "Never force-push (with or without lease) to shared integration branches like main, develop, or published release branches; use forward-only git revert commits instead.",
+      "relatedTerms": [
+        {
+          "label": "Publishing Branches & Setting Upstreams (git push -u)",
+          "href": "#git-036",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Merge vs. Rebase Golden Rule",
+          "href": "#git-042",
+          "relation": "Next"
+        },
+        {
+          "label": "Branch Protection Rulesets & Status Checks",
+          "href": "#git-094",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 38,
+      "id": "git-038",
+      "term": "Refspecs (+refs/heads/*:refs/remotes/origin/*) & Remote Branch Deletion",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "A refspec is the mapping rule that tells Git how branch and tag names on a remote server correspond to reference paths in your local repository (and vice versa). It follows the pattern [+]<src>:<dst>, where the optional leading plus (+) permits non-fast-forward updates, <src> is the source ref, and <dst> is the destination ref. Mastering refspecs demystifies how git fetch populates origin/*, how to fetch GitHub pull requests directly without adding remotes, and how remote branch deletion actually works.",
+      "underTheHood": "When you clone a repository, Git writes 'fetch = +refs/heads/*:refs/remotes/origin/*' into .git/config, instructing git fetch to map every branch under refs/heads/ on the server to refs/remotes/origin/ locally, with '+' allowing remote-tracking refs to update even after a force-push. On git push, omitting <src> (e.g., git push origin :old-branch) sends an all-zero OID as the target update, instructing the server to delete refs/heads/old-branch—which is the exact low-level operation behind git push origin --delete old-branch.",
+      "exampleLabel": "Git CLI",
+      "example": "# Inspect the default fetch refspec configured for origin\ngit config --get-all remote.origin.fetch\n\n# Delete a merged remote branch cleanly (modern syntax)\ngit push origin --delete feature/old-experiment\n\n# Equivalent raw refspec syntax (empty <src> deletes <dst>)\ngit push origin :feature/old-experiment\n\n# Fetch a GitHub Pull Request (#412) directly into a local branch via refspec\ngit fetch origin pull/412/head:pr-412\ngit switch pr-412\n\n# Push a local branch to a differently named remote branch\ngit push origin local-spike:refs/heads/team/spike-v2",
+      "productionUseCase": "Code reviewers and CI automation scripts use explicit refspecs like git fetch origin refs/pull/412/head:pr-412 to test contributor pull requests from external forks locally without needing to add and clean up dozens of fork remotes.",
+      "pitfalls": [
+        "Passing a leading '+' in a push refspec (+HEAD:main) without realizing it has the exact same destructive effect as git push --force.",
+        "Deleting a branch locally with git branch -d and assuming it was removed from GitHub, leaving hundreds of stale remote branches unless deleted with git push origin --delete or auto-deleted on PR merge.",
+        "Configuring a single-branch clone (git clone --single-branch) and wondering why git fetch never sees other remote branches—because .git/config only contains a narrow refspec for that single branch instead of the wildcard '*'."
+      ],
+      "whenToUse": "Use explicit refspecs when fetching non-standard server namespaces (such as GitHub pull/<id>/head or Gerrit refs/for/main), pushing to mismatched branch names, or deleting remote refs cleanly.",
+      "whenNotToUse": "Do not hand-edit wildcard refspecs in .git/config to map remote branches directly into local refs/heads/* (as in --mirror clones) on a normal working repository, because every fetch would overwrite your local branches.",
+      "relatedTerms": [
+        {
+          "label": "Remotes, Remote-Tracking Branches & Upstream Links",
+          "href": "#git-034",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Pruning Stale Remote-Tracking References",
+          "href": "#git-039",
+          "relation": "Next"
+        },
+        {
+          "label": "Git Transport & Wire Protocol v2",
+          "href": "#git-075",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 39,
+      "id": "git-039",
+      "term": "Pruning Stale Remote-Tracking References (git fetch --prune)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "When a teammate merges a Pull Request and deletes the branch on GitHub, your local repository does not automatically erase its cached origin/<branch> pointer during a standard git fetch. Over months of active development, hundreds of ghost remote-tracking refs accumulate, cluttering tab-completion, git branch -a output, and IDE branch pickers. Running git fetch --prune (or enabling fetch.prune = true globally) removes any local refs/remotes/origin/* pointers that no longer exist on the remote server.",
+      "underTheHood": "During git fetch --prune, Git compares the full list of refs advertised by the remote server against the local refs matching the destination side of the remote's fetch refspec (.git/refs/remotes/<remote>/* and entries in .git/packed-refs). Any remote-tracking ref present locally that is absent from the server's advertisement is unlinked (deleted). Pruning strictly deletes remote-tracking refs—it never deletes your local branches under .git/refs/heads/*, though git branch -vv will then mark those local branches as '[origin/<name>: gone]' so you can clean them up safely.",
+      "exampleLabel": "Git CLI",
+      "example": "# Fetch updates and remove stale remote-tracking refs in one step\ngit fetch --prune origin\n\n# Enable automatic pruning on every git fetch and git pull globally (best practice)\ngit config --global fetch.prune true\n\n# Optionally also prune remote tags deleted on the server (use with care)\ngit config --global fetch.pruneTags false\n\n# Find local branches whose upstream remote branch is now marked ': gone]'\ngit branch -vv\n\n# Clean up local branches that are already merged into main\ngit branch --merged main",
+      "productionUseCase": "In busy monorepos where hundreds of PR branches are created and auto-deleted every week, enabling fetch.prune = true keeps local ref directories small, accelerates git status and tab-completion, and immediately flags local branches whose PRs have already been merged on the server.",
+      "pitfalls": [
+        "Expecting git fetch --prune to delete local branches under refs/heads/: it only cleans up remote-tracking refs (origin/*), so you still need to delete your own merged local branches explicitly.",
+        "Enabling fetch.pruneTags = true blindly when you keep unpushed local lightweight tags: pruning tags deletes any local tag not present on the remote server, wiping out local bookmarks.",
+        "Deleting local ': gone]' branches with git branch -D without verifying first that the PR was actually merged rather than closed or abandoned with unmerged work you still need."
+      ],
+      "whenToUse": "Enable git config --global fetch.prune true on every developer machine so stale remote-tracking references are cleaned up automatically on every fetch and pull.",
+      "whenNotToUse": "Do not enable fetch.pruneTags = true if you rely on local-only tags that are intentionally never pushed to the remote repository.",
+      "relatedTerms": [
+        {
+          "label": "Refspecs & Remote Branch Deletion",
+          "href": "#git-038",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "git fetch vs. git pull (Fetch-First Workflow)",
+          "href": "#git-035",
+          "relation": "Related"
+        },
+        {
+          "label": "Garbage Collection & Maintenance (git gc)",
+          "href": "#git-074",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 40,
+      "id": "git-040",
+      "term": "Choosing Reset vs. Revert vs. Restore vs. Checkout (Decision Matrix)",
+      "tier": 2,
+      "difficulty": "Tier 2 · Core Mechanics",
+      "mentalModel": "Most Git anxiety comes from reaching for the wrong undo command because reset, revert, restore, and checkout all appear to 'go back in time'. A crisp decision matrix removes all guesswork by asking two questions: are you undoing whole commits or just specific files, and has the history already been shared with teammates? Use git restore for uncommitted file edits, git switch for changing branches, git reset for rewriting private local commits, and git revert for safely undoing pushed public commits.",
+      "underTheHood": "Each command operates on a distinct subset of Git's Three Trees and ref pointers: git restore mutates only the Working Directory and/or Staging Index without ever moving HEAD or branch refs. git switch moves HEAD to a different branch (or detached commit) while guarding uncommitted work. git reset rewrites the active branch ref in .git/refs/heads/ backward (optionally resetting Index and Working Directory). git revert preserves all existing refs and commits, appending a brand-new inverse commit onto HEAD so the DAG remains strictly monotonic.",
+      "exampleLabel": "Git CLI",
+      "example": "# 1. Discard unstaged edits in one file (Working Directory only, HEAD untouched)\ngit restore src/auth.go\n\n# 2. Unstage a file without losing edits (Staging Index only, HEAD untouched)\ngit restore --staged src/auth.go\n\n# 3. Undo last 2 PRIVATE unpushed commits, keeping edits staged\ngit reset --soft HEAD~2\n\n# 4. Undo a PUBLIC pushed commit on main safely (appends inverse commit)\ngit revert 9a4f2c1\n\n# 5. Switch branches cleanly without file-overwrite ambiguity (replaces checkout)\ngit switch feature/audit-log",
+      "productionUseCase": "Engineering teams print this four-command matrix in their onboarding playbooks and incident runbooks so on-call responders immediately choose git revert for live production rollbacks, git restore for local workspace cleanup, and git reset solely for private pre-PR commit hygiene.",
+      "pitfalls": [
+        "Using git reset --hard to discard edits in a single file instead of git restore <file>, which accidentally wipes uncommitted edits across every other modified file in the repository.",
+        "Using git revert on a messy local unpushed branch instead of git reset, leaving embarrassing 'add bug' + 'revert add bug' commit pairs in a pull request.",
+        "Using legacy git checkout <sha> <file> without realizing it overwrites BOTH the Staging Index and the Working Directory simultaneously, unlike git restore --source=<sha> <file> which defaults to the Working Directory only."
+      ],
+      "whenToUse": "Consult this matrix before any undo operation: restore for files, switch for branches, reset for private local commits, and revert for any commit already pushed to a shared branch.",
+      "whenNotToUse": "Avoid legacy git checkout in modern workflows whenever git switch or git restore expresses your intent more safely and explicitly without risking accidental file destruction.",
+      "relatedTerms": [
+        {
+          "label": "git reset Demystified (--soft / --mixed / --hard)",
+          "href": "#git-031",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Safe Public Undo with git revert",
+          "href": "#git-032",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "git rebase Mechanics (Replaying Commits)",
+          "href": "#git-041",
+          "relation": "Next"
+        }
+      ]
     }
   ]
 };
