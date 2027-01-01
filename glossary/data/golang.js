@@ -422,6 +422,366 @@ window.GLOSSARY_TRACKS["golang"] = {
           "relation": "Related"
         }
       ]
+    },
+    {
+      "index": 11,
+      "id": "golang-011",
+      "term": "Arrays vs. Slices (Fixed Storage vs. Dynamic Descriptors)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "In Go, an array ([4]int) and a slice ([]int) look almost identical in code, but behave completely differently in memory. An array is a fixed-size box of elements whose exact length is locked into its type ([4]int and [5]int are incompatible types), and passing an array to a function copies every single element inside the box. A slice ([]int) is a tiny, lightweight 3-field window—containing a pointer, a length, and a capacity—that points to a contiguous backing array and can grow dynamically.",
+      "underTheHood": "An array [N]T occupies exactly N * sizeof(T) contiguous bytes inline wherever it is declared (for example, inside a struct or directly on a stack frame) with zero extra descriptor header. By contrast, a slice []T is represented at runtime as a 24-byte descriptor on 64-bit platforms ({Data unsafe.Pointer, Len int, Cap int}). Passing a slice to a function copies only that 24-byte header by value in three CPU registers while sharing the underlying backing array in O(1) time. Every indexed access a[i] or s[i] undergoes compile-time or runtime bounds checking against len, triggering an immediate memory-safe panic rather than C-style buffer overruns.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\nfunc zeroFirstArray(a [3]int) { a[0] = 0 } // Copies all 24 bytes of [3]int; caller unaffected\nfunc zeroFirstSlice(s []int)  { s[0] = 0 } // Copies 24B header; mutates shared backing array\n\nfunc main() {\n\tarr := [3]int{10, 20, 30}\n\tslc := []int{10, 20, 30}\n\n\tzeroFirstArray(arr)\n\tzeroFirstSlice(slc)\n\tfmt.Println(\"array:\", arr, \"slice:\", slc) // array: [10 20 30] slice: [0 20 30]\n}",
+      "productionUseCase": "Cryptographic digests (sha256.Sum256 returns [32]byte), UUIDs ([16]byte), and IPv6 addresses ([16]byte) use fixed arrays because they are comparable with ==, usable directly as map keys, and embed inline in structs without an extra heap pointer indirection, whereas 99% of dynamic API collections use slices.",
+      "pitfalls": [
+        "Passing a large fixed array like [65536]byte by value into helper functions instead of passing a slice buf[:] or pointer *[65536]byte, copying 64 KB across stack frames on every call.",
+        "Attempting to use a slice []string as a map key or comparing two slices with s1 == s2: slices are not comparable in Go (only s == nil is legal); use slices.Equal(s1, s2) for equality or fixed arrays/strings for map keys.",
+        "Confusing a nil slice (var s []int, marshals to JSON null) with an initialized empty slice (s := []int{}, marshals to JSON []), breaking strict frontend TypeScript consumers expecting an empty JSON array."
+      ],
+      "whenToUse": "Use slices ([]T) for virtually all variable-length collections, sequence parameters, and streaming buffers; use fixed-size arrays ([N]T) for compile-time-known cryptographic hashes, UUIDs, Ring/SIMD buffers, and comparable composite map keys.",
+      "whenNotToUse": "Never accept fixed-size array parameters like func sum(nums [10]int) in general-purpose functions because callers with 9 or 11 elements cannot call them—always accept []T slice views instead.",
+      "relatedTerms": [
+        {
+          "label": "Slice Operations (append, len, cap & Slicing Expressions) (#012)",
+          "href": "#golang-012",
+          "relation": "Next"
+        },
+        {
+          "label": "Slice Header Internals, Backing Array Aliasing & Full Slice Expressions (#021)",
+          "href": "#golang-021",
+          "relation": "Next"
+        },
+        {
+          "label": "Function Inlining & Bounds Check Elimination (BCE) (#075)",
+          "href": "#golang-075",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 12,
+      "id": "golang-012",
+      "term": "Slice Operations (append, len, cap & Slicing Expressions)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Every slice tracks two sizes: its length (len), which is how many elements it currently holds, and its capacity (cap), which is how many total slots exist in the underlying backing array before it runs out of room. Built-in append adds items to the end: if len < cap, it writes directly into the spare room in place; if the backing array is full, append allocates a larger array, copies the old elements over, and returns an updated slice header pointing to the new home.",
+      "underTheHood": "When append exceeds cap(s), runtime.growslice allocates a new backing array using an amortized growth curve: doubling capacity for small slices (< 256 elements) and transitioning smoothly toward ~1.25x growth (newcap += (newcap + 3*256) >> 2) for larger slices, rounded up to the allocator's exact size-class span boundary so zero trailing bytes in the allocated span go wasted. A slicing expression s[low:high] creates a new 24-byte slice header pointing to &s[low] with len = high - low and cap = cap(s) - low in O(1) time without copying element data. Because append returns a mutated slice header by value, callers must always assign its return value (s = append(s, x)).",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\nfunc main() {\n\t// Pre-allocate length 0, capacity 4 to avoid intermediate reallocations\n\tids := make([]int, 0, 4)\n\tfor i := 1; i <= 4; i++ {\n\t\tids = append(ids, i*10) // Fits within cap=4: zero heap reallocations\n\t}\n\n\twindow := ids[1:3] // Shares backing array: [20, 30], len=2, cap=3\n\tfmt.Printf(\"ids=%v window=%v len=%d cap=%d\\n\", ids, window, len(window), cap(window))\n}",
+      "productionUseCase": "When transforming database query rows or paginated RPC responses where the approximate or exact item count n is known upfront, production engineers pre-size slices via make([]DTO, 0, n), eliminating 6–10 intermediate growslice heap allocations and reducing garbage collector churn under high QPS.",
+      "pitfalls": [
+        "Allocating make([]User, n) instead of make([]User, 0, n) and then calling append(users, u): because initial length is already n zero-valued structs, append places real records starting at index n, returning 2n items where the first half are blank!",
+        "Retaining a tiny sub-slice header := rawBody[:16] extracted from a 10 MB HTTP payload buffer and storing it in a long-lived cache: because header still points into the 10 MB backing array, the GC cannot free any of the 10 MB until copied via bytes.Clone.",
+        "Appending to a sub-slice sub := base[:2] when cap(base) > 2: append(sub, 99) overwrites base[2] silently in place because spare capacity existed in the shared backing array (solved by full slice expressions base[:2:2] in #021)."
+      ],
+      "whenToUse": "Use make([]T, 0, expectedCap) paired with append when building dynamic result sets, s[:0] to reset a reusable buffer's length while preserving allocated capacity, and copy() or slices.Clone() when detaching sub-slices.",
+      "whenNotToUse": "Do not repeatedly delete from the front or middle of massive slices in O(N) loops if you need high-throughput FIFO queue operations (use a ring buffer) or O(1) key deletion (use a map).",
+      "relatedTerms": [
+        {
+          "label": "Arrays vs. Slices (Fixed Storage vs. Dynamic Descriptors) (#011)",
+          "href": "#golang-011",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Slice Header Internals, Backing Array Aliasing & Full Slice Expressions (#021)",
+          "href": "#golang-021",
+          "relation": "Next"
+        },
+        {
+          "label": "Memory Allocator Hierarchy (mcache, mcentral, mheap & Size Classes) (#073)",
+          "href": "#golang-073",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 13,
+      "id": "golang-013",
+      "term": "Maps (Initialization, Comma-Ok Idiom & Random Iteration)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "A Go map (map[K]V) is a built-in hash table providing fast O(1) key-value lookups, insertions, and deletions for any comparable key type. Because looking up a missing key safely returns the value type's zero value rather than throwing an error, Go provides the 'comma-ok' idiom (val, ok := m[key]) so you can distinguish between a key genuinely storing 0 and a key that does not exist at all.",
+      "underTheHood": "A map variable holds an 8-byte pointer to a runtime hash table header (historically hmap with 8-slot buckets, upgraded in Go 1.24+ to a Swiss Table implementation backed by SIMD control-byte probing). Keys must satisfy strict equality comparability (==), which excludes slices, maps, and functions. To prevent developers from accidentally depending on hash bucket layout and to mitigate HashDoS attacks, the runtime seeds every map with per-instance randomness and intentionally randomizes the starting bucket/offset on every for k, v := range m loop. Maps are not thread-safe: the runtime sets a write-flag bit during mutations and triggers an unrecoverable fatal error ('concurrent map writes' or 'concurrent map read and map write') if unsynchronized goroutines collide—a fatal crash that even recover() cannot catch.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\nfunc main() {\n\t// Pre-sizing with capacity hint avoids incremental rehash evacuations\n\tquotas := make(map[string]int, 16)\n\tquotas[\"free\"] = 0\n\tquotas[\"pro\"] = 1000\n\n\t// Comma-ok distinguishes stored 0 ('free') from absent key ('enterprise')\n\tif limit, ok := quotas[\"free\"]; ok {\n\t\tfmt.Println(\"configured limit:\", limit)\n\t}\n\tdelete(quotas, \"pro\") // Safe no-op even if key is missing or map is nil\n}",
+      "productionUseCase": "Production services use maps for request deduplication sets (map[string]struct{}, where empty struct{} consumes 0 bytes per value), in-memory feature-flag lookup tables, and grouping relational batch queries by ID, always pairing long-lived shared maps with sync.RWMutex (#035) or immutable atomic pointer swaps.",
+      "pitfalls": [
+        "Writing to an uninitialized nil map (var m map[string]int; m[\"a\"] = 1) inside an error-recovery or rare conditional branch, causing an immediate runtime panic in production.",
+        "Using a long-lived Go map as an unbounded cache where millions of keys are inserted during a spike and later deleted with delete(): Go map bucket allocations never shrink back down on delete, permanently retaining peak RAM until copied to a fresh map.",
+        "Assuming map iteration order is stable in unit tests or JSON/hash generation, causing flaky tests that pass locally 80% of runs and fail randomly in CI (sort keys explicitly with slices.Sort first)."
+      ],
+      "whenToUse": "Use map[K]V for O(1) key-based lookup tables, frequency counters, ID-to-entity indexing, and uniqueness sets (map[K]struct{}), passing a size hint make(map[K]V, n) whenever expected cardinality is known.",
+      "whenNotToUse": "Do not read and write a plain map across concurrent goroutines without a sync.Mutex/sync.RWMutex (#035), avoid maps for tiny static collections of 3–8 items where linear slice scan beats hashing overhead in CPU cache, and never rely on map order.",
+      "relatedTerms": [
+        {
+          "label": "Zero Values & Memory Initialization Guarantees (#005)",
+          "href": "#golang-005",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "sync.Mutex & sync.RWMutex (Shared-Memory Synchronization) (#035)",
+          "href": "#golang-035",
+          "relation": "Next"
+        },
+        {
+          "label": "Map Runtime Internals (Hash Buckets, Evacuation & Swiss Tables) (#068)",
+          "href": "#golang-068",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 14,
+      "id": "golang-014",
+      "term": "Structs & Composite Literals",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Go has no classes or inheritance hierarchies; instead, you model custom domain records using structs—fixed collections of named, typed fields packed directly together in memory. You construct struct instances cleanly using composite literals (User{ID: \"u1\", Active: true}), where any field you omit automatically receives its clean zero value.",
+      "underTheHood": "Unlike Java or Python objects where every nested field is a heap-allocated reference behind an object header, a Go struct lays out its fields contiguously in a single flat block of memory (either directly on the stack frame or in a single heap object), inserting deterministic alignment padding bytes between fields so 2-, 4-, and 8-byte primitives align with CPU word boundaries. Two struct values of the same type are directly comparable with == (and valid as map keys!) provided every one of their fields is comparable. Ordering fields from widest alignment (8-byte pointers, slices, int64) down to narrowest (bool, uint8) minimizes internal padding waste.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\"fmt\"; \"time\")\n\ntype ServerConfig struct {\n\tCreatedAt time.Time // 24 bytes\n\tHost      string    // 16 bytes\n\tPort      uint16    // 2 bytes\n\tTLS       bool      // 1 byte (+5B trailing alignment padding)\n}\n\nfunc main() {\n\t// Keyed composite literal; omitted CreatedAt & TLS get safe zero values\n\tcfg := ServerConfig{Host: \"0.0.0.0\", Port: 8443}\n\tfmt.Printf(\"%+v\\n\", cfg)\n}",
+      "productionUseCase": "Backend engineers model domain entities, service dependencies (e.g., type OrderService struct { repo Repository; log *slog.Logger }), and composite multi-field cache keys (type CacheKey struct { TenantID, ResourceID string }) as flat structs, achieving dense CPU cache locality and zero-header memory efficiency.",
+      "pitfalls": [
+        "Constructing structs with unkeyed positional literals (User{\"u1\", \"ada@acme.com\", true}) across package boundaries: adding or reordering a single field in the struct definition silently breaks compilation or swaps values of identical types.",
+        "Placing bool fields alternating with int64/string fields (bool, int64, bool, int64), which inserts 7 bytes of wasted alignment padding after each bool—bloating millions of cached structs in RAM by 30–50%.",
+        "Adding a slice or map field later to a struct previously compared with == in assertions or business logic, turning compilation or interface comparisons (any(a) == any(b)) into compile errors or runtime panics."
+      ],
+      "whenToUse": "Use structs with keyed composite literals to group related domain data, wire service dependencies via constructors, pass cohesive multi-parameter options, and create allocation-free composite map keys.",
+      "whenNotToUse": "Avoid anonymous inline structs (struct{ A int }{A: 1}) in exported public APIs where callers must repeat verbose type definitions; reserve anonymous structs for local table-driven unit tests (#053) and one-off JSON envelopes.",
+      "relatedTerms": [
+        {
+          "label": "Struct Tags & JSON Marshaling (encoding/json) (#015)",
+          "href": "#golang-015",
+          "relation": "Next"
+        },
+        {
+          "label": "Struct Embedding, Method Promotion & Composition (#023)",
+          "href": "#golang-023",
+          "relation": "Next"
+        },
+        {
+          "label": "V8 Hidden Classes, Shapes & Monomorphic Inline Caching (#073)",
+          "href": "nodejs-patterns.html#nodejs-patterns-073",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 15,
+      "id": "golang-015",
+      "term": "Struct Tags & JSON Marshaling (encoding/json)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Struct tags are raw metadata strings enclosed in backticks right after a struct field's type (like `json:\"user_id,omitempty\"`). They do nothing during normal Go field access, instead acting as instructions read by libraries like encoding/json, database mappers, and request validators to map Uppercase Go field names (UserID) cleanly onto external lowercase formats (\"user_id\"), skip empty fields, or redact secrets (`json:\"-\"`).",
+      "underTheHood": "The Go compiler embeds raw struct tag strings verbatim inside the binary's read-only reflection type descriptor (reflect.StructField.Tag). On the first json.Marshal or json.Unmarshal call for a given reflect.Type, encoding/json inspects exported fields via reflection, parses `json:\"...\"` directives, and caches a compiled type-specific encoder/decoder function table in a global sync.Map so subsequent calls bypass repeated reflection tag parsing. Because encoding/json operates from outside your package, only Uppercase exported fields are visible to its reflection engine; unexported fields are completely invisible during both marshaling and unmarshaling.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\"encoding/json\"; \"fmt\")\n\ntype AccountDTO struct {\n\tID           string `json:\"id\"`\n\tPromoCode    string `json:\"promo_code,omitempty\"` // Omitted when \"\"\n\tBalanceCents int64  `json:\"balance_cents,string\"` // Quoted safe for JS 53-bit Number\n\tPasswordHash string `json:\"-\"`                    // Never serialized or parsed\n}\n\nfunc main() {\n\tout, _ := json.Marshal(AccountDTO{ID: \"acc_1\", BalanceCents: 9007199254740993, PasswordHash: \"secret\"})\n\tfmt.Println(string(out))\n}",
+      "productionUseCase": "REST API gateways and webhook consumers define dedicated transport DTO structs tagged with `json:\"...\"` (and often `,string` on 64-bit Snowflake IDs so browser JavaScript JSON.parse does not lose precision above 2^53 - 1) while pairing json.NewDecoder(r.Body) with DisallowUnknownFields() or strict boundary validation.",
+      "pitfalls": [
+        "Slapping omitempty onto boolean or numeric fields where false or 0 is meaningful (e.g., `Active bool json:\"active,omitempty\"`): false is a zero value, so omitempty drops the key completely from the JSON payload!",
+        "Unmarshaling large integers inside map[string]any or untyped payloads: encoding/json decodes all JSON numbers into float64 by default when the target is any, silently corrupting 64-bit IDs above 9,007,199,254,740,992 unless dec.UseNumber() is enabled.",
+        "Making typos inside raw tag backticks (such as missing a closing quote or writing `json:\"id, omitempty\"` with a space after the comma), which compiles without error and is caught only by go vet (#020) or broken production payloads."
+      ],
+      "whenToUse": "Use struct tags on boundary DTOs for JSON/YAML/XML serialization, SQL column scanning (`db:\"...\"`), and environment config binding, using `json:\"-\"` on every credential, token, or PII field that must never leak in API responses.",
+      "whenNotToUse": "Do not couple a single struct full of conflicting `json:`, `db:`, and `bson:` tags across database persistence and public HTTP responses—separate transport DTOs from persistence models so internal schema changes never leak sensitive columns.",
+      "relatedTerms": [
+        {
+          "label": "Structs & Composite Literals (#014)",
+          "href": "#golang-014",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Essential Go Tooling (go fmt, go vet & Compiler Checks) (#020)",
+          "href": "#golang-020",
+          "relation": "Related"
+        },
+        {
+          "label": "Data Transfer Object (DTO) & Boundary Validation Pattern (#052)",
+          "href": "nodejs-patterns.html#nodejs-patterns-052",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 16,
+      "id": "golang-016",
+      "term": "Pointers (&, *) & Pass-by-Value Semantics",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Every single function argument and assignment in Go is strictly pass-by-value: Go always copies what you hand it. If you pass a struct directly, the callee gets an independent photocopy and cannot modify your original; if you instead pass a pointer—created with the address-of operator (&x)—Go copies the 8-byte memory address pointing back to your original variable, allowing the callee to read or mutate the target via dereferencing (*p) while completely forbidding unsafe C-style pointer arithmetic.",
+      "underTheHood": "On 64-bit architectures, any pointer *T is an 8-byte memory address whose zero value is nil (0x0). Crucially, unlike C where returning the address of a local variable (&localStruct) causes a catastrophic dangling stack-pointer bug, the Go compiler runs static Escape Analysis during compilation: if &x outlives its current stack frame or escapes through an interface/return value, the compiler transparently promotes x from the goroutine stack onto the garbage-collected heap; if &x stays strictly within inlined or non-escaping downward calls, x remains zero-overhead on the stack. Dereferencing a nil pointer triggers a hardware SIGSEGV page-fault trap that the Go runtime translates cleanly into a recoverable goroutine panic with full stack trace.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\ntype Account struct{ Balance int64 }\n\nfunc depositByVal(a Account, cents int64)  { a.Balance += cents } // Mutates local copy only\nfunc depositByPtr(a *Account, cents int64) { a.Balance += cents } // Auto-dereferences (*a).Balance\n\nfunc main() {\n\tacc := Account{Balance: 500}\n\tdepositByVal(acc, 250)\n\tdepositByPtr(&acc, 250) // Passes 8-byte address of acc\n\tfmt.Println(\"final balance:\", acc.Balance) // 750\n}",
+      "productionUseCase": "Engineers pass pointers (*Order, *sql.DB, *http.Request) whenever functions must mutate state in place, share stateful connection pools containing mutexes (which must never be copied by value!), avoid copying multi-hundred-byte structs across deep call stacks, or represent optional/nullable fields (*time.Time) in PATCH request DTOs.",
+      "pitfalls": [
+        "Blindly returning pointers (*SmallDTO) everywhere thinking pointers are always faster than values: returning a pointer forces the struct to escape onto the heap, adding GC scanning pressure that is often slower than copying a 32-byte value on the stack.",
+        "Passing a struct containing a sync.Mutex or sync.WaitGroup by value instead of by pointer: copying a mutex copies its internal lock state bits, breaking mutual exclusion completely (flagged by go vet copylocks).",
+        "Writing pointers to slices (*[]User), interfaces (*io.Reader), or maps (*map[string]int) unnecessarily: slices, maps, and interfaces are already tiny header descriptors designed to be passed by value directly."
+      ],
+      "whenToUse": "Use pointers (*T) when the callee needs to mutate the target value, when a struct owns non-copyable synchronization primitives (sync.Mutex), when representing optional/nullable values, or when copying a large (>64–128 byte) struct dominates hot-path benchmarks.",
+      "whenNotToUse": "Do not pass pointers to small immutable value structs (like time.Time, coordinates, or 2–3 field IDs), and avoid pointers to slices, maps, channels, or interfaces unless you literally need the callee to reassign the caller's header variable itself.",
+      "relatedTerms": [
+        {
+          "label": "Structs & Composite Literals (#014)",
+          "href": "#golang-014",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Methods: Value Receivers vs. Pointer Receivers (#017)",
+          "href": "#golang-017",
+          "relation": "Next"
+        },
+        {
+          "label": "Compiler Escape Analysis (-gcflags=\"-m\") (#066)",
+          "href": "#golang-066",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 17,
+      "id": "golang-017",
+      "term": "Methods: Value Receivers vs. Pointer Receivers",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Even though Go has no classes, you can attach behavior—called methods—to any named type you define in the same package by placing a 'receiver' parameter between func and the method name: func (u User) FullName() or func (u *User) Activate(). A value receiver (u User) operates on a read-only copy of the value, whereas a pointer receiver (u *User) operates on the original instance in memory so mutations persist.",
+      "underTheHood": "At the machine-code level, a Go method is compiled into an ordinary function whose receiver is simply passed as hidden argument 0 in the first CPU argument register: (*Account).Add(acc, 10) has zero vtable lookup cost on concrete calls. For developer convenience on concrete variables, the compiler automatically inserts & or * at call sites (if v is addressable, v.PtrMethod() rewrites to (&v).PtrMethod()). However, Go's Method Set rule for interfaces is asymmetric and strict: a pointer type *T possesses both value-receiver and pointer-receiver methods in its method set, whereas a plain value type T possesses ONLY value-receiver methods—because values boxed inside an interface are not reliably addressable in memory.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\ntype Wallet struct{ Cents int64 }\n\nfunc (w *Wallet) Credit(amount int64) { w.Cents += amount } // Mutates caller's Wallet\nfunc (w *Wallet) Balance() int64 {\n\tif w == nil { return 0 } // Pointer receivers can safely guard nil receivers\n\treturn w.Cents\n}\n\nfunc main() {\n\tw := Wallet{Cents: 100}\n\tw.Credit(50) // Compiler rewrites addressable w.Credit(50) to (&w).Credit(50)\n\tfmt.Println(w.Balance())\n}",
+      "productionUseCase": "In production services, stateful components (HTTP handlers, repositories, caches, domain aggregates) use pointer receivers uniformly across all their methods so they satisfy consumer interfaces cleanly as *Service without surprising copy bugs, while immutable value types like time.Time or netip.Addr use value receivers throughout.",
+      "pitfalls": [
+        "Mixing value receivers on some methods and pointer receivers on others for the same struct, causing confusing compilation failures ('Type does not implement Interface: method has pointer receiver') whenever a value is passed to an interface parameter.",
+        "Forgetting that invoking a pointer-receiver method is completely legal on a nil pointer variable (var w *Wallet; w.Balance()): the method executes with w == nil and panics only when dereferencing a field unless guarded.",
+        "Attaching a value receiver to a mutating setter method (func (c Config) WithTimeout(d time.Duration)) without returning the modified copy: the mutation modifies the temporary copy and immediately evaporates."
+      ],
+      "whenToUse": "Use pointer receivers (*T) whenever any method on T mutates state, T contains a sync lock, or T is a large struct—and once one method on T needs a pointer receiver, make all methods on T use pointer receivers for consistency. Use value receivers for small, immutable value objects.",
+      "whenNotToUse": "Cannot define methods on built-in primitives directly, pointer types (type P *int), interface types, or types declared in external packages; wrap external types in a local defined type or struct first.",
+      "relatedTerms": [
+        {
+          "label": "Pointers (&, *) & Pass-by-Value Semantics (#016)",
+          "href": "#golang-016",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Implicit Interface Satisfaction & Consumer-Defined Contracts (#024)",
+          "href": "#golang-024",
+          "relation": "Next"
+        },
+        {
+          "label": "The Typed-Nil Interface Trap (#026)",
+          "href": "#golang-026",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 18,
+      "id": "golang-018",
+      "term": "The defer Statement (LIFO Stack & Resource Cleanup)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Opening a file, acquiring a mutex lock, or starting a database transaction creates an obligation to clean it up before your function exits—even if an error occurs five lines later or a panic unwinds the stack. Placing defer right next to resource acquisition schedules a cleanup call to run automatically just before the surrounding function returns, executing multiple deferred calls in Last-In, First-Out (LIFO) stack order.",
+      "underTheHood": "Two execution-order rules govern defer: first, arguments passed directly to the deferred function call are evaluated eagerly at the exact moment the defer statement executes, whereas code inside a deferred closure (defer func() { ... }()) reads captured variables lazily when the function exits; second, deferred calls run after return expressions are evaluated into return slots, right before control transfers back to the caller (including during panic stack unwinding). Since Go 1.14, the compiler employs 'open-coded defers' for functions with non-loop defers (up to 8 defers), compiling cleanup bitmasks directly inline into the function epilogue with near-zero runtime overhead (~1–2 nanoseconds, no heap _defer record allocation).",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\"fmt\"; \"os\")\n\nfunc readHeader(path string) ([]byte, error) {\n\tf, err := os.Open(path)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tdefer f.Close() // Guaranteed to close file on every early return or panic\n\tbuf := make([]byte, 64)\n\tn, err := f.Read(buf)\n\treturn buf[:n], err\n}\n\nfunc main() { _, err := readHeader(\"go.mod\"); fmt.Println(\"err:\", err) }",
+      "productionUseCase": "Production Go engineers pair resource acquisition immediately with defer across the entire stack—defer mu.Unlock(), defer resp.Body.Close(), defer rows.Close(), defer tx.Rollback(), and defer cancel() on context timeouts—making resource leaks across multi-branch error handling virtually impossible.",
+      "pitfalls": [
+        "Calling defer f.Close() or defer resp.Body.Close() INSIDE a long-running for loop over thousands of items: defers execute at function exit, not loop-iteration exit, exhausting OS file descriptors (EMFILE) and leaking TCP sockets.",
+        "Ignoring the error returned by defer outFile.Close() when writing to buffered files or cloud object streams: buffered writes often flush on Close(), so silent disk-full errors are lost unless checked inside a named-return deferred closure.",
+        "Registering defer resp.Body.Close() BEFORE checking if err != nil on http.Get(url): when the network request fails, resp is often nil, causing the deferred cleanup itself to trigger a nil-pointer dereference panic."
+      ],
+      "whenToUse": "Place defer immediately after checking err == nil on any acquired resource (files, HTTP response bodies, SQL rows/transactions, mutex locks, context cancel functions, and telemetry span endings).",
+      "whenNotToUse": "Never invoke defer directly inside an unbounded or large loop body—extract the loop body into a small helper function so its defers execute per iteration—and do not ignore Close() errors on writable files.",
+      "relatedTerms": [
+        {
+          "label": "Functions, Multiple Return Values & Named Returns (#008)",
+          "href": "#golang-008",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "panic & recover (Stack Unwinding vs. Value Errors) (#028)",
+          "href": "#golang-028",
+          "relation": "Next"
+        },
+        {
+          "label": "Production http.Client, Transport Pooling & Body Draining (#050)",
+          "href": "#golang-050",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 19,
+      "id": "golang-019",
+      "term": "Blank Identifier (_) & Package init() Execution Order",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Because Go refuses to compile unused variables or unused imports, the blank identifier (_) acts as an intentional write-only 'discard slot' that tells the compiler and code reviewers you are deliberately ignoring a value or importing a package purely for its registration side effects. Those side effects run inside special zero-argument init() functions that Go executes automatically in dependency order before main() ever starts.",
+      "underTheHood": "The blank identifier _ introduces no binding into the symbol table, so any value assigned to _ is discarded without allocating storage, while var _ MyInterface = (*MyStruct)(nil) serves as a zero-runtime-cost compile-time assertion verifying interface satisfaction. During program startup, the runtime initializes packages deterministically along a single goroutine before main.main(): if package A imports package B, B initializes completely first; within each package, package-level variable initializers execute in declaration dependency order across files, followed by all init() functions (multiple init() functions are permitted even within a single file, executing top-to-bottom in lexical filename order).",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\n\t\"fmt\"\n\t\"io\"\n\t_ \"image/png\" // Side-effect import runs driver's init() registration\n)\n\ntype memReader struct{}\n\nfunc (memReader) Read(p []byte) (int, error) { return 0, io.EOF }\n\nvar _ io.Reader = (*memReader)(nil) // Zero-cost compile-time interface assertion\n\nfunc main() { fmt.Println(\"png decoder registered & interface verified\") }",
+      "productionUseCase": "Production codebases widely use var _ Service = (*PostgresService)(nil) compile-time interface guards and blank imports like _ \"github.com/jackc/pgx/v5/stdlib\" or _ \"net/http/pprof\" for standard-library driver plug-ins, while keeping application-level wiring explicit inside main() rather than hidden in init().",
+      "pitfalls": [
+        "Performing network calls, database connections, or required environment-variable panics inside package init() functions: importing that package inside a unit test immediately crashes or hangs the test binary before TestMain can mock anything.",
+        "Using _ to silence returned errors (n, _ := conn.Write(payload)): unlike discarding an unneeded loop index (for _, item := range list), discarding an error hides partial writes and broken invariants.",
+        "Mutating shared global registries across multiple packages' init() functions while assuming an arbitrary cross-package order between sibling imports, leading to subtle startup ordering bugs when imports are refactored."
+      ],
+      "whenToUse": "Use _ for compile-time interface assertions (var _ Iface = (*Impl)(nil)), discarding unused range indices, and standard-library driver side-effect imports; restrict init() strictly to deterministic, pure in-memory table precomputation (like pre-compiling static regexes).",
+      "whenNotToUse": "Never perform I/O, spawn background goroutines, read external secrets, or mutate global application singletons inside init()—wire dependencies explicitly in main() with dependency injection instead.",
+      "relatedTerms": [
+        {
+          "label": "Packages, Imports & Exported Identifiers (#003)",
+          "href": "#golang-003",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Implicit Interface Satisfaction & Consumer-Defined Contracts (#024)",
+          "href": "#golang-024",
+          "relation": "Next"
+        },
+        {
+          "label": "Fail-Fast Environment & Schema Configuration Pattern (#020)",
+          "href": "nodejs-patterns.html#nodejs-patterns-020",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 20,
+      "id": "golang-020",
+      "term": "Essential Go Tooling (go fmt, go vet & Compiler Checks)",
+      "tier": 1,
+      "difficulty": "Tier 1 · Foundations",
+      "mentalModel": "Unlike ecosystems requiring complex third-party transpilers, formatters, and linter configs before writing line one, Go ships an industrial-grade engineering suite directly inside the standard go CLI. gofmt formats every Go file on Earth into one canonical visual style—ending tab-vs-space style debates permanently—while go vet statically analyzes valid compiling code to catch subtle runtime bugs before tests even run.",
+      "underTheHood": "gofmt parses source code into an AST including comment positions and reprints it deterministically using tabs for indentation and spaces for alignment without altering program semantics. Meanwhile, go vet runs the Go compiler front-end type checker (golang.org/x/tools/go/analysis passes) over the typed AST and control-flow graph to detect semantic defects that are syntactically legal: mismatched fmt.Printf format verbs (%d passed a string), copying structs containing sync.Mutex by value (copylocks), malformed reflection struct tags, unreachable code, lost context.CancelFunc leaks, and invalid atomic alignment.",
+      "exampleLabel": "Go CLI",
+      "example": "# Format all packages in the module in-place to canonical Go style\ngofmt -s -w .\n\n# Fail CI if any committed file is not properly formatted\ntest -z \"$(gofmt -l .)\"\n\n# Run static semantic analyzer across every package in the module\ngo vet ./...\n\n# Execute unit tests with vet checks and the dynamic data-race detector\ngo test -race ./...",
+      "productionUseCase": "Every production Go repository enforces gofmt -l ., go vet ./... (often augmented by golangci-lint or staticcheck), and go test -race ./... as mandatory blocking gates in pre-commit hooks and GitHub Actions CI pipelines so formatting noise never enters PR diffs and mutex-copy or format-string bugs never reach staging.",
+      "pitfalls": [
+        "Assuming go build runs all go vet passes automatically: go test runs a small high-precision subset of vet analyzers, whereas standalone go build skips vet entirely—always run go vet ./... explicitly in CI.",
+        "Passing a single filename like go vet main.go instead of package patterns (go vet ./...): file-mode invocation ignores sibling .go files in the same package directory and fails on cross-file symbol references.",
+        "Disabling editor format-on-save (gofmt / goimports) and hand-aligning struct columns with spaces, creating noisy formatting diffs that fail CI lint checks."
+      ],
+      "whenToUse": "Configure your editor to run goimports or gofmt automatically on every file save, and run go vet ./... alongside go test -race ./... locally and in every pull-request CI workflow.",
+      "whenNotToUse": "Do not invent custom per-team indentation or brace-style formatter configurations to override gofmt—adopting canonical gofmt style unconditionally is a core cultural contract across the entire Go ecosystem.",
+      "relatedTerms": [
+        {
+          "label": "Struct Tags & JSON Marshaling (encoding/json) (#015)",
+          "href": "#golang-015",
+          "relation": "Related"
+        },
+        {
+          "label": "The Go Race Detector (go test -race) (#040)",
+          "href": "#golang-040",
+          "relation": "Next"
+        },
+        {
+          "label": "Client-Side Git Hooks (pre-commit, commit-msg, pre-push) (#053)",
+          "href": "git.html#git-053",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
