@@ -2222,6 +2222,366 @@ window.GLOSSARY_TRACKS["golang"] = {
           "relation": "Cross-Track"
         }
       ]
+    },
+    {
+      "index": 61,
+      "id": "golang-061",
+      "term": "GMP Scheduler Architecture (G, M, P State Machine)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Think of Go's runtime as an in-process operating system that multiplexes hundreds of thousands of lightweight tasks onto a handful of OS threads. A Goroutine (G) is the task and its stack, a Machine (M) is an OS thread that actually burns CPU cycles, and a Processor (P) is a logical scheduling token holding local work queues and allocator caches. An M must acquire a P to execute Go code, which bounds active CPU parallelism to GOMAXPROCS even when dozens of OS threads are parked in blocking system calls.",
+      "underTheHood": "The scheduler is implemented in runtime/proc.go around three core structs: runtime.g (stack pointers, program counter, atomic status such as _Grunnable, _Grunning, _Gwaiting, _Gsyscall), runtime.m (OS thread handle, g0 scheduler stack, pointer to attached p), and runtime.p (local run queue, runnext slot, mcache pointer, and GC mark worker state). When a running G invokes a blocking syscall, the runtime transitions G to _Gsyscall and detaches P via handoffp if the call lingers, allowing a spinning or newly woken M to adopt that P and keep executing other runnable Gs. A dedicated background thread without a P, sysmon, wakes periodically (every 20us to 10ms) to retake Ps stuck in long syscalls, poll the network poller, and trigger preemption. The special g0 goroutine on each M runs scheduler transitions and stack allocations on a larger OS-sized stack so user goroutines can stay tiny.",
+      "exampleLabel": "Go CLI",
+      "example": "# Run any Go binary with scheduler tracing emitted every 1000ms\nGODEBUG=schedtrace=1000,scheddetail=0 ./bin/api-server\n\n# Sample output breakdown:\n# SCHED 2001ms: gomaxprocs=8 idleprocs=5 threads=12 spinningthreads=0\n#   needspinning=0 idlethreads=4 runqueue=0 [0 0 1 0 0 0 0 0]\n# gomaxprocs=8      -> total P count (logical execution slots)\n# idleprocs=5       -> Ps currently parked with no runnable Gs\n# threads=12        -> total OS threads (Ms), including syscall & sysmon\n# runqueue=0        -> global run queue depth\n# [0 0 1 0 0 0 0 0] -> per-P local run queue lengths",
+      "productionUseCase": "During a latency spike on a 4-vCPU Kubernetes pod, operators enable GODEBUG=schedtrace=1000 to verify whether threads are ballooning from blocking cgo or filesystem I/O while idleprocs stays zero and local run queues back up. Distinguishing between CPU saturation (long runqueues, high active Ps) and syscall thread storms (high threads count, frequent P handoffs) immediately narrows root cause before touching code.",
+      "pitfalls": [
+        "Assuming GOMAXPROCS caps the total number of OS threads; blocked cgo calls and blocking disk syscalls spawn extra Ms up to debug.SetMaxThreads (default 10,000), which can still exhaust Linux PID limits.",
+        "Confusing goroutine count with OS thread count and artificially capping goroutines at runtime.NumCPU() for I/O-bound services, throwing away Go's cheap concurrency model.",
+        "Calling runtime.LockOSThread() carelessly without unlocking on exit, which permanently pins an M to a G and forces the runtime to destroy the OS thread when the goroutine terminates."
+      ],
+      "whenToUse": "Consult GMP internals and schedtrace output whenever investigating scheduling delays, unexpected thread growth, cgo bottlenecks, or container CPU utilization mismatches.",
+      "whenNotToUse": "Do not manually call runtime.GOMAXPROCS or runtime.Gosched in normal application code to micro-manage goroutine ordering; rely on channels, worker pools, and container-aware defaults.",
+      "relatedTerms": [
+        {
+          "label": "Goroutines (Lightweight Concurrent Execution)",
+          "href": "#golang-029",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Local Run Queues, Global Run Queue & Work Stealing",
+          "href": "#golang-062",
+          "relation": "Next"
+        },
+        {
+          "label": "Container-Aware GOMAXPROCS & Linux CFS CPU Throttling",
+          "href": "#golang-081",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 62,
+      "id": "golang-062",
+      "term": "Local Run Queues, Global Run Queue & Work Stealing",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Instead of forcing every CPU core to contend on a single global mutex whenever a goroutine spawns or wakes up, each P keeps its own lock-free local inbox of ready goroutines. When a P finishes its inbox, it checks the shared global queue and then steals half the backlog from a busy neighbor's inbox. This design keeps common-case scheduling cache-hot and lock-free while automatically balancing uneven workloads across all cores.",
+      "underTheHood": "Each runtime.p contains a 256-slot circular ring buffer (runq [256]guintptr) indexed by atomic runqhead and runqtail counters, plus a single LIFO priority slot called runnext. When a goroutine spawns another via go fn(), the child is placed into runnext to exploit CPU cache locality; any displaced G moves to the local ring buffer, and if all 256 slots are full, half the local queue plus the new G are batch-pushed to the mutex-protected global run queue (sched.runq). In findRunnable(), an M checks sched.runq once every 61 ticks (p.schedtick%61 == 0) to prevent global-queue starvation, then pops from its own runnext/runq, then checks netpoll, and finally attempts randomized work stealing (stealWork) across other Ps, taking half of a victim P's local queue via atomic CAS operations. Idle Ms enter a brief spinning state (nmspinning) before parking so bursty wakeups avoid expensive OS futex sleep/wake cycles.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\n\t\"fmt\"\n\t\"runtime\"\n\t\"sync\"\n)\n\nfunc main() {\n\t// Restrict to 1 P to observe LIFO runnext behavior deterministically.\n\truntime.GOMAXPROCS(1)\n\tvar wg sync.WaitGroup\n\tfor i := range 5 {\n\t\twg.Add(1)\n\t\tgo func(id int) {\n\t\t\tdefer wg.Done()\n\t\t\tfmt.Printf(\"%d \", id) // Prints 4 first (from runnext), then 0 1 2 3 (FIFO ring)\n\t\t}(i)\n\t}\n\twg.Wait()\n}",
+      "productionUseCase": "In high-throughput RPC servers with bursty request fan-out, understanding work stealing and spinning Ms explains why CPU profiles sometimes show noticeable time in runtime.findRunnable or runtime.stealWork when thousands of ultra-short micro-goroutines are spawned per request. Batching tiny tasks or using a bounded worker pool reduces steal churn and keeps L1/L2 caches warm.",
+      "pitfalls": [
+        "Relying on the execution order of newly spawned goroutines; the runnext LIFO slot causes the last-spawned goroutine to frequently run first, and work stealing reorders execution nondeterministically.",
+        "Spawning millions of trivial 100-nanosecond goroutines in a tight loop, which overflows the 256-entry local runq and triggers lock contention on the global sched.lock mutex.",
+        "Assuming global run queue items wait indefinitely under heavy local load; the 1-in-61 tick fairness check guarantees progress, though latency under extreme burstiness can still spike."
+      ],
+      "whenToUse": "Use this mental model when tuning goroutine granularity, diagnosing scheduler contention in CPU profiles, or interpreting uneven per-P queue depths in schedtrace and go tool trace.",
+      "whenNotToUse": "Do not build custom user-space work-stealing queues in Go unless profiling proves the runtime scheduler itself is the bottleneck; Go's built-in queues are already lock-free in the fast path.",
+      "relatedTerms": [
+        {
+          "label": "GMP Scheduler Architecture (G, M, P State Machine)",
+          "href": "#golang-061",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Asynchronous Signal-Based Preemption",
+          "href": "#golang-063",
+          "relation": "Next"
+        },
+        {
+          "label": "Runtime Execution Tracer (go tool trace)",
+          "href": "#golang-079",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 63,
+      "id": "golang-063",
+      "term": "Asynchronous Signal-Based Preemption",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Early versions of Go relied on cooperative preemption, meaning a goroutine running a tight math loop without function calls could hog a CPU core forever and stall garbage collection for the entire process. Since Go 1.14, the runtime acts like a referee with a whistle: if a goroutine runs uninterrupted for more than 10 milliseconds, a monitor thread taps its OS thread with a Unix signal, pauses it safely, and puts it back in line so other goroutines and GC phases make progress.",
+      "underTheHood": "The background sysmon thread calls retake() periodically and inspects each P's running goroutine timestamp (forcePreemptNS = 10ms). When a G exceeds 10ms without yielding, sysmon calls preemptone(pp), which sets gp.preempt = true and gp.stackguard0 = stackPreempt (for cooperative prologue checks) AND invokes preemptM(mp) to send SIGURG via tgkill on Linux/Unix (or SuspendThread/GetThreadContext on Windows). The target M's signal handler (sighandler -> doSigPreempt) checks whether the interrupted PC is at an async-safe point using compiler-generated PCDATA_UnsafePoint tables (avoiding runtime write barriers, allocator critical sections, and nosplit functions). If safe, it injects a call to runtime.asyncPreempt on the goroutine's stack, saving all registers and transferring control to gopreempt_m, which parks the G on the global run queue.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\n\t\"fmt\"\n\t\"runtime\"\n\t\"time\"\n)\n\nfunc main() {\n\truntime.GOMAXPROCS(1) // Single logical P\n\tgo func() {\n\t\tfor {\n\t\t\t// Tight loop with zero function calls; preempted asynchronously via SIGURG\n\t\t}\n\t}()\n\ttime.Sleep(50 * time.Millisecond) // Main goroutine still regains the single P!\n\tfmt.Println(\"preemption succeeded; main resumed cleanly\")\n}",
+      "productionUseCase": "In latency-sensitive API gateways that also run occasional CPU-heavy compression, regex evaluation, or cryptography, asynchronous preemption prevents a single heavy request from blocking Stop-The-World GC handshakes and starving health-check goroutines. It also explains why strace or gdb sessions on Go binaries show frequent SIGURG signals—these are completely normal scheduler preemption ticks, not crashes.",
+      "pitfalls": [
+        "Mistaking SIGURG signals in strace, Delve, or C libraries linked via cgo for application errors, or failing to handle EINTR in cgo syscalls when Go delivers preemption signals to threads.",
+        "Disabling preemption via GODEBUG=asyncpreemptoff=1 in production without realizing that tight loops can then freeze Stop-The-World GC synchronization indefinitely.",
+        "Assuming preemption guarantees sub-millisecond real-time fairness; the 10ms quantum means a CPU-bound goroutine can still add up to 10ms of tail latency to runnable goroutines sharing a P."
+      ],
+      "whenToUse": "Understand SIGURG preemption when debugging unexpected EINTR returns in cgo bindings, analyzing long STW pauses in GC traces, or investigating CPU-bound tail-latency spikes.",
+      "whenNotToUse": "Do not sprinkle runtime.Gosched() throughout normal loops to fix starvation on modern Go versions; let asynchronous preemption handle fairness unless you are yielding inside an explicit busy-wait.",
+      "relatedTerms": [
+        {
+          "label": "Local Run Queues, Global Run Queue & Work Stealing",
+          "href": "#golang-062",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Hybrid Write Barrier, GC Pacing & STW Phases",
+          "href": "#golang-071",
+          "relation": "Related"
+        },
+        {
+          "label": "Event Loop Blocking Anti-Pattern (ReDoS, Sync Crypto & Large JSON)",
+          "href": "nodejs-patterns.html#nodejs-patterns-063",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 64,
+      "id": "golang-064",
+      "term": "Network Poller (netpoller & Non-Blocking OS Multiplexing)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Go lets you write simple, synchronous-looking socket code like conn.Read(buf) while achieving the massive concurrency of an event-driven server like Nginx or Node.js. Under the hood, Go puts sockets in non-blocking mode and parks waiting goroutines inside an OS event multiplexer (epoll on Linux, kqueue on macOS, IOCP on Windows). No OS thread sits idle waiting for network bytes; the moment a packet arrives, the runtime wakes the parked goroutine and hands it back to a P.",
+      "underTheHood": "The runtime integrates non-blocking I/O via runtime/netpoll.go and internal/poll.FD. When a TCP/UDP socket or pipe is opened, runtime.poll_runtime_pollOpen registers its file descriptor with the OS poller (epoll_ctl with EPOLLET edge-triggered mode on Linux) and associates a runtime.pollDesc struct. If a Read or Write returns EAGAIN/EWOULDBLOCK, the goroutine calls gopark(), transitioning from _Grunning to _Gwaiting and storing its *g pointer in pollDesc.rg or pollDesc.wg while freeing the OS thread (M) to run other goroutines immediately. The scheduler polls for ready descriptors during findRunnable() (non-blocking netpoll(0)) and when idle or in sysmon (blocking netpoll(-1) if over 10ms elapsed), returning a gList of ready goroutines to inject back into run queues. Notably, regular disk files on Linux do not support epoll readiness, so file I/O still executes on an OS thread via entersyscall.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport (\n\t\"io\"\n\t\"net\"\n\t\"time\"\n)\n\nfunc handleConn(c net.Conn) {\n\tdefer c.Close()\n\t// Deadlines are enforced inside runtime.pollDesc timers, waking parked Gs on timeout.\n\t_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))\n\tbuf := make([]byte, 4096)\n\t// Looks blocking, but parks G in epoll/kqueue on EAGAIN without holding an OS thread.\n\t_, _ = io.ReadFull(c, buf)\n}",
+      "productionUseCase": "A Go WebSocket gateway or reverse proxy can hold 200,000 idle TCP connections using only a handful of OS threads and ~400 MB of memory because each waiting goroutine consumes only its ~2 KB stack and a pollDesc entry rather than a 2 MB OS thread stack. Conversely, when disk I/O spikes on the same host, engineers know file reads bypass netpoller and can spawn hundreds of OS threads.",
+      "pitfalls": [
+        "Assuming local disk file reads and writes use the netpoller; on Linux, epoll always reports regular files as ready, so heavy slow-disk I/O blocks OS threads (Ms) rather than parking goroutines cleanly.",
+        "Forgetting to call SetReadDeadline/SetWriteDeadline on network connections, leaving goroutines parked indefinitely in netpoller (IO wait state) and causing silent memory and file-descriptor leaks.",
+        "Passing a socket raw file descriptor via conn.File() without realizing it duplicates the FD and can switch the descriptor back to blocking mode, disabling netpoller integration."
+      ],
+      "whenToUse": "Rely on Go's standard net, net/http, and os.Pipe packages to get automatic netpoller multiplexing and timer-driven deadlines for all network and IPC workloads.",
+      "whenNotToUse": "Do not manually write raw epoll/kqueue event loops in Go unless building extreme ultra-low-latency proxies where even 2 KB per idle connection stack memory is unacceptable.",
+      "relatedTerms": [
+        {
+          "label": "GMP Scheduler Architecture (G, M, P State Machine)",
+          "href": "#golang-061",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "High-Concurrency TCP/HTTP Keep-Alive & FD Tuning",
+          "href": "#golang-095",
+          "relation": "Next"
+        },
+        {
+          "label": "libuv Event Loop Phases (Timers, Poll, Check, Close)",
+          "href": "nodejs-patterns.html#nodejs-patterns-061",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 65,
+      "id": "golang-065",
+      "term": "Dynamic Goroutine Stack Growth & Contiguous Stack Copying",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "OS threads typically reserve 1 to 8 megabytes of virtual address space up front, which limits how many threads you can create. Every Go goroutine starts with a tiny 2 KB stack that grows automatically whenever a function call needs more room, much like a slice reallocating into a larger backing array. Because the entire stack is copied to a new contiguous memory region and shrunk again during GC when mostly empty, Go can comfortably host hundreds of thousands of concurrent goroutines.",
+      "underTheHood": "The Go compiler inserts a tiny stack-split prologue at the start of every non-nosplit function that compares the current stack pointer (SP) against g.stackguard0. If SP falls below stackguard0, the prologue calls runtime.morestack_noctxt -> runtime.newstack on the M's g0 stack. runtime.copystack allocates a new contiguous stack of twice the previous size (up to debug.SetMaxStack, default 1 GB on 64-bit), copies the active frames byte-for-byte, and uses compiler-generated stack maps to rewrite every intra-stack pointer (adjustpointers) to point into the new address range. Because Go forbids pointers from one goroutine's stack to another goroutine's stack and guarantees pointer validity via escape analysis, stack relocation is completely safe. During garbage collection, shrinkstack halves any goroutine stack whose active usage is less than 25% of its allocated size.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\n// Deep recursion forces runtime.morestack -> copystack (2KB -> 4KB -> 8KB -> ...)\nfunc recurse(depth int, x *int) {\n\tif depth == 0 {\n\t\tfmt.Printf(\"leaf address of x: %p\\n\", x)\n\t\treturn\n\t}\n\tvar frame [1024]byte // Forces stack growth quickly\n\t_ = frame[0]\n\trecurse(depth-1, x)\n}\n\nfunc main() {\n\tval := 42\n\tfmt.Printf(\"initial address of val: %p\\n\", &val)\n\trecurse(16, &val) // Note: fmt.Printf causes val to escape to heap; local non-escaping vars move on stack copy\n}",
+      "productionUseCase": "In high-RPS HTTP servers, if every request goroutine immediately calls a deep middleware + JSON decoding stack requiring 16 KB, newly spawned goroutines repeatedly trigger 2 KB -> 4 KB -> 8 KB -> 16 KB stack copies on every request. Profiling runtime.morestack / runtime.copystack reveals this overhead, which Go 1.19+ mitigates automatically via adaptive starting stack sizes tracked per goroutine site, and engineers further reduce by reusing long-lived worker goroutines.",
+      "pitfalls": [
+        "Holding a uintptr converted from a stack variable's unsafe.Pointer across function calls; if the stack grows and copies, the runtime updates unsafe.Pointer values but never updates plain uintptr integers, causing silent memory corruption.",
+        "Allocating huge fixed-size local arrays (e.g., var buf [1 << 20]byte) in hot functions, forcing immediate stack growth or heap escapes on every invocation.",
+        "Assuming a goroutine that once grew to a 64 KB stack stays at 64 KB forever; it shrinks back toward 2 KB during GC cycles, which can cause repeated grow/shrink thrashing if a worker alternates between shallow and deep call stacks."
+      ],
+      "whenToUse": "Inspect stack growth in CPU profiles (runtime.newstack / runtime.copystack) when optimizing ultra-high-frequency short-lived goroutines or debugging stack overflow panics.",
+      "whenNotToUse": "Do not manually avoid recursion or flatten clean helper functions out of fear of stack splits unless profiling specifically shows runtime.morestack consuming a measurable percentage of CPU time.",
+      "relatedTerms": [
+        {
+          "label": "GMP Scheduler Architecture (G, M, P State Machine)",
+          "href": "#golang-061",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Compiler Escape Analysis (-gcflags=\"-m\")",
+          "href": "#golang-066",
+          "relation": "Next"
+        },
+        {
+          "label": "Struct Memory Alignment, Padding & unsafe.Pointer Rules",
+          "href": "#golang-076",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 66,
+      "id": "golang-066",
+      "term": "Compiler Escape Analysis (-gcflags=\"-m\")",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Unlike C or C++, where the programmer manually decides whether a variable lives on the fast stack or the heap, the Go compiler makes that decision automatically at compile time. Escape analysis traces whether a reference to a variable could outlive the function that created it; if not, it stays on the goroutine's stack and vanishes for free when the function returns. If a pointer escapes (is returned, stored in a global, or passed to an opaque interface), the compiler allocates it on the heap for the garbage collector to clean up later.",
+      "underTheHood": "Implemented in cmd/compile/internal/escape, escape analysis builds a static dataflow graph of assignments, dereferences, closures, and function calls across each package (with cross-package summaries stored in export data). Common escape triggers include returning a pointer to a local variable, storing a pointer into a slice/map/channel or a struct field that already lives on the heap, capturing a mutated variable in a closure that outlives the stack frame, exceeding the compiler's implicit stack-size threshold (e.g., slices > 64 KB or dynamically sized make([]T, n) where n is non-constant), and passing concrete values to interface parameters whose dynamic method implementations are unknown (like fmt.Println(any...)). Running go build -gcflags=\"-m -m\" prints exact escape decisions and the dataflow chain that forced each heap allocation.",
+      "exampleLabel": "Go CLI",
+      "example": "# Inspect compiler escape analysis decisions and inlining diagnostics\ngo build -gcflags=\"-m\" ./internal/parser\n\n# Increase verbosity (-m -m) to see the exact assignment chain causing an escape\ngo test -gcflags=\"-m -m\" -run=^$ -bench=BenchmarkParse ./internal/parser\n\n# Typical diagnostic lines:\n# ./parser.go:14:9: &Token{} escapes to heap          (returned pointer)\n# ./parser.go:22:13: make([]byte, n) escapes to heap  (non-constant length n)\n# ./parser.go:28:18: buf does not escape              (stays on stack: 0 allocs/op)",
+      "productionUseCase": "When a hot JSON or log-ingestion endpoint exhibits high GC CPU usage and 40 allocs/op in go test -benchmem, engineers run -gcflags=\"-m\" on the hot package. They frequently discover that passing a local struct pointer to an interface logger or allocating a dynamically sized scratch slice forced a heap escape on every request; switching to a fixed-size stack buffer or value receiver drops allocations to zero.",
+      "pitfalls": [
+        "Assuming that using a pointer (*User) is always faster than passing a small struct by value; passing a pointer often causes the struct to escape to the heap, adding allocator and GC overhead that dwarfs copying 32 bytes on the stack.",
+        "Passing a local variable to fmt.Sprintf or a non-generic interface method inside a hot loop, which boxes the value into an eface/iface and forces it onto the heap even when the callee never retains it.",
+        "Creating slices with a runtime variable length (make([]byte, size)) in a hot path when a small compile-time constant array (var tmp [256]byte; s := tmp[:size]) would stay entirely on the stack."
+      ],
+      "whenToUse": "Run go build -gcflags=\"-m\" alongside benchmarks (go test -bench=. -benchmem) whenever reducing GC pressure or eliminating allocations in latency-critical hot paths.",
+      "whenNotToUse": "Do not obsess over heap escapes in cold startup code, CLI utilities, or low-RPS admin handlers; premature pointer avoidance can make APIs awkward without measurable benefit.",
+      "relatedTerms": [
+        {
+          "label": "Dynamic Goroutine Stack Growth & Contiguous Stack Copying",
+          "href": "#golang-065",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Interface Runtime Representation (iface, eface & itab)",
+          "href": "#golang-067",
+          "relation": "Next"
+        },
+        {
+          "label": "Zero-Allocation Parsing & Buffer Reuse Techniques",
+          "href": "#golang-093",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 67,
+      "id": "golang-067",
+      "term": "Interface Runtime Representation (iface, eface & itab)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Every interface value in Go is a tiny two-word box (16 bytes on 64-bit systems): the first word describes the concrete type and its method table, and the second word points to the actual underlying data. Because an interface is nil only when BOTH words are zero, a typed-nil pointer placed inside an interface produces a non-nil interface box—explaining one of Go's most famous gotchas.",
+      "underTheHood": "The runtime uses two distinct two-word structs in runtime/runtime2.go: eface (for empty interface any/interface{}) containing {_type *_type, data unsafe.Pointer}, and iface (for non-empty interfaces with methods) containing {tab *itab, data unsafe.Pointer}. An itab caches the pairing of an interface type (*interfacetype), a concrete type (*_type), a type hash for fast type assertions/switches, and a trailing array of function pointers (fun [1]uintptr) matching the interface's methods in sorted order. Static interface conversions are precomputed into read-only itabs at compile time, while dynamic conversions look up or construct itabs in a global lock-free-read hash table (itabTable). Assigning a non-pointer concrete value larger than a pointer (or any value whose address is needed) to an interface typically allocates a heap copy so data can hold a valid pointer, though small static zero values and pointer-shaped types avoid extra allocations.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\ntype Speaker interface{ Speak() string }\ntype Dog struct{ Name string }\n\nfunc (d *Dog) Speak() string { return d.Name }\n\nfunc getSpeaker(fail bool) Speaker {\n\tvar d *Dog // Concrete pointer is nil\n\tif fail {\n\t\treturn d // BUG: returns iface{tab: itab(Speaker,*Dog), data: nil} -> non-nil interface!\n\t}\n\treturn nil // Returns iface{tab: nil, data: nil} -> true nil interface\n}\n\nfunc main() {\n\tfmt.Println(\"typed nil == nil?\", getSpeaker(true) == nil)  // false\n\tfmt.Println(\"untyped nil == nil?\", getSpeaker(false) == nil) // true\n}",
+      "productionUseCase": "Understanding iface/eface boxing explains why a generic logging wrapper accepting ...any causes heap allocations for every integer or struct argument, whereas log/slog's slog.Attr stores small primitives inline in a value struct without interface boxing. It also explains why dynamic dispatch through an interface prevents compiler inlining in tight inner loops.",
+      "pitfalls": [
+        "Returning a typed nil pointer (such as var err *MyError = nil) from a function with an error return type; the resulting iface has a non-nil itab, so if err != nil evaluates to true and triggers false error paths.",
+        "Using []any or map[string]any in hot serialization paths, forcing every primitive value to be boxed into a 16-byte eface plus a potential heap allocation for the data word.",
+        "Expecting the compiler to inline method calls made through an interface variable; unless devirtualization (or PGO) proves the concrete type, every call performs an indirect jump through itab.fun."
+      ],
+      "whenToUse": "Use interfaces at architectural boundaries (I/O, storage, HTTP handlers, test doubles) where decoupling outweighs the tiny indirect-call and boxing cost.",
+      "whenNotToUse": "Avoid boxing primitives or hot-loop elements into empty interfaces (any) when Go generics (type parameters) can preserve concrete types, stack allocation, and full inlining.",
+      "relatedTerms": [
+        {
+          "label": "The Typed-Nil Interface Trap",
+          "href": "#golang-026",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Function Inlining & Bounds Check Elimination (BCE)",
+          "href": "#golang-075",
+          "relation": "Next"
+        },
+        {
+          "label": "V8 Hidden Classes, Shapes & Monomorphic Inline Caching",
+          "href": "nodejs-patterns.html#nodejs-patterns-073",
+          "relation": "Cross-Track"
+        }
+      ]
+    },
+    {
+      "index": 68,
+      "id": "golang-068",
+      "term": "Map Runtime Internals (Hash Buckets, Evacuation & Swiss Tables)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "A Go map is a hash table hidden behind a pointer-sized header, which is why passing a map to a function lets the callee mutate it without an explicit pointer. Historically Go used chained 8-slot buckets with incremental resizing, and starting in Go 1.24 it adopted a Swiss Table design that uses SIMD-friendly control bytes to probe 8 slots in parallel. Because resizing relocates entries in memory, Go strictly forbids taking the address of a map element (&m[k]) and intentionally randomizes iteration order.",
+      "underTheHood": "In classic Go (< 1.24), runtime.hmap tracked a randomized hash0 seed, a log2 bucket count B, and a pointer to an array of bmap buckets (each storing 8 tophash bytes, 8 keys, 8 values packed separately to avoid padding waste, and an overflow pointer). Growing triggered at load factor 6.5 (doubling B) or excessive overflow buckets (same-size compaction), evacuating old buckets incrementally (1–2 per write) so latency stayed smooth. In Go 1.24+, internal/runtime/maps implements Swiss Tables: a directory of fixed-cap tables using open addressing with 8-slot groups and a 64-bit control word (1 byte per slot holding empty/deleted/7-bit H2 hash), allowing SWAR/SIMD bitmask probing in a single CPU instruction and splitting individual tables independently without whole-map reallocation. Importantly, deleting keys from a map marks slots deleted/zeroes entries for GC but never shrinks the underlying bucket/table array.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\nfunc main() {\n\t// Pre-sizing avoids repeated table allocations, rehashes, and incremental evacuations.\n\tconst expected = 100_000\n\tcache := make(map[string]int, expected)\n\tfor i := range expected {\n\t\tcache[fmt.Sprintf(\"k-%d\", i)] = i\n\t}\n\n\t// clear(cache) zeroes entries so GC can collect values, but retains allocated capacity.\n\tclear(cache)\n\t// To actually release bucket memory after a huge spike, replace the map reference:\n\tcache = make(map[string]int, 1024)\n\tfmt.Println(\"reset len:\", len(cache))\n}",
+      "productionUseCase": "A long-lived session or rate-limiter service experiences a 10x traffic surge, growing an in-memory map to 5 million entries; after traffic subsides and entries are deleted, RSS memory never drops because map backing tables never shrink. Recognizing this internal invariant leads engineers to periodically swap/rebuild the map or use a bounded sharded cache, immediately reclaiming gigabytes of RAM.",
+      "pitfalls": [
+        "Expecting delete(m, k) or clear(m) to return map bucket memory to the OS; deleted slots stay allocated until the entire map is replaced and garbage collected.",
+        "Storing pointer-containing keys or values (including strings) in multi-million-entry maps; the GC must scan every bucket containing pointers, whereas pointer-free maps (e.g., map[uint64]uint64) are marked noscan and skipped completely by GC.",
+        "Writing to a map concurrently from multiple goroutines without a mutex or sync.Map; the runtime detects concurrent writes via hashWriting flags and triggers an unrecoverable fatal throw (not a catchable panic)."
+      ],
+      "whenToUse": "Pre-size maps with make(map[K]V, hint) when the approximate cardinality is known, and prefer pointer-free key/value types in huge in-memory indexes to slash GC scan times.",
+      "whenNotToUse": "Do not use a single global map for high-contention multi-core caches or long-lived bursty stores without sharding, eviction, or periodic compaction/replacement.",
+      "relatedTerms": [
+        {
+          "label": "Maps (Initialization, Comma-Ok Idiom & Random Iteration)",
+          "href": "#golang-013",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Tri-Color Concurrent Mark-and-Sweep Garbage Collector",
+          "href": "#golang-070",
+          "relation": "Related"
+        },
+        {
+          "label": "Lock Sharding & CPU Cache-Line Padding (False Sharing)",
+          "href": "#golang-092",
+          "relation": "Next"
+        }
+      ]
+    },
+    {
+      "index": 69,
+      "id": "golang-069",
+      "term": "Channel Runtime Internals (hchan Struct & sudog Queues)",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Despite feeling like magic lock-free pipes, a Go channel is actually a mutex-protected circular ring buffer paired with two FIFO waiting rooms—one for blocked senders and one for blocked receivers. When a goroutine cannot immediately send or receive, it wraps itself in a waiting ticket (sudog), joins the appropriate queue, and goes to sleep so its OS thread can run other work. In the fast path when a partner is already waiting, Go copies the value directly from the sender's stack to the receiver's stack, bypassing the ring buffer altogether.",
+      "underTheHood": "A channel variable is a pointer to runtime.hchan (runtime/chan.go), which contains a ring buffer pointer (buf), element count (qcount), capacity (dataqsiz), send/receive ring indices (sendx, recvx), a closed flag, two linked lists of waiting goroutines (sendq and recvq of type waitq holding *runtime.sudog nodes), and an internal runtime.mutex (lock). When chansend executes and recvq is non-empty, runtime.sendDirect copies the element directly into the waiting receiver's elem pointer on its stack (even across goroutine stacks—the single controlled exception in Go) and readies the receiver via goready(). If the buffer is full (or unbuffered with no receiver), the sender allocates a sudog from the P's per-P sudogcache, enqueues it on sendq, and calls goparkunlock(&c.lock) to release the lock and park atomically. A multi-case select statement sorts all involved hchan addresses by memory pointer order before locking them (sellock) to guarantee deadlock-free atomic evaluation.",
+      "exampleLabel": "Go",
+      "example": "package main\n\nimport \"fmt\"\n\nfunc main() {\n\t// Allocates an hchan + 4-element contiguous ring buffer (dataqsiz=4).\n\tch := make(chan int, 4)\n\n\t// Fast path: acquires hchan.lock, copies into buf[sendx], increments qcount.\n\tch <- 10\n\tch <- 20\n\n\t// Unbuffered rendezvous channel (dataqsiz=0): always uses direct stack-to-stack copy.\n\tsyncCh := make(chan string)\n\tgo func() { syncCh <- \"direct-copy\" }()\n\tfmt.Println(<-ch, <-ch, <-syncCh)\n}",
+      "productionUseCase": "In a high-frequency telemetry pipeline pushing 5 million events per second through a single shared channel across 32 cores, mutex profiles reveal heavy contention on runtime.chansend -> runtime.lock2 (the hchan.lock mutex). Understanding that channels are mutex-guarded queues guides engineers to batch items into slices (chan []Event) or shard channels per worker, cutting lock acquisitions by 100x.",
+      "pitfalls": [
+        "Assuming channels are lock-free and therefore faster than sync.Mutex for protecting a simple counter or map; a channel send acquires hchan.lock, copies data, and may park/wake goroutines.",
+        "Sending or receiving on a nil channel inside a goroutine without a select exit case; chansend/chanrecv immediately calls gopark forever, permanently leaking the goroutine and its stack.",
+        "Passing huge structs by value over a high-throughput channel; every send copies the full struct into the ring buffer and again out to the receiver, burning memory bandwidth."
+      ],
+      "whenToUse": "Use channels for ownership transfer, coordination signals, pipeline stages, and select-based multiplexing with cancellation contexts.",
+      "whenNotToUse": "Do not push millions of tiny individual messages per second through one contended channel; batch values into slices, shard queues, or use sync/atomic and mutexes for simple shared state.",
+      "relatedTerms": [
+        {
+          "label": "Buffered Channels (Decoupled Queues & Capacity Sizing)",
+          "href": "#golang-031",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Subtle Concurrency Traps (nil Channels, Timers & Loop Captures)",
+          "href": "#golang-080",
+          "relation": "Next"
+        },
+        {
+          "label": "In-Process Backpressure, Bounded Queues & Load Shedding",
+          "href": "#golang-083",
+          "relation": "Related"
+        }
+      ]
+    },
+    {
+      "index": 70,
+      "id": "golang-070",
+      "term": "Tri-Color Concurrent Mark-and-Sweep Garbage Collector",
+      "tier": 4,
+      "difficulty": "Tier 4 · Internals",
+      "mentalModel": "Go's garbage collector is designed for low latency rather than raw throughput: instead of freezing your entire application for hundreds of milliseconds to compact memory, it runs concurrently alongside your goroutines. It paints every heap object one of three conceptual colors: white (unvisited, candidate for deletion), grey (reachable, but its outgoing pointers have not been scanned yet), and black (reachable and fully scanned). Once no grey objects remain, anything still white is unreachable garbage and is lazily swept back into the allocator.",
+      "underTheHood": "Go's GC is a non-generational, non-compacting, concurrent tri-color mark-and-sweep collector implemented in runtime/mgc.go. Colors are encoded without per-object headers: whiteness/blackness is stored in per-span mark bitmaps (gcmarkBits), while grey objects are tracked in per-P lock-free work buffers (gcWork / wbuf1, wbuf2). A cycle begins by scanning roots (global variables, active goroutine stacks) to shade directly reachable objects grey. Background mark workers (targeting ~25% of GOMAXPROCS CPU) drain grey work buffers, scanning each object's pointer bitmap (heapBits / type GC program) to shade children grey and mark the parent black. Because Go does not compact or move heap objects, pointers remain stable and pause times stay sub-millisecond, while size-classed spans prevent severe external fragmentation. After marking completes, sweeping runs incrementally and lazily as mutators allocate new spans (sweepone).",
+      "exampleLabel": "Go CLI",
+      "example": "# Emit one-line summary per GC cycle to stderr in staging or load tests\nGODEBUG=gctrace=1 ./bin/order-service\n\n# Sample output:\n# gc 14 @12.410s 2%: 0.031+1.8+0.025 ms clock, 0.25+0.92/3.1/0+0.20 ms cpu,\n#   16->18->9 MB, 18 MB goal, 0 MB stacks, 0 MB globals, 8 P\n# 0.031 ms   -> STW sweep termination + enable write barrier\n# 1.8 ms     -> concurrent mark wall-clock time (app keeps running!)\n# 0.025 ms   -> STW mark termination\n# 16->18->9  -> live heap before GC -> heap at mark end -> live heap retained",
+      "productionUseCase": "When an in-memory cache service holds 12 GB of Go structs filled with pointers, gctrace=1 shows concurrent mark phases taking 80 ms and consuming 25% CPU every few seconds. Because GC mark cost scales strictly with the number of live pointers (not total bytes), replacing pointer-heavy structs with flat byte slices or index-based arenas cuts GC CPU by an order of magnitude.",
+      "pitfalls": [
+        "Assuming Go's GC cost depends on total allocated bytes; mark work is proportional to the number of live pointers, so a 1 GB []byte buffer takes microseconds to scan while a 1 GB map of pointers takes tens of milliseconds.",
+        "Holding a single forgotten pointer to an element inside a large array or slice, which keeps the entire backing allocation black and prevents GC from reclaiming megabytes of dead siblings.",
+        "Expecting Go to compact fragmented heap memory like a generational moving collector; long-lived tiny allocations pinned inside large spans can keep partially empty pages resident."
+      ],
+      "whenToUse": "Enable GODEBUG=gctrace=1 or inspect runtime/metrics GC histograms whenever diagnosing unexplained CPU spikes, tail-latency jitter, or high RSS usage.",
+      "whenNotToUse": "Do not call runtime.GC() manually in production request paths; forced synchronous collections trigger Stop-The-World pauses and disrupt the pacer's adaptive scheduling.",
+      "relatedTerms": [
+        {
+          "label": "Compiler Escape Analysis (-gcflags=\"-m\")",
+          "href": "#golang-066",
+          "relation": "Prerequisite"
+        },
+        {
+          "label": "Hybrid Write Barrier, GC Pacing & STW Phases",
+          "href": "#golang-071",
+          "relation": "Next"
+        },
+        {
+          "label": "V8 Generational Garbage Collection (Scavenger & Mark-Sweep-Compact)",
+          "href": "nodejs-patterns.html#nodejs-patterns-070",
+          "relation": "Cross-Track"
+        }
+      ]
     }
   ]
 };
