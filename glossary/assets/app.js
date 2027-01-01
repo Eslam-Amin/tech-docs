@@ -316,13 +316,25 @@
       if (searchQuery) {
         const q = searchQuery;
         const idxStr = padIndex(item.index).toLowerCase();
+        const pitfallsText = Array.isArray(item.pitfalls)
+          ? item.pitfalls.join(' ')
+          : (item.pitfall || '');
+        const relatedText = Array.isArray(item.relatedTerms)
+          ? item.relatedTerms.map(function (r) { return r.label || ''; }).join(' ')
+          : '';
         const haystack = (
           idxStr + ' ' +
-          item.term + ' ' +
-          item.difficulty + ' ' +
-          item.definition + ' ' +
-          item.example + ' ' +
-          item.pitfall
+          (item.term || '') + ' ' +
+          (item.difficulty || '') + ' ' +
+          (item.definition || '') + ' ' +
+          (item.mentalModel || '') + ' ' +
+          (item.underTheHood || '') + ' ' +
+          (item.example || '') + ' ' +
+          (item.productionUseCase || '') + ' ' +
+          pitfallsText + ' ' +
+          (item.whenToUse || '') + ' ' +
+          (item.whenNotToUse || '') + ' ' +
+          relatedText
         ).toLowerCase();
         if (haystack.indexOf(q) === -1) return false;
       }
